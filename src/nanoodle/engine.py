@@ -1313,8 +1313,9 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None):
         # authored LoRAs (play.html: only these runs pass opts.lora to genVideo)
         body.update(_lora_params(node))
     model_opts = node.fields.get("modelOpts") or {}
+    drop_opts = extra_body.pop("_drop_opts", ())
     if isinstance(model_opts, dict):
-        body.update(model_opts)
+        body.update({k: v for k, v in model_opts.items() if k not in drop_opts})
     body.update(dims)  # node-owned dims win over stale modelOpts keys
     body.update(extra_body)  # wired refs LAST — a wired port always wins the key
     if media_kind == "model3d" and len(json.dumps(body)) > MEDIA_INLINE_MAX:
@@ -1427,6 +1428,12 @@ def _run_vedit(engine, node, inp, on_cost):
     if inp.get("keyframe") and _vedit_takes_keyframes(engine, _mdl(node)):
         kf_url = engine.resolve_content_url(_as_url(inp["keyframe"]))
         extra["keyframes"] = [{"time": _keyframe_time(node), "image_url": kf_url}]
+    elif (_catalog_item(getattr(engine, "catalog", None), "video", _mdl(node)) is not None
+          and not _vedit_takes_keyframes(engine, _mdl(node))):
+        # A model the catalog KNOWS lacks the param never receives one — a
+        # stored modelOpts copy from an earlier keyframes model is dropped
+        # too. Catalog miss: unknowable, the blob rides as authored.
+        extra["_drop_opts"] = ("keyframes",)
     return {"video": _gen_video(engine, node, on_cost, prompt, extra)}
 
 

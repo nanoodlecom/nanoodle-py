@@ -243,9 +243,11 @@ class SourceMediaTest(MockedTest):
         self.assertEqual(submit.json["effect_strength"], 1)
 
     def test_vedit_keyframe_wire_never_sent_without_param(self):
+        # neither the stale wire nor a stored modelOpts copy rides
         self._complete()
-        wf = self.wf_dict(self._keyframe_graph("plain-v2v"),
-                          catalog=self.KEYFRAME_CATALOG, **FAST)
+        wf = self.wf_dict(self._keyframe_graph("plain-v2v", {"modelOpts": {
+            "keyframes": [{"time": 0, "image_url": "https://host/stale.jpg"}]}}),
+            catalog=self.KEYFRAME_CATALOG, **FAST)
         wf.run()
         submit = self.mock.requests_to("/api/generate-video")[0]
         self.assertNotIn("keyframes", submit.json)
