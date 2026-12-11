@@ -1388,13 +1388,46 @@ def _run_ivideo(engine, node, inp, on_cost):
     return {"video": _gen_video(engine, node, on_cost, prompt, extra)}
 
 
+def _vedit_takes_keyframes(engine, model_id):
+    """True unless the opt-in catalog shows the model has no `keyframes`
+    array param. Mirror of nanoodle-js vEditTakesKeyframes: no catalog /
+    unknown model sends the wire (it was authored deliberately)."""
+    it = _catalog_item(getattr(engine, "catalog", None), "video", model_id)
+    if it is None:
+        return True
+    sp = it.get("supported_parameters") or {}
+    pp = sp.get("parameters") or sp
+    kf = pp.get("keyframes") or {}
+    return kf.get("type") == "array"
+
+
+def _keyframe_time(node):
+    """The node's keyframe timestamp in seconds (fields.keyframeTime; default 0)."""
+    try:
+        t = float(node.fields.get("keyframeTime") or 0)
+    except (TypeError, ValueError):
+        return 0
+    if t != t or t <= 0:  # NaN / non-positive
+        return 0
+    return int(t) if t == int(t) else t
+
+
 def _run_vedit(engine, node, inp, on_cost):
     if not inp.get("video"):
         raise NanoodleError("no video input")
     prompt = _fstr(node, "prompt").strip()
     src = engine.resolve_content_url(_as_url(inp["video"]))
     sources = {"videoUrl": src} if re.match(r"^https?:", src) else {"videoDataUrl": src}
-    return {"video": _gen_video(engine, node, on_cost, prompt, {"_sources": sources})}
+    extra = {"_sources": sources}
+    # Keyframe still (models whose catalog declares a `keyframes` array param —
+    # LTX-2.5 Shot Edit REQUIRES one): the wired still + fields.keyframeTime
+    # ride as keyframes=[{time, image_url}]; _gen_video applies extra_body
+    # after modelOpts, so the wire wins over any stored copy. Catalog-gated
+    # like the JS twin: a stale wire on a model without the param never sends.
+    if inp.get("keyframe") and _vedit_takes_keyframes(engine, _mdl(node)):
+        kf_url = engine.resolve_content_url(_as_url(inp["keyframe"]))
+        extra["keyframes"] = [{"time": _keyframe_time(node), "image_url": kf_url}]
+    return {"video": _gen_video(engine, node, on_cost, prompt, extra)}
 
 
 def _lipsync_needs_portrait(engine, model_id):
