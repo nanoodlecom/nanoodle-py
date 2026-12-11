@@ -203,6 +203,55 @@ class SourceMediaTest(MockedTest):
         self.assertEqual(submit.json["videoUrl"], "https://host/in.mp4")
         self.assertNotIn("videoDataUrl", submit.json)
 
+    # Keyframe still (LTX-2.5 Shot Edit family): the catalog declares a
+    # `keyframes` array param, so a still wired into the keyframe port rides
+    # as keyframes=[{time, image_url}] and beats a stored modelOpts copy.
+    # A model without the param never receives a stale wire. Mirror of the
+    # nanoodle-js payload test.
+    KEYFRAME_CATALOG = {"video": [
+        {"id": "ltx-shot-edit",
+         "supported_parameters": {"parameters": {
+             "keyframes": {"type": "array", "required": True},
+             "effect_strength": {"type": "number"}}}},
+        {"id": "plain-v2v",
+         "supported_parameters": {"parameters": {"prompt": {"type": "string"}}}},
+    ]}
+
+    def _keyframe_graph(self, model, fields=None):
+        f = {"model": model, "prompt": "make it gingerbread", "keyframeTime": 3}
+        f.update(fields or {})
+        return {"nodes": [
+            {"id": "n1", "type": "vupload", "fields": {"video": "https://host/in.mp4"}},
+            {"id": "n2", "type": "upload", "fields": {"image": "https://host/key.png"}},
+            {"id": "n3", "type": "vedit", "fields": f},
+        ], "links": [
+            {"id": "l1", "from": {"node": "n1", "port": "video"},
+             "to": {"node": "n3", "port": "video"}},
+            {"id": "l2", "from": {"node": "n2", "port": "image"},
+             "to": {"node": "n3", "port": "keyframe"}},
+        ]}
+
+    def test_vedit_keyframe_wire_rides_as_keyframes(self):
+        self._complete()
+        wf = self.wf_dict(self._keyframe_graph("ltx-shot-edit", {"modelOpts": {
+            "keyframes": [{"time": 0, "image_url": "https://host/stale.jpg"}],
+            "effect_strength": 1}}), catalog=self.KEYFRAME_CATALOG, **FAST)
+        wf.run()
+        submit = self.mock.requests_to("/api/generate-video")[0]
+        self.assertEqual(submit.json["keyframes"],
+                         [{"time": 3, "image_url": "https://host/key.png"}])
+        self.assertEqual(submit.json["effect_strength"], 1)
+
+    def test_vedit_keyframe_wire_never_sent_without_param(self):
+        # neither the stale wire nor a stored modelOpts copy rides
+        self._complete()
+        wf = self.wf_dict(self._keyframe_graph("plain-v2v", {"modelOpts": {
+            "keyframes": [{"time": 0, "image_url": "https://host/stale.jpg"}]}}),
+            catalog=self.KEYFRAME_CATALOG, **FAST)
+        wf.run()
+        submit = self.mock.requests_to("/api/generate-video")[0]
+        self.assertNotIn("keyframes", submit.json)
+
     def test_lipsync_data_audio(self):
         self._complete()
         wf = self.wf_dict({"nodes": [
