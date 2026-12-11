@@ -21,7 +21,8 @@ from .graph import (EDIT_IMG_RE, IMG_PORT_RE, REF_PORT_RE, display_name,
                     optional_node)
 from .media import (MEDIA_INLINE_MAX, MODEL_FILE_MIMES, TRANSCRIBE_MAX_BYTES, MediaRef,
                     b64_image_mime, make_data_url, parse_data_url)
-from .transport import HttpBodyReadError, default_http, encode_multipart
+from .transport import (HttpBodyReadError, default_http, download_to_file,
+                        encode_multipart)
 from .x402 import assert_payment_option, looks_like_result, parse_json, parse_nano_invoice
 
 IMG_ENDPOINT = "/v1/images/generations"          # note: NOT /api/v1
@@ -609,8 +610,22 @@ class Engine(object):
             raise NanoodleError("could not download media (%d)" % resp.status)
         return resp.body, resp.header("content-type") or ""
 
+    def download_media(self, url, path, run_bound=False):
+        """Stream an https media URL to a local file (fetch_media's disk twin).
+
+        Same lifetime rules as fetch_media — deadline-free by default, since a
+        caller saving a returned MediaRef may do so long after run() — but the
+        body streams to disk in chunks with retries and lands atomically, so
+        a completed generation's output is not lost to one flaky CDN read.
+        Returns the response content type.
+        """
+        timeout = self._http_timeout_now() if run_bound else self.http_timeout
+        return download_to_file(url, path, headers={"User-Agent": "nanoodle-py"},
+                                timeout=timeout)
+
     def _media_ref(self, url, mime=None):
-        return MediaRef(url, mime=mime, fetcher=self.fetch_media)
+        return MediaRef(url, mime=mime, fetcher=self.fetch_media,
+                        downloader=self.download_media)
 
     def resolve_content_url(self, url):
         """Resolve NanoGPT content paths before chaining video, without CDN auth.
