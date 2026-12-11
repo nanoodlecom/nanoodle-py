@@ -244,6 +244,72 @@ class SourceMediaTest(MockedTest):
             wf.run()
         self.assertIn("no audio input", str(ctx.exception))
 
+    # Audio-only models (catalog image_to_video:false — preset-only avatars like
+    # HeyGen Avatar V, song→video generators like PixVerse VibeMV) run from the
+    # track alone when the opt-in catalog is supplied. Mirror of nanoodle-js
+    # avatarNeedsPortrait; without a catalog the portrait requirement stands.
+    VIBEMV_CATALOG = {"video": [{
+        "id": "pixverse/music-video/vibemv",
+        "capabilities": {"image_to_video": False, "audio_input": True},
+    }]}
+    AVATAR_CATALOG = {"video": [{
+        "id": "some/talking-avatar",
+        "capabilities": {"image_to_video": True, "audio_input": True},
+    }]}
+
+    def _vibemv_graph(self, with_image=False):
+        nodes = [
+            {"id": "n1", "type": "aupload", "fields": {"audio": "https://host/song.wav"}},
+            {"id": "n3", "type": "lipsync", "fields": {
+                "model": "pixverse/music-video/vibemv", "prompt": "",
+                "resolution": "720p", "aspect": "16:9",
+                "modelOpts": {"style": "Woolen Felt", "music_style": "Pop",
+                              "lyrics": "Rain, rain, carry me home",
+                              "lip_sync_switch": True}}},
+        ]
+        links = [{"id": "l2", "from": {"node": "n1", "port": "audio"},
+                  "to": {"node": "n3", "port": "audio"}}]
+        if with_image:
+            nodes.append({"id": "n0", "type": "upload",
+                          "fields": {"image": "data:image/png;base64,FACE"}})
+            links.append({"id": "l1", "from": {"node": "n0", "port": "image"},
+                          "to": {"node": "n3", "port": "image"}})
+        return {"nodes": nodes, "links": links}
+
+    def test_lipsync_audio_only_model_runs_without_image(self):
+        self._complete()
+        wf = self.wf_dict(self._vibemv_graph(), catalog=self.VIBEMV_CATALOG, **FAST)
+        wf.run()
+        submit = self.mock.requests_to("/api/generate-video")[0]
+        self.assertEqual(submit.json["audioUrl"], "https://host/song.wav")
+        self.assertNotIn("imageDataUrl", submit.json)
+        self.assertEqual(submit.json["style"], "Woolen Felt")
+        self.assertEqual(submit.json["music_style"], "Pop")
+        self.assertEqual(submit.json["lyrics"], "Rain, rain, carry me home")
+        self.assertEqual(submit.json["lip_sync_switch"], True)
+        self.assertEqual(submit.json["resolution"], "720p")
+        self.assertEqual(submit.json["aspect_ratio"], "16:9")
+
+    def test_lipsync_audio_only_model_does_not_forward_wired_image(self):
+        self._complete()
+        wf = self.wf_dict(self._vibemv_graph(with_image=True),
+                          catalog=self.VIBEMV_CATALOG, **FAST)
+        wf.run()
+        submit = self.mock.requests_to("/api/generate-video")[0]
+        self.assertNotIn("imageDataUrl", submit.json)
+
+    def test_lipsync_catalog_i2v_model_still_needs_image(self):
+        wf = self.wf_dict({"nodes": [
+            {"id": "n1", "type": "aupload", "fields": {"audio": "https://host/vox.mp3"}},
+            {"id": "n2", "type": "lipsync", "fields": {"model": "some/talking-avatar"}},
+        ], "links": [{"id": "l1", "from": {"node": "n1", "port": "audio"},
+                      "to": {"node": "n2", "port": "audio"}}]},
+            catalog=self.AVATAR_CATALOG, **FAST)
+        with self.assertRaises(RunError) as ctx:
+            wf.run()
+        self.assertIn("no image input", str(ctx.exception))
+        self.assertEqual(self.mock.requests, [])
+
 
 class VideoLoraTest(MockedTest):
     """Authored LoRAs ride on tvideo/ivideo/vedit submits — but NOT lipsync
