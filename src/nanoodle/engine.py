@@ -1397,14 +1397,32 @@ def _run_vedit(engine, node, inp, on_cost):
     return {"video": _gen_video(engine, node, on_cost, prompt, {"_sources": sources})}
 
 
+def _lipsync_needs_portrait(engine, model_id):
+    """Portrait required unless the opt-in catalog marks the model
+    image_to_video:false — preset-only avatars (HeyGen Avatar V) and
+    song→video generators (PixVerse VibeMV) run from audio alone.
+    Mirror of nanoodle-js avatarNeedsPortrait: no catalog / unknown model
+    keeps the long-standing portrait requirement."""
+    it = _catalog_item(getattr(engine, "catalog", None), "video", model_id)
+    if it is None:
+        return True
+    caps = it.get("capabilities") or {}
+    return bool(caps.get("image_to_video") or it.get("i2v"))
+
+
 def _run_lipsync(engine, node, inp, on_cost):
-    if not inp.get("image"):
+    needs_portrait = _lipsync_needs_portrait(engine, _mdl(node))
+    if needs_portrait and not inp.get("image"):
         raise NanoodleError("no image input")
     if not inp.get("audio"):
         raise NanoodleError("no audio input")
     prompt = _fstr(node, "prompt").strip()
     aud = _as_url(inp["audio"])
-    sources = {"imageDataUrl": _as_url(inp["image"])}
+    sources = {}
+    if needs_portrait and inp.get("image"):
+        # A wired image is NOT forwarded for audio-only models (JS twin):
+        # their submit takes the track alone.
+        sources["imageDataUrl"] = _as_url(inp["image"])
     sources.update({"audioUrl": aud} if re.match(r"^https?:", aud) else {"audioDataUrl": aud})
     return {"video": _gen_video(engine, node, on_cost, prompt, {"_sources": sources})}
 
