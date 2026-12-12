@@ -4,13 +4,11 @@
   python -m nanoodle run graph.json --input Text="a cozy ramen shop" \
       --input n2.system=@sys.txt --set n3.size=2k --out ./out [--json]
 
-The graph argument is also "the URL is the package": pass any nanoodle share
-link where a graph.json path is accepted — a full URL, a bare #g=/#j=/#a=
-fragment, or a da.gd/TinyURL short link. Quote the URL — # starts a comment in
-most shells.
+A file or a full #g=, #j= or #a= share link decodes locally. Short links
+need a lookup. In Bash, read the whole link and inspect it before running.
 
-  python -m nanoodle inspect "https://nanoodle.com/#g=..."
-  python -m nanoodle run "https://nanoodle.com/play.html#a=..." --input Text=hi
+  read -r link
+  python -m nanoodle inspect "$link"
 """
 
 import argparse
@@ -400,12 +398,23 @@ def cmd_run(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="nanoodle",
-                                     description="Run or inspect a nanoodle workflow save")
+    parser = argparse.ArgumentParser(
+        prog="nanoodle", description="Run or inspect a saved nanoodle workflow",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Try a local workflow without a key or model.
+Download https://nanoodle.com/guide/greeting.json and run
+
+  python -m nanoodle inspect greeting.json
+  python -m nanoodle run greeting.json --input "n2.text=reader!"
+
+Full #g=, #j= and #a= share links decode locally. Short links need a lookup.
+Open #library=, #field= and #example= links in the editor and use Save to
+get the JSON file. Inspect each workflow before running paid model steps.""",
+    )
     parser.add_argument("--version", action="version", version="nanoodle " + __version__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_run = sub.add_parser("run", help="execute a workflow")
+    p_run = sub.add_parser("run", help="execute a workflow. Model calls can spend credit")
     p_run.add_argument("graph", metavar="GRAPH",
                        help="a noodle-graph.json save, or a nanoodle share link "
                             "(URL or #g=/#j=/#a= fragment)")

@@ -1,50 +1,119 @@
-# Nanoodle Workflow Public Interface (inputs / outputs / naming)
+# Find the inputs, settings and outputs of a workflow
 
-## Inputs — deriveInputs (play.html 3140-3206)
-An input = an INPUT_SPECS field on a node that is NOT fed by a wire (`links.some(l => l.to.node===id && l.to.port===field)` → hidden).
+Start with [greeting.json](https://nanoodle.com/guide/greeting.json). Save
+it next to the script. You can also [copy the JSON](SPEC-format.md).
+The example runs locally and does not require a key.
 
-INPUT_SPECS table (only these node types contribute; kind in parens):
-- text: text (textarea)
-- upload: image (image) · aupload: audio (audio) · vupload: video (video)
-- llm: prompt (textarea, required); system (textarea, OPTIONAL, def "You are a helpful, concise assistant.")
-- image: prompt · tvideo: prompt · music: prompt · remix: prompt · tts: prompt (all textarea, required)
-- inpaint (special): prompt ("What to paint in"); image and/or mask when not wired
-- choice (special): field `selected`, kind choice, options from fields.options newline-split
+| What you want to change | Where to look | Greeting example |
+| --- | --- | --- |
+| Content for this run | `wf.inputs` | `n1.text` and `n2.text` supply the words |
+| How a step works | `wf.settings` | `n3.sep` separates the words |
+| The final value | `wf.outputs` | `Greeting` names the output of `n3` |
 
-Required unless marked optional. `def` = prefilled default.
-Unwired inpaint image and mask inputs expose any media stored in the graph as their defaults.
-An input node whose `fields.optional` is true (the editor's optional checkbox) makes EVERY input that node
-surfaces optional: run() skips it and the node yields an empty value instead of failing.
-An author-locked node (`fields.locked` set to `true` or `"true"`) hides its user inputs and rejects settings overrides. Graph wires still feed the node.
+Save this as `greet.py`. Install `nanoodle` in your Python environment and
+run `python greet.py` from the directory containing the JSON.
 
-## Input NAMING (for run({name: value}) resolution)
-- Node display name = node.name (trimmed) → NODE_TYPES[type].title → type.
-- The app labels an input with its generic spec label ("Image prompt", "Text", ...), EXCEPT:
-  when a node contributes exactly ONE required input AND has a custom name, that custom name is the label (PR #138) —
-  or when it contributes exactly ONE input at all, so an author-optional renamed node keeps its name as the key.
-- upload nodes feeding role ports get role labels ("End frame", "Reference N", "Image N") — UI nicety; library can skip.
-- Unique key = (nodeId, field). LIBRARY RESOLUTION ORDER for a user-supplied key (case-insensitive, trimmed):
-  1. the input's ASSIGNED key — the very name wf.inputs advertises (suffixed forms like "Text 2" live here)
-  2. "nodeId.field" (e.g. "n2.prompt") and bare nodeId (if single input on the node)
-  3. exact node custom name (if that node has exactly one derived input → that input; ambiguous → error listing candidates)
-  4. the input's label / field name if unique across inputs
-  Unknown key → error listing available input names.
-- If the workflow has exactly one required input, allow a bare scalar: run("hello").
+```python
+from nanoodle import Workflow
 
-## Settings — deriveSettings (play.html 3229-3328)
-Per-node knobs (model, size, temperature, duration, voice, seed, ...) that are NOT part of IO shape.
-Library: expose overrides via run(..., settings={...}) resolved the same way (name/nodeId.field), applied as
-node.fields[field] = value before execution. Same wired-hides rule (cannot override a wired field via settings).
+wf = Workflow.load("greeting.json")
+for entries in (wf.inputs, wf.settings, wf.outputs):
+    print(", ".join(entry.key for entry in entries))
+result = wf.run(
+    {"n2.text": "reader!"},
+    settings={"n3.sep": " — "},
+)
+print(result["Greeting"])
+```
 
-## Outputs — deriveOutputs (play.html 3208-3214)
-Output nodes = nodes with a non-empty outputs list AND no outgoing link (sinks). No explicit marker.
-Result value = node.out[NODE_TYPES[type].outputs[0].name] (primary port). Custom Endpoint uses the primary port it emitted for the resolved mode. Some nodes expose several output ports (e.g. vframes frame1..frameK); expose all ports.
-Result keying: displayName(node) (custom name → type title); use the first unused case-insensitive key, trying suffixes " 2", " 3" in topo order. Reserve other sinks' node IDs so each output is also keyed by node ID.
-Intermediate nodes still run; expose them under result.nodes / result.steps for debugging.
+You should see four lines.
 
-## Key & auth
-- One key: NanoGPT API key (or OAuth access token — identical usage).
-- Headers on every call: Authorization: Bearer <key> AND x-api-key: <key>.
-- Library: constructor arg api_key, fallback env NANOGPT_API_KEY. No key + graph has network nodes → clear upfront error.
-- Balance: /api/check-balance POST {} returns {usd_balance} with ACAO * (works server-side fine). Optional helper.
-- Whole-graph runs only (like exported apps). No subset/runGroup in v1.
+```text
+Text, Text 2
+n3.sep
+Greeting
+Hello — reader!
+```
+
+Run without overrides and the original `Hello, world!` returns. These
+arguments only affect one run. They leave the saved file untouched.
+
+## Choose a name
+
+The first two inputs share the label `Text`. Their public keys are `Text`
+and `Text 2`. `n2.text` addresses the second field directly. It still works
+after renaming the card, as long as you keep its ID and field.
+
+- **For a form**, display the keys and defaults from `wf.inputs`. A custom
+  card name can become its input key. When labels or IDs collide, the
+  runner makes unique keys. Read the returned list to see the final names.
+- **For a script**, prefer `nodeId.field`. A bare node ID is useful when
+  the node has just one input. A friendly name, label or bare field can
+  be ambiguous. If lookup fails, use the exact public key or address.
+- **For settings**, inspect `wf.settings`. Use the qualified key, especially
+  when two steps have settings called `model`, `duration` or `size`.
+  A setting can change the request, cost or supported inputs.
+
+### How names are resolved
+
+The runner trims surrounding whitespace and usually ignores case. Use the
+original spelling of node IDs, especially if two differ only in case.
+For an input, it tries these forms in order.
+
+1. The public key shown by `inspect`, such as `Text 2`.
+2. A node ID with its field, such as `n2.text`, or the node ID alone
+   when the node exposes just one input.
+3. The node's custom name when it identifies an input.
+4. A unique label or field name.
+
+Here `Text` matches the first public key, but the bare field name `text`
+looks the same to the runner. Use `n2.text` for the second value. A custom
+name usually labels a node's sole required input. Duplicate names get
+suffixes. Settings use a separate lookup. A qualified ID comes first,
+then a display name plus field, then a unique field or label. A wired
+setting cannot be overridden.
+
+See [`iodef.py`](../src/nanoodle/iodef.py) and the
+[name resolution tests](../tests/test_io_interface.py).
+
+## Why a field might be missing
+
+A public input is a field the workflow exposes to its caller. A wire
+already supplying that field usually removes it from the form. For
+example, in the [poster starter](https://github.com/nanoodlecom/nanoodle-js/blob/main/templates/starter-graph.json),
+change the first Text step to supply a different idea. The downstream
+prompts receive values from wires.
+
+| Step | Inputs you can expect when available |
+| --- | --- |
+| Text or Choice | `text` or `selected`. Choose a line from the saved `options`. |
+| File input | `image`, `audio`, `video` or `model` for a 3D file |
+| LLM | `prompt` and an optional `system` message |
+| Image, Text→Video, Music, Remix audio or Speech | `prompt` |
+| Inpaint | `prompt` and any unwired `image` and `mask`. White marks the area to repaint. |
+| 3D model | `prompt` or `image`, depending on the selected model, catalog and wires |
+| Custom endpoint | `prompt`, optional when the `text` port already receives a wire |
+
+An author can mark a node's inputs optional with `fields.optional` or
+remove its public inputs with `fields.locked`. Saved values can provide
+defaults. A required field can already be filled. An optional field can
+still be necessary for a particular model or combination of inputs.
+
+## Find the result
+
+A step with output ports and no outgoing links supplies a final result.
+Use the keys in `wf.outputs`. A custom name such as `Greeting` takes
+precedence over the operation's title. Duplicate names receive suffixes.
+You can also retrieve this result by the node ID, `n3`.
+
+Examine `result.nodes` to trace intermediate steps, secondary outputs and
+skipped routes. For example, Video → frames can return `frame1` through
+`frame48`. The first still alone does not tell you how many frames
+actually decoded. A sprite animation may have both a preview image and
+a video. A model can return fewer assets than its list of output ports.
+
+See [the node and port reference](SPEC-format.md#node-types-and-ports) and
+[the runner guide](SPEC-engine.md) before sending any inputs to a service.
+Keep your NanoGPT key outside workflow files. For model calls the runner
+can read `NANOGPT_API_KEY` from the environment. A custom endpoint has its
+own URL and authentication.

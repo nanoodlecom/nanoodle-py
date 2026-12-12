@@ -1,175 +1,113 @@
-# Turn a nanoodle workflow into a coding-agent skill
+# Give a coding agent a workflow
 
-A [nanoodle](https://nanoodle.com) workflow you built visually can become a *skill*: a small
-folder with a markdown playbook that tells a coding agent (Claude Code, Cursor, Grok, or any
-agent that can read markdown and run a shell command) exactly how to execute your workflow.
-The agent supplies the inputs, this package does the API calls, and the outputs land in a
-directory the agent can hand back to the user.
+A skill pairs a saved workflow with a file called `SKILL.md`. That file
+tells the agent when to use the workflow, what input to supply and what
+result to return. Start with a free greeting so you can check the whole
+process before adding paid models.
 
-No skill-building experience needed — the whole recipe is five steps.
+Use Python 3.11 or later. Install the package with `python -m pip install nanoodle`. It includes Pillow as a dependency. See the
+[installation guide](../README.md#install) for source builds.
 
-## 1. Build and save your workflow
+## 1. Save a small workflow
 
-Design the workflow at [nanoodle.com](https://nanoodle.com) (it runs entirely in your browser
-with your own NanoGPT key). When it works, press **💾 Save** — you get a
-`noodle-graph.json` file. That file is the workflow; this package re-executes it as-is.
+Create a `greet-reader` folder and download
+[greeting.json](https://nanoodle.com/guide/greeting.json) into it.
+You can also [copy the JSON](SPEC-format.md#a-complete-local-example).
+When using your own workflow, open it in the editor and choose **Save**.
+Review the saved file for personal data, uploaded media and credentials
+before sharing it with an agent.
 
-## 2. Name your nodes — names become the keys
+## 2. Inspect the public names
 
-In the editor, give a custom name to every node an agent will touch:
-
-- A named **input** node (e.g. a text node named `Idea`) makes the run call read as
-  `--input "Idea=..."`.
-- A named **output** node (e.g. an image node named `Poster`) makes the result key `Poster`,
-  and `--out` saves it as `Poster.<ext>` where `<ext>` is chosen from the media MIME type
-  (e.g. `jpg`, `png`). Document that agents should use the path the CLI prints, not a
-  hard-coded extension.
-
-Unnamed nodes still work, but the derived keys are generic (`Text`, `Image`, `Image 2`…),
-which makes the skill instructions ambiguous. Name them.
-
-## 3. Put the file in your skill folder
-
-A skill is just a directory:
-
-```
-my-skill/
-├── SKILL.md                          # the playbook the agent reads
-└── workflows/
-    └── my-workflow.noodle-graph.json # your saved file
-```
-
-### Install for agents
-
-**Manual (Claude Code and most agents):** place the directory at
-`.claude/skills/<name>/` (project-level) or `~/.claude/skills/<name>/` (user-level). Other
-agents only need the folder somewhere they can read `SKILL.md` and run commands
-(`.agents/skills/`, `~/.grok/skills/`, etc.).
-
-**Via the open skills CLI** (multi-agent install into `~/.agents/skills/` and vendor
-symlinks):
+From `greet-reader`, run the first command. The second command checks the
+answer without a model, key or payment.
 
 ```sh
-npx skills add nanoodlecom/nanoodle-py@poster-generator -g -y
+python -m nanoodle inspect greeting.json
+python -m nanoodle run greeting.json --input "n2.text=reader!"
 ```
 
-Replace `poster-generator` with your skill's frontmatter `name` when publishing your own
-repo. The CLI discovers skills nested under `examples/` (or anywhere a `SKILL.md` lives).
+Look for `Text` (`n1.text`), `Text 2` (`n2.text`) and the output `Greeting`
+(`n3`). You should see `Hello, reader!`. The direct address `n2.text`
+keeps working if you give the card a different display name.
 
-### Python vs JavaScript skills
+## 3. Write the instructions
 
-This repo's example skill is named `poster-generator`. The sibling
-[nanoodle-js](https://github.com/nanoodlecom/nanoodle-js) package ships a skill with the **same
-name** (same workflow, Node CLI). Installing both into the same agent skill root
-**overwrites** — pick one runtime:
+Save this entire block as `SKILL.md` alongside `greeting.json`. The name
+and description help the agent decide when it applies.
 
-| Runtime | Install skill | Run command |
-|---------|---------------|-------------|
-| Python (this package) | `npx skills add nanoodlecom/nanoodle-py@poster-generator -g -y` | `python -m nanoodle run …` |
-| Node | `npx skills add nanoodlecom/nanoodle-js@poster-generator -g -y` | `npx nanoodle run …` |
-
-## 4. Inspect the workflow to see its real interface
-
-`inspect` prints the inputs, outputs, and settings the engine derives from your file — no API
-key needed, no network calls:
-
-```sh
-python -m nanoodle inspect workflows/my-workflow.noodle-graph.json
-```
-
-(With the package installed, the `nanoodle-py` console script is equivalent:
-`nanoodle-py inspect …`.)
-
-Check that the input keys and output keys are the names you gave your nodes. If not, go back
-to the editor, rename, re-save, replace the file. What `inspect` prints is exactly what your
-SKILL.md should document — including optional inputs (e.g. an LLM `System prompt` field) and
-`--set`table settings.
-
-## 5. Write SKILL.md
-
-The file has two parts:
-
-- **YAML frontmatter** — `name`, plus a `description` that says *what the skill does* **and**
-  *when an agent should use it*. Agents pick skills by description; "use when the user asks
-  for X" is the load-bearing half.
-- **Body** — everything the agent needs to run it without guessing:
-  1. How to get the API key: prefer ambient `NANOGPT_API_KEY`; use `--env-file` only when
-     needed. Precedence for this CLI: `--api-key` > environment > `--env-file`. Porting
-     note: the JS CLI (`nanoodle`) differs — there `--env-file` wins over an ambient
-     environment variable.
-  2. The exact run command, with one `--input` per input key. Paths relative to the skill
-     directory (or absolute).
-  3. Where outputs land (`--out <dir>`): key + MIME-derived extension. Tell the agent to
-     use the path printed on the `<OutputKey>:` line (or `--json`), not a hard-coded
-     `.png`.
-  4. An honest per-run cost note — runs spend real NanoGPT credit, so the agent (and its
-     user) should know roughly how much.
-
-### Template
-
-Copy, fill the `<angle-bracket>` slots, delete what doesn't apply:
-
-```markdown
+````markdown
 ---
-name: <skill-name>
-description: <What it does in one clause>. Use when <the situations where an agent should reach for it>.
+name: greet-reader
+description: Run the local nanoodle greeting when someone asks to test a name in the saved example.
 ---
 
-# <Skill title>
+# Greet a reader
 
-Runs the bundled nanoodle workflow `workflows/<file>.noodle-graph.json` against the NanoGPT
-API. Requires Python >= 3.9 and the `nanoodle` PyPI package (stdlib-only, `pip install nanoodle`).
-
-## API key
-
-The run needs a NanoGPT API key. Prefer `NANOGPT_API_KEY` already in the environment.
-Otherwise pass `--env-file <path-to-.env>` (this CLI: ambient env wins over `--env-file`).
-
-Never print the key.
-
-## Run
-
-python -m nanoodle run <path-to-this-skill>/workflows/<file>.noodle-graph.json \
-  --input "<InputKey>=<what to put here>" \
-  --out <output-dir>
-
-Add `--env-file …` only if the key is not in the environment. Add `--json` for a structured
-result (paths, costUsd, remainingBalance). A failed run with `--json` prints the same object —
-per-node `status` and `error`, the outputs that did complete, and the cost already spent — and
-exits 1. Read the failure from there. A failure caught before the first node runs (a missing
-input, a bad key) prints the same object too, with `nodes` empty, `costUsd` 0 and the reason
-in `errors[0].message`.
-
-Inspect the interface anytime with:
-python -m nanoodle inspect <path-to-this-skill>/workflows/<file>.noodle-graph.json
-
-## Outputs
-
-- Media: `<output-dir>/<OutputKey>.<ext>` — extension follows MIME (jpg/png/…). Use the path
-  printed on the `<OutputKey>:` line; do not hard-code `.png`.
-- Text outputs are printed to stdout.
-
-## Cost
-
-Each run costs about $<amount> in NanoGPT credit (<which node(s) dominate the cost>).
-```
-
-## Worked example
-
-See [`examples/agent-skill/poster-generator/`](../examples/agent-skill/poster-generator/) — a
-complete skill (SKILL.md + workflow) that turns a one-line idea into a poster image. Its
-workflow is the nanoodle starter graph with the text node named `Idea` and the image node
-named `Poster`, so the command reads `--input "Idea=..."` and the result saves as
-`Poster.<ext>` (path printed by the CLI).
-
-Install that example for coding agents:
+Work in the folder containing this skill. Use the person's name in place
+of reader. Keep the trailing exclamation mark and pass the input as one
+argument. No API key or payment is needed.
 
 ```sh
-npx skills add nanoodlecom/nanoodle-py@poster-generator -g -y
-# package must also be installed for the CLI:
-pip install nanoodle
+python -m nanoodle run greeting.json --input "n2.text=reader!"
 ```
 
-Skills built this way work for Claude Code out of the box
-(`.claude/skills/<name>/SKILL.md`) and for any other agent that can read a markdown playbook
-and run a shell command — the playbook *is* the integration.
+Return the text named Greeting. For reader, expect Hello, reader!
+If the command fails, report the error and check the input with
+`python -m nanoodle inspect greeting.json`.
+````
+
+## 4. Try a second value
+
+Place the folder where your agent looks for project skills. Keep both
+files together. Ask it to greet Rosa with the saved example and look for
+`Hello, Rosa!`. If you use a different graph, update the input keys and
+expected outputs from [the inspection results](SPEC-io.md).
+
+## 5. Adapt the poster example
+
+[Read the poster skill](../examples/agent-skill/poster-generator/SKILL.md) and
+[its workflow](../examples/agent-skill/poster-generator/workflows/poster.noodle-graph.json). The graph uses a text model to turn
+an idea into a prompt, then an image model to paint it. To install the
+example with the [skills CLI](https://github.com/vercel-labs/skills), use
+a terminal with Node.js and npm. The first command lists the skills and
+the second lets you choose where to install the example.
+
+```sh
+npx skills add nanoodlecom/nanoodle-py --list
+npx skills add nanoodlecom/nanoodle-py --skill poster-generator
+```
+
+The JavaScript and Python versions use the same skill name and graph.
+Pick one per installation folder. The skills CLI installs the instructions
+and JSON. The Python runner still needs to be available where the agent
+uses it.
+
+From the installed `poster-generator` folder, check the names before paying.
+
+```sh
+python -m nanoodle inspect workflows/poster.noodle-graph.json
+```
+
+| What to check | Expected name |
+| --- | --- |
+| Poster idea | `Idea` or `n1.text` |
+| Optional instructions for the text model | `System prompt` or `n2.system` |
+| Model IDs and image size | `n2.model`, `n3.model` and `n3.size` |
+| Result | `Poster` |
+
+**Paid run.** This command sends the idea to NanoGPT. Check the prices of
+both models, use a fresh output folder and supply `NANOGPT_API_KEY` through
+the environment. Keep it outside the workflow and the skill file.
+
+```sh
+python -m nanoodle run workflows/poster.noodle-graph.json \
+  --input "Idea=a paper dragon above a rainy market" \
+  --out ./poster-out --json
+```
+
+Read the JSON result on standard output. Check `errors` and look for
+`outputs.Poster.file`. Open that file and compare it with the requested idea.
+Use the path the CLI returned because the image format can vary.
+Report `costUsd` with `costExact` so the user knows whether any charges
+were missing.
