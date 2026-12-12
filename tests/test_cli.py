@@ -9,6 +9,7 @@ import os
 import shutil
 import struct
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -392,6 +393,21 @@ class RunCliTest(MockedTest):
             self.assertEqual(list(result["stepFiles"]), ["g"])
             self.assertEqual(Path(result["stepFiles"]["g"]["text"]).read_text(), "no")
             self.assertEqual(len(self.mock.requests), 1)
+
+    def test_save_step_keeps_parallel_requests_in_one_run(self):
+        self.mock.script("POST", "/api/v1/chat/completions",
+                         dict(chat_response("finished"), barrier=threading.Barrier(2)))
+        with tempfile.TemporaryDirectory() as d:
+            code, out, err = run_cli(["run", fixture("parallel-lanes.json"), "--json", "--out", d,
+                                      "--save-step", "n3", "--save-step", "n2",
+                                      "--base-url", self.mock.base_url, "--api-key", "fixture"])
+            self.assertEqual(code, 0, err)
+            result = json.loads(out)
+            self.assertEqual(result["outputs"], {"Lane A": "finished", "Lane B": "finished"})
+            for key in ("n2", "n3"):
+                self.assertEqual(Path(result["stepFiles"][key]["text"]).read_text(), "finished")
+            self.assertEqual(len(self.mock.requests), 2)
+            self.assertEqual(self.mock.max_concurrent, 2)
 
     def test_save_step_distinct_safe_paths_and_no_overwrite(self):
         ids = ["A B", "a_B", "../draft", "__proto__", "constructor"]
