@@ -234,6 +234,26 @@ Unselected nodes have `status == "skipped"` with `skip_reason == "branch"` and i
 no provider cost. Existing `decide` nodes and closed gates retain their original behavior.
 Use an executor with branch support for new branch graphs.
 
+In the [three-writer example](tests/fixtures/decider-branches.json), follow **Request**
+to the first decision. Only a No from **Technical topic?** reaches the
+**Creative topic?** step.
+
+| Try this request | Expected decisions | Writer |
+| --- | --- | --- |
+| How does a phone know which way is up? | Yes | Technical answer |
+| Tell a tiny story about a lost mitten. | No → Yes | Playful answer |
+| Make a grocery list for a picnic. | No → No | Direct answer |
+
+Each writer keeps its own instructions. The chosen writer gets the original request
+and one point from **Shared context**. **Answer** receives just that writer’s reply.
+
+Live decisions can vary and use balance. From this checkout, test all three routes
+with simulated responses for free.
+
+```sh
+PYTHONPATH=src python -m unittest tests.test_decider_branches
+```
+
 ## CLI
 
 Use `nanoodle-py` or `python -m nanoodle`. Both commands below work
