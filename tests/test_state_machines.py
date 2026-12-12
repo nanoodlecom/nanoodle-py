@@ -90,8 +90,11 @@ class PollLifecycleTest(unittest.TestCase):
                 return json_resp(200, {"runId": "job", "cost": 0.1})
             self.polls.append(url)
             return replies[min(len(self.polls) - 1, len(replies) - 1)]
+        # A recovery sequence can need nine turns on a busy runner. Check
+        # its exact poll count here. The clock-controlled tests below check
+        # deadlines and cancellation independently of scheduler latency.
         return workflow(kind, http=http, poll_intervals={"video": 0.001, "audio": 0.001},
-                        timeouts={"video": 0.04, "audio": 0.04})
+                        timeouts={"video": 2, "audio": 2})
 
     def test_permanent_http_failures_are_terminal_even_with_non_json_body(self):
         for kind in ("tvideo", "tts", "model3d"):

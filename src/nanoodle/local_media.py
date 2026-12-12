@@ -550,16 +550,14 @@ def extract_video_frames(url, count=1, gap=0.5, dir="end", fetcher=None,
             step = max(0.0, float(gap))
         except (TypeError, ValueError):
             step = 0.5
-        eps = 0.04
-        out, _ = _run("ffprobe", [
-            "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", in_path], **ra)
-        try:
-            dur = float(out.decode("utf-8", "replace").strip())
-        except ValueError:
+        # Audio can outlast the picture. FFmpeg selects the first frame
+        # at or after a seek, so aim halfway between the last two frames.
+        # A fixed 40 ms offset misses 20 fps video and skips a frame at 60.
+        clip = _probe_clip(in_path, ra)
+        dur = clip["duration"]
+        if not 0 < dur < math.inf:
             raise NanoodleError("video has no readable duration")
-        if not (dur > 0):
-            raise NanoodleError("video has no readable duration")
+        eps = 1.5 * clip["frame"]
         result = {}
         for i in range(n):
             # Between frames: honour workflow timeout/cancel so a long vframes
@@ -570,7 +568,18 @@ def extract_video_frames(url, count=1, gap=0.5, dir="end", fetcher=None,
             t = max(0.0, min(max(0.0, dur - eps), t))
             frame_path = os.path.join(d, "f%d.jpg" % (i + 1))
             _run("ffmpeg", [
-                "-y", "-ss", str(t), "-i", in_path, "-frames:v", "1", "-q:v", "2", frame_path], **ra)
+                "-y", "-ss", str(t), "-i", in_path, "-map", "0:V:0",
+                "-frames:v", "1", "-q:v", "2", frame_path], **ra)
+            if not os.path.isfile(frame_path) or not os.path.getsize(frame_path):
+                # A variable frame rate or a missing video duration can still
+                # put the seek beyond the final image. FFmpeg exits 0 without
+                # a file in this case. Use the actual display timestamps.
+                tail = _extract_indexed_frames(
+                    in_path, d, n - i if from_end else 1, None, step, 0, math.inf,
+                    True, cancel_check, deadline)
+                for offset in range(n - i):
+                    result[f"frame{i + offset + 1}"] = tail[f"frame{min(offset + 1, len(tail))}"]
+                break
             result["frame%d" % (i + 1)] = _data_url_from_file(frame_path, "image/jpeg")
         return result
 
