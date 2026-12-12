@@ -1796,9 +1796,19 @@ def _run_remix(engine, node, inp, on_cost):
         raise NanoodleError("no prompt — describe the cover / extension first")
     extra = _collect_audio_params(node)
     src = _as_url(inp["audio"])
-    if not re.match(r"^https?:", src) and len(src) > MEDIA_INLINE_MAX:
-        raise NanoodleError("source audio is too large to inline (~4 MB send limit) — use a shorter clip")
-    extra["audio"] = src
+    # Match the editor. MiniMax Cover takes a hosted source in audio_url.
+    # A source saved in advanced parameters wins over the connected track.
+    hosted = re.match(r"^https?:", src, re.I)
+    cover = str(_mdl(node)).strip().lower() == "minimax/music-cover"
+    saved = str(extra.get("audio_url") or "").strip()
+    if cover and (saved or hosted):
+        if not saved:
+            extra["audio_url"] = src
+        extra.pop("audio", None)
+    else:
+        if not hosted and len(src) > MEDIA_INLINE_MAX:
+            raise NanoodleError("source audio is too large to inline (~4 MB send limit) — use a shorter clip")
+        extra["audio"] = src
     return {"audio": _gen_audio(engine, node, on_cost, text, extra)}
 
 

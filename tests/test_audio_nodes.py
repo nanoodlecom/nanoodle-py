@@ -279,6 +279,33 @@ class MusicStylePromptTest(MockedTest):
 
 
 class RemixTest(MockedTest):
+    def test_minimax_cover_matches_the_editor_source_field(self):
+        hosted = "https://fixture.invalid/song.mp3"
+        saved = "https://fixture.invalid/other.mp3"
+        inline = "data:audio/mpeg;base64,U1JD"
+        model = "minimax/music-cover"
+        for name, src, extra, expected in [
+                (model, hosted, {}, {"audio_url": hosted}),
+                (model, hosted, {"audio_url": saved, "audio": "unused"}, {"audio_url": saved}),
+                (model, inline, {"audio_url": saved}, {"audio_url": saved}),
+                (model, hosted, {"audio_url": " "}, {"audio_url": hosted}),
+                (model, inline, {}, {"audio": inline}),
+                ("ace-step-cover", hosted, {}, {"audio": hosted}),
+        ]:
+            with self.subTest(name=name, extra=extra, src=src):
+                self.mock.script("POST", "/api/v1/audio/speech",
+                                 {"status": 200, "json": {"url": "https://fixture.invalid/result.mp3"}})
+                wf = self.wf_dict({"nodes": [
+                    {"id": "song", "type": "aupload", "fields": {"audio": src}},
+                    {"id": "cover", "type": "remix", "fields": {
+                        "model": name, "prompt": "try jazz", "extraJson": json.dumps(extra),
+                    }},
+                ], "links": [{"from": {"node": "song", "port": "audio"},
+                              "to": {"node": "cover", "port": "audio"}}]}, **FAST)
+                wf.run()
+                req = self.mock.requests_to("/api/v1/audio/speech")[-1]
+                self.assertEqual(req.json, {"model": name, "input": "try jazz", **expected})
+
     def test_https_source_rides_as_is(self):
         self.mock.script("POST", "/api/v1/audio/speech",
                          {"status": 200, "json": {"url": "https://cdn/r.mp3"}})
