@@ -34,38 +34,41 @@ pip install nanoodle
 export NANOGPT_API_KEY=...   # nano-gpt.com API key (or OAuth access token)
 ```
 
-Requires **0.2.0+** for share-link loading, the local media nodes
-(resize/vframes/combine/soundtrack/trim/extractaudio), and x402 `--pay`.
-
 ## Quickstart (library)
+
+[Download greeting.json](https://nanoodle.com/guide/greeting.json) into your project.
+Two text inputs feed a Join step. The saved graph says `Hello, world!`.
+This version changes the second input and prints `Hello, reader!`.
+It uses no key and makes no model calls.
 
 ```python
 from nanoodle import Workflow
 
-wf = Workflow.load("noodle-graph.json")
-result = wf.run({"Text": "a cozy ramen shop on a rainy night"})
-img = result["Image"]                        # media: MediaRef (url + bytes()/save())
-img.save("ramen." + img.suggested_extension())   # extension matches the actual MIME (often jpg)
-print(result.cost_usd, result.remaining_balance)
+wf = Workflow.load("greeting.json")
+result = wf.run({"n2.text": "reader!"})
+print(result["Greeting"])
 ```
 
-With the app’s starter graph (text → LLM prompt-writer → image), that’s the whole program.
+For a model workflow, [browse the worked examples](https://nanoodle.com/guide/examples/).
+Use **Save** in the editor to download the current JSON. Replace `greeting.json`
+and inspect its inputs and outputs before running it. Models use your NanoGPT
+balance. Review any text and media you send.
 
-### The URL is the package
+### Load an editor link
 
-Every nanoodle share link is a runnable artifact. Anywhere a `graph.json` path
-is accepted — `Workflow.load` or the CLI — a share link works just as well:
+Choose **Share workflow** in the editor to copy the full link. In Bash,
+type `read -r link` and press Enter. Paste the link on the next line and
+press Enter again. Inspect it without running any models.
 
-```python
-wf = Workflow.load("https://nanoodle.com/#g=...")          # workflow link
-wf = Workflow.load("https://nanoodle.com/play.html#a=...")  # app link (graph only)
+```bash
+python -m nanoodle inspect "$link"
 ```
 
-Workflow links (`#g=`/`#j=`) and app links (`#a=`, graph only — the app shell
-stays in the browser) both decode, as do `da.gd`/TinyURL short links (resolved
-by reading redirect headers; no credentials are ever sent). Direct fragment
-links decode **fully offline** — zero network I/O, stdlib only. Paste one
-straight from a README, a chat, or a tweet.
+Full `#g=` and `#j=` workflow links and the graph inside an `#a=` app link
+decode locally. Shortened links need a network request. The names `#example=`,
+`#library=` and `#field=` point to the latest examples in the browser.
+Open those first, then save the file or copy a full share link.
+[What’s included when you share](https://nanoodle.com/guide/share-links).
 
 Links mangled in transit (a character flipped or dropped by a chat app or a
 copy/paste) are recovered best-effort: the graph's nodes and wires are salvaged
@@ -219,17 +222,26 @@ Use an executor with branch support for new branch graphs.
 
 ## CLI
 
-Installed as `nanoodle-py` (and `python -m nanoodle` always works):
+Use `nanoodle-py` or `python -m nanoodle`. Both commands below work
+offline with the greeting file from the quickstart.
 
 ```bash
-nanoodle-py inspect graph.json
-nanoodle-py run graph.json --input Text="a cozy ramen shop" --set n3.size=1k --out ./out
-nanoodle-py run graph.json --input n2.system=@style.txt --json
-nanoodle-py run graph.json --env-file .env --input Text="hello"   # NANOGPT_API_KEY from a .env file
-nanoodle-py inspect "https://nanoodle.com/#g=..."                 # a share link works too (quote it — # is a shell comment)
+python -m nanoodle inspect greeting.json
+python -m nanoodle run greeting.json --input "n2.text=reader!"
 ```
 
-- `--out DIR` — save media outputs to files
+For a paid example,
+[download the poster workflow](https://raw.githubusercontent.com/nanoodlecom/nanoodle-py/main/examples/agent-skill/poster-generator/workflows/poster.noodle-graph.json).
+Save it as `poster.noodle-graph.json`. Inspect the `Idea` input and `Poster`
+output, then set `NANOGPT_API_KEY` in your environment. **Run pays for a
+prompt writer and one 2K image.** Check the lighting against the description.
+
+```bash
+python -m nanoodle inspect poster.noodle-graph.json
+python -m nanoodle run poster.noodle-graph.json --input "Idea=A ramen shop on a rainy night, warm inside and blue outside" --out ./renders
+```
+
+- `--out DIR` — save media outputs to files. When a Video to frames node is a final output, the CLI saves every extracted frame in order. With `--json`, `outputs` keeps the first image. For multiple frames, `frameFiles` lists their paths by output name.
 - `--json` — machine-readable result
 - `--env-file PATH` — load `.env`-style `KEY=VALUE` lines (existing env vars win)
 
@@ -253,13 +265,59 @@ is `0.0`, and the reason is in `errors[0].message`:
 When an output cannot be saved, the CLI continues saving the other media.
 `--json` reports the save error and the unsaved output’s URL alongside the run result.
 
+### Use the selected video settings
+
+For a graph that generates video, save [NanoGPT’s public video models](https://nano-gpt.com/api/v1/video-models) as `video-models.json`.
+Use a recent copy so that the runner knows which settings the model accepts.
+For example, one model calls the clip length `duration` and another calls it `seconds`.
+Without this file, the Python runner uses the standard field names saved in the graph.
+
+```sh
+python -m nanoodle inspect film.json --video-models video-models.json
+# Review the models, inputs and price before running. This step can spend balance.
+python -m nanoodle run film.json --video-models video-models.json --out ./film
+```
+
+Both commands read the file locally. The settings file is optional. Local edits
+like trimming a saved clip work without it. In code, pass the same list to the workflow.
+
+```python
+import json
+from nanoodle import Workflow
+
+with open("video-models.json", encoding="utf-8") as source:
+    video = json.load(source)["data"]
+wf = Workflow.load("film.json", catalog={"video": video})
+```
+
 ## Supported nodes
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video/3D model), choice, join, comment, endpoint‡, slice-3d, sprite-stack-render |
+| local | text, upload (image/audio/video/3D model), choice, join, comment, endpoint‡, slice-3d, sprite-stack-render, render3d |
 | local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
 | NanoGPT | llm (incl. vision + audio input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d, vedit, lipsync, music, remix, tts, transcribe, cleanvoice |
+
+### Render a 3D model locally
+
+The optional `render3d` step uses the same local Three.js scene as the JavaScript
+executor. It reads a GLB or self-contained glTF model and renders a PNG or an
+H.264 turntable. Video output requires `ffmpeg` on your path. Inspecting the
+workflow requires none of these tools.
+
+Use the [source checkout](https://github.com/nanoodlecom/nanoodle-py) for
+this feature. Run these commands in the project root from a virtual environment.
+
+```bash
+python -m pip install '.[render3d]'
+python -m playwright install chromium
+```
+
+To reuse an existing Chromium executable, set `NANOODLE_CHROME` to its path
+and skip the second command. A 3D generation step upstream still uses
+your NanoGPT balance.
+
+### Make a sprite animation
 
 Wire `mupload.model` or Idol Max Turbo’s `model` output to `slice-3d.model`, then connect `slice-3d.sheet` to `sprite-stack-render.sheet`. The slicer accepts self-contained glTF/GLB triangle meshes, including skinned characters, and uncompressed Gaussian PLY. For CLI file inputs, use `--input m.model=@knight.gltf` or `--input m.model=@cloud.ply`, replacing `m` with the model upload node’s ID. A single frame with the clip field empty slices the authored rest pose. Select `preset: "character"` for 128-pixel tiles, 80 layers, source colors and an outline. Explicit fields override individual preset values.
 
@@ -277,7 +335,7 @@ Python reads PNG, JPEG, GIF, WebP, BMP, ICO, CUR and AVIF images. It projects th
 
 `wf.estimate(catalogs)` forecasts one run from a catalog you supply. Nothing is fetched. An untouched video audio switch is priced at the catalog default (what NanoGPT bills when the key is omitted). An explicit audio-off stays on the silent tier.
 
-† **local media** needs **ffmpeg** on `PATH` (soft dependency — not a PyPI package). Same behaviour as the browser app; clear error if ffmpeg is missing.
+† **Local media** needs `ffmpeg` and `ffprobe` on your `PATH`. Install both with your system package manager. Combine fits each shot inside the first shot’s frame and keeps the sound in sync, including silent sections. It follows the numbered inputs, even if you use the same file twice. By default it skips the opening frame of each later clip to avoid a repeated picture. For independent takes, set `"dedup": false` in the Combine node’s `fields`. Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
 
 \* **inpaint:** the browser app composites the mask onto black at the source
 pixel size; this library passes your mask through verbatim. Supply a

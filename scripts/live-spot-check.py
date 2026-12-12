@@ -8,7 +8,7 @@ NEVER run by CI or pre-commit hooks. Run it by hand:
     python3 scripts/live-spot-check.py --env-file ../nanoodle/.env
     python3 scripts/live-spot-check.py --image   # also runs the starter graph image step
 
-Default run: text -> llm (zai-org/glm-5.2, maxTokens 60) and prints the text + cost.
+Default run: text -> llm (z-ai/glm-5.3-flash, maxTokens 60) and prints the text + cost.
 """
 
 import argparse
@@ -27,7 +27,7 @@ TEXT_ONLY_GRAPH = {
     "nodes": [
         {"id": "n1", "type": "text", "fields": {"text": "a cozy ramen shop on a rainy night"}},
         {"id": "n2", "type": "llm",
-         "fields": {"model": "zai-org/glm-5.2", "maxTokens": "60",
+         "fields": {"model": "z-ai/glm-5.3-flash", "maxTokens": "60",
                     "system": "Reply with one short vivid sentence."}},
     ],
     "links": [
@@ -63,7 +63,7 @@ def main():
         if evt["type"] == "node-start":
             print("  ▶ %s" % evt["name"], file=sys.stderr)
 
-    print("== live text run (zai-org/glm-5.2, maxTokens 60) ==")
+    print("== live text run (z-ai/glm-5.3-flash, maxTokens 60) ==")
     wf = Workflow.from_dict(TEXT_ONLY_GRAPH)
     result = wf.run(on_progress=progress)
     print(result["LLM"])

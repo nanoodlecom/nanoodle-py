@@ -55,6 +55,23 @@ class Model3dRunTest(MockedTest):
         self.assertIn("Add a prompt or connect an image first.", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
 
+    def test_choice_wire_selects_generator(self):
+        self.mock.script("POST", "/api/generate-video",
+                         {"status": 200, "json": {"runId": "chosen", "cost": 0.2}})
+        self.mock.script("GET", "/api/video/status",
+                         _status({"kind": "3d", "model_url": "https://cdn/kettle.glb"}))
+        wf = self.wf_dict({"nodes": [
+            {"id": "c", "type": "choice", "fields": {"options": "text-only"}},
+            {"id": "m", "type": "model3d", "fields": {"model": "unused", "prompt": "small kettle"}},
+        ], "links": [
+            {"id": "l", "from": {"node": "c", "port": "text"}, "to": {"node": "m", "port": "model"}},
+        ]}, catalog={"model3d": [{"id": "text-only", "architecture": {"input_modalities": ["text"]}}]}, **FAST)
+        wf.run()
+        body = self.mock.requests_to("/api/generate-video")[0].json
+        self.assertEqual(body["model"], "text-only")
+        self.assertEqual(body["prompt"], "small kettle")
+        self.assertNotIn("model_url", body)
+
     def test_image_only_omits_empty_prompt_and_polls_model_url(self):
         self.mock.script("POST", "/api/generate-video",
                          {"status": 200, "json": {"runId": "3d-1", "cost": 0.04}})
@@ -193,6 +210,26 @@ class Model3dRiggingTest(MockedTest):
         {"id": "tripo3d/v2.5",
          "architecture": {"modality": "image->3d", "input_modalities": ["image"]}},
     ]}
+
+    def test_mesh_processor_uses_existing_model_without_catalog(self):
+        for model in ("hyper3d/rigging", "tripo3d/segment", "hyper3d/lowpoly"):
+            self.mock.script("POST", "/api/generate-video",
+                             {"status": 200, "json": {"runId": "mesh", "cost": 0.2}})
+            self.mock.script("GET", "/api/video/status",
+                             _status({"kind": "3d", "model_url": "https://cdn/output.glb"}))
+            opts = {"input_mode": "mesh"} if model == "hyper3d/lowpoly" else {}
+            wf = self.wf_dict({"nodes": [
+                {"id": "m", "type": "mupload", "fields": {"model": "https://cdn/hero.glb"}},
+                {"id": "r", "type": "model3d", "fields": {"model": model, "modelOpts": opts}},
+            ], "links": [
+                {"id": "l", "from": {"node": "m", "port": "model"}, "to": {"node": "r", "port": "model"}},
+            ]}, **FAST)
+            self.assertEqual([s.node_id for s in wf.inputs if not s.optional], ["m"])
+            wf.run()
+            body = self.mock.requests_to("/api/generate-video")[-1].json
+            self.assertEqual(body["model_url"], "https://cdn/hero.glb")
+            self.assertEqual(body["model"], model)
+            self.assertNotIn("imageDataUrl", body)
 
     def test_mupload_mesh_wire_sent_as_model_url(self):
         self.mock.script("POST", "/api/generate-video",

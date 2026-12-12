@@ -326,8 +326,8 @@ class SettingsTest(unittest.TestCase):
         wf = Workflow.load(fixture("starter-graph.json"), api_key="k")
         settings = {s.key: s for s in wf.settings}
         self.assertIn("n2.model", settings)
-        self.assertEqual(settings["n2.model"].default, "zai-org/glm-5.2")
-        self.assertEqual(settings["n3.size"].default, "1k")
+        self.assertEqual(settings["n2.model"].default, "z-ai/glm-5.3-flash")
+        self.assertEqual(settings["n3.size"].default, "2k")
         self.assertNotIn("n3.prompt", settings)   # wired IO, never a setting
 
     def test_wired_setting_refused(self):

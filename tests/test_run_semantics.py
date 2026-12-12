@@ -113,13 +113,13 @@ class RunIsolationTest(MockedTest):
         self.mock.script("POST", "/api/v1/chat/completions", chat_response("txt"))
         self.mock.script("POST", "/v1/images/generations", image_response(b64_list=[PNG_B64]))
         wf = self.wf("starter-graph.json")
-        wf.run({"Text": "x"}, settings={"n3.size": "2k"})
-        self.assertEqual(self.mock.requests_to("/v1/images/generations")[0].json["size"], "2k")
+        wf.run({"Text": "x"}, settings={"n3.size": "4k"})
+        self.assertEqual(self.mock.requests_to("/v1/images/generations")[0].json["size"], "4k")
         self.mock.reset()
         self.mock.script("POST", "/api/v1/chat/completions", chat_response("txt"))
         self.mock.script("POST", "/v1/images/generations", image_response(b64_list=[PNG_B64]))
         wf.run({"Text": "x"})
-        self.assertEqual(self.mock.requests_to("/v1/images/generations")[0].json["size"], "1k")
+        self.assertEqual(self.mock.requests_to("/v1/images/generations")[0].json["size"], "2k")
 
 
 class ResultLookupTest(MockedTest):

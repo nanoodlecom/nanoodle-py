@@ -1,0 +1,3 @@
+# Keep the vendored Three.js modules identical to the browser renderer.
+src/nanoodle/render3d_assets/three.module.js linguist-vendored whitespace=-space-before-tab
+src/nanoodle/render3d_assets/addons/** linguist-vendored whitespace=-space-before-tab
