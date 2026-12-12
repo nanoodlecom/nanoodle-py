@@ -341,6 +341,26 @@ your NanoGPT balance.
 
 ### Make a sprite animation
 
+**Try the walking fox.** Save the [workflow](https://nanoodle.com/examples/gallery/slice-3d/graph.json)
+as `fox-walk.json` alongside [Fox.glb](https://nanoodle.com/examples/gallery/slice-3d/Fox.glb).
+The model already contains the walk. This runs locally without an API key.
+
+Look for `sprite videos` in `python -m nanoodle run --help`. If it’s missing,
+[install the current source](#install) first. Run this from the folder with both files.
+
+```sh
+python -m nanoodle run fox-walk.json --input fox.model=@Fox.glb --out ./walk --json
+```
+
+Open `walk/Sprite_stack_render_video.mp4` and watch the paws change places.
+The camera stays fixed for all 12 poses. `Sprite_stack_render.png` shows
+the first pose. For a different gait, add `--set slice.clip=Run` and compare
+both loops. Walk lasts about 0.71 seconds and Run about 1.16.
+
+The report keeps the poster under `outputs` and gives the video
+path in `extraOutputs.render.video.file`. Here `render` is the last step’s ID.
+A still pose without a turntable has no video.
+
 Wire `mupload.model` or Idol Max Turbo’s `model` output to `slice-3d.model`, then connect `slice-3d.sheet` to `sprite-stack-render.sheet`. The slicer accepts self-contained glTF/GLB triangle meshes, including skinned characters, and uncompressed Gaussian PLY. For CLI file inputs, use `--input m.model=@knight.gltf` or `--input m.model=@cloud.ply`, replacing `m` with the model upload node’s ID. A single frame with the clip field empty slices the authored rest pose. Select `preset: "character"` for 128-pixel tiles, 80 layers, source colors and an outline. Explicit fields override individual preset values.
 
 For an animated model, set `frames` to 2–64 and optionally set `clip` to the exact animation name. For example, `{"clip":"Walk","frames":12,"preset":"character"}` samples twelve poses over one walk cycle. A blank clip selects the first animation when multiple poses are requested. All poses share bounds, scale and baseline. The sheet output is a PNG for a single pose and a looping APNG of horizontal layer strips for multiple poses. The layout output contains the world bounds plus the selected clip, duration and sample times for a sequence.
