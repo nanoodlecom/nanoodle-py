@@ -2,10 +2,10 @@
 import io
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from nanoodle import NanoodleError, Workflow, media_from_file
-from nanoodle.render3d import _check_model, _plan
+from nanoodle.render3d import _check_model, _plan, _serve_asset
 from tests import fixture
 from tests._util import tripwire_http
 
@@ -36,6 +36,25 @@ class Render3DTest(unittest.TestCase):
         with patch("shutil.which", return_value=None):
             with self.assertRaisesRegex(NanoodleError, "ffmpeg"):
                 workflow(paid=True).run(settings={"r.mode": "video"})
+
+    def test_only_scene_code_uses_playwright_routes(self):
+        # The GLB must stay off Playwright's base64 control channel. Combined
+        # with the real render below, this also exercises local file loading.
+        for path in ["model.glb", "scene.html?extra", "other.js", "../model.glb"]:
+            route = Mock()
+            route.request.method = "GET"
+            route.request.url = "https://render.invalid/" + path
+            _serve_asset(route)
+            route.abort.assert_called_once()
+            route.fulfill.assert_not_called()
+        route = Mock()
+        route.request.method = "GET"
+        route.request.url = "https://render.invalid/scene.html"
+        _serve_asset(route)
+        route.abort.assert_not_called()
+        options = route.fulfill.call_args.kwargs
+        self.assertEqual(options["content_type"], "text/html")
+        self.assertIn("#local-file", options["path"].read_text(encoding="utf-8"))
 
     def test_rejects_external_assets_and_overlarge_video(self):
         for key in ("images", "buffers"):
