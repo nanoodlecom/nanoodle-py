@@ -480,6 +480,33 @@ class RunCliTest(MockedTest):
         self.assertIn(message, err)
         self.assertEqual(self.mock.requests, [])
 
+    def test_hosted_video_uses_download_type_and_reserves_other_output_names(self):
+        clip = Path(fixture("media/clipA.mp4")).read_bytes()
+        other = Path(fixture("media/clipB.mp4")).read_bytes()
+        inline = "data:video/mp4;base64," + base64.b64encode(other).decode("ascii")
+        self.mock.script("GET", "/result", {"body": clip, "headers": {"Content-Type": "video/mp4"}})
+        graph = {"nodes": [
+            {"id": "a", "type": "vupload", "name": "Clip A", "fields": {"video": inline}},
+            {"id": "b", "type": "vupload", "name": "Clip / A",
+             "fields": {"video": self.mock.base_url + "/result"}},
+            {"id": "c", "type": "vupload", "name": "Clip_A_2", "fields": {"video": inline}},
+        ]}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "graph.json"
+            path.write_text(json.dumps(graph))
+            folder = Path(d) / "out"
+            code, out, err = run_cli(["run", str(path), "--json", "--save-step", "b", "--out", str(folder)])
+            self.assertEqual(code, 0, err)
+            report = json.loads(out)
+            saved = folder / "Clip_A_3.mp4"
+            self.assertEqual(report["outputs"]["Clip / A"], {"file": str(saved), "mime": "video/mp4", "url": None})
+            self.assertEqual(report["stepFiles"]["b"]["video"], str(saved))
+            self.assertEqual(saved.read_bytes(), clip)
+            self.assertEqual((folder / "Clip_A.mp4").read_bytes(), other)
+            self.assertEqual((folder / "Clip_A_2.mp4").read_bytes(), other)
+            self.assertEqual(len(list(folder.iterdir())), 3)
+            self.assertEqual(len(self.mock.requests), 1)
+
     def test_distinct_media_outputs_get_distinct_sanitized_filenames(self):
         clip_a = Path(fixture("media/clipA.mp4")).read_bytes()
         clip_b = Path(fixture("media/clipB.mp4")).read_bytes()
