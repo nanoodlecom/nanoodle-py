@@ -2,7 +2,7 @@
 
   python -m nanoodle inspect graph.json
   python -m nanoodle run graph.json --input Text="a cozy ramen shop" \
-      --input n2.system=@sys.txt --set n3.size=1k --out ./out [--json]
+      --input n2.system=@sys.txt --set n3.size=2k --out ./out [--json]
 
 The graph argument is also "the URL is the package": pass any nanoodle share
 link where a graph.json path is accepted — a full URL, a bare #g=/#j=/#a=
@@ -83,8 +83,29 @@ def _fmt_media_default(v, kind):
     return "prefilled %s" % _fmt_default(s)
 
 
+def _video_catalog(args):
+    """Accept a saved public endpoint response or its data array, without a fetch."""
+    path = getattr(args, "video_models", None)
+    if path is None:
+        return None
+    try:
+        with open(path, encoding="utf-8") as src:
+            data = json.load(src)
+    except (ValueError, OSError):
+        raise NanoodleError("Could not read --video-models. Supply a local JSON file from /api/v1/video-models.") from None
+    rows = data.get("data") if isinstance(data, dict) else data
+    if (not isinstance(rows, list) or not rows
+            or any(not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                   or not row["id"].strip() for row in rows)
+            or not any(isinstance(row.get("supported_parameters"), dict)
+                       and isinstance(row["supported_parameters"].get("parameters"), dict)
+                       for row in rows)):
+        raise NanoodleError("Invalid --video-models file. Save the JSON response from /api/v1/video-models.")
+    return {"video": rows}
+
+
 def cmd_inspect(args):
-    wf = Workflow.load(args.graph, api_key=args.api_key or "unused-for-inspect")
+    wf = Workflow.load(args.graph, api_key=args.api_key or "unused-for-inspect", catalog=_video_catalog(args))
     for w in wf.warnings:
         print("warning: %s" % w, file=sys.stderr)
     print("Inputs:")
@@ -131,10 +152,12 @@ def _save_outputs(result, outputs, out_dir):
     try:
         os.makedirs(out_dir, exist_ok=True)
     except (OSError, ValueError) as error:
-        return {}, [{"node_id": None, "name": None,
+        return {}, {}, [{"node_id": None, "name": None,
                      "message": "could not create output directory %r — %s" % (out_dir, error)}]
     errors = []
     media = []
+    extra_frames = []
+    frame_files = {}
     for output in outputs:
         value = result.outputs.get(output.key)
         if isinstance(value, MediaRef):
@@ -144,13 +167,23 @@ def _save_outputs(result, outputs, out_dir):
             except (NanoodleError, OSError, ValueError) as error:
                 errors.append(_output_save_error(output, error))
                 continue
-            media.append((output, value, safe, ext))
+            media.append((output, value, safe, ext, 1))
+            if output.type == "vframes":
+                # Read actual ports. A setting or short input can change how
+                # many frames were produced. Preserve the primary output path.
+                out = result.nodes[output.node_id].out
+                frame = 2
+                while f"frame{frame}" in out:
+                    frame_files.setdefault(output.key, [])
+                    extra_frames.append((output, out[f"frame{frame}"], f"{safe}_frame{frame}", ext, frame))
+                    frame += 1
+    media.extend(extra_frames)
 
     # Reserve preferred filenames first, including for outputs saved later.
-    reserved = {f"{stem}.{ext}".lower() for _, _, stem, ext in media}
+    reserved = {f"{stem}.{ext}".lower() for _, _, stem, ext, _ in media}
     used = set()
     saved = {}
-    for output, value, stem, ext in media:
+    for output, value, stem, ext, frame in media:
         filename = f"{stem}.{ext}"
         if filename.lower() in used:
             suffix = 2
@@ -165,9 +198,12 @@ def _save_outputs(result, outputs, out_dir):
             value.save(path)
         except (NanoodleError, OSError, ValueError) as error:
             errors.append(_output_save_error(output, error))
-            continue
-        saved[output.key] = path
-    return saved, errors
+            path = None
+        if frame == 1 and path:
+            saved[output.key] = path
+        if output.key in frame_files:
+            frame_files[output.key].append(path)
+    return saved, frame_files, errors
 
 
 def _pay_printer(inv):
@@ -226,6 +262,7 @@ def cmd_run(args):
     try:
         wf = Workflow.load(args.graph,
                            api_key="" if pay else args.api_key,
+                           catalog=_video_catalog(args),
                            payment=_pay_printer if pay else None,
                            base_url=args.base_url or "https://nano-gpt.com")
         inputs = _parse_kv(args.input, "input")
@@ -280,7 +317,7 @@ def cmd_run(args):
         return _print_prerun_failure_json(wf, e)
 
     friendly = [o.key for o in wf.outputs]
-    saved, save_errors = _save_outputs(result, wf.outputs, args.out) if args.out else ({}, [])
+    saved, frame_files, save_errors = _save_outputs(result, wf.outputs, args.out) if args.out else ({}, {}, [])
     if args.json:
         payload = {"outputs": {}, "costUsd": result.cost_usd, "costExact": result.cost_exact,
                    "remainingBalance": result.remaining_balance,
@@ -302,12 +339,17 @@ def cmd_run(args):
                                            "mime": value.mime, "file": path}
             else:
                 payload["outputs"][key] = value
+        if frame_files:
+            payload["frameFiles"] = frame_files
         print(json.dumps(payload, indent=2))
     else:
         for key in friendly:
             value = result.outputs.get(key)
             if isinstance(value, MediaRef):
                 print("%s: %s" % (key, saved.get(key) or value.url[:96]))
+                for i, path in enumerate(frame_files.get(key, [])[1:], 2):
+                    if path:
+                        print("%s_frame%d: %s" % (key, i, path))
             elif value is None and key.strip().lower() in result._gated_outputs:
                 print("%s: (skipped — the gate %r answered no)"
                       % (key, result._gated_outputs[key.strip().lower()]))
@@ -342,7 +384,7 @@ def main(argv=None):
                        help="input value; @file reads a file (repeatable)")
     p_run.add_argument("--set", action="append", metavar="NODE.FIELD=VALUE",
                        help="setting override (repeatable)")
-    p_run.add_argument("--out", metavar="DIR", help="save media outputs into DIR")
+    p_run.add_argument("--out", metavar="DIR", help="save media outputs, including every extracted frame, into DIR")
     p_run.add_argument("--json", action="store_true", help="print a machine-readable result")
     p_run.add_argument("--api-key", default=None, help="NanoGPT API key (default: $NANOGPT_API_KEY)")
     p_run.add_argument("--env-file", default=None, metavar="PATH",
@@ -366,6 +408,9 @@ def main(argv=None):
                        help="read NANOGPT_API_KEY (and other vars) from a .env-style file; "
                             "existing environment variables win")
     p_ins.set_defaults(fn=cmd_inspect)
+    for command in (p_run, p_ins):
+        command.add_argument("--video-models", metavar="FILE",
+                             help="use a local /api/v1/video-models response for supported video settings")
 
     args = parser.parse_args(argv)
     try:

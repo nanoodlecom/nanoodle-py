@@ -778,6 +778,14 @@ def model3d_input_mods(model_id, catalogs=None):
             mods = arch.get("input_modalities") if isinstance(arch, dict) else None
     if isinstance(mods, list):
         return {"image": "image" in mods, "text": "text" in mods, "mesh": "3d" in mods}
+    # Keep mesh workflows usable in offline CLI inspection and runs. A
+    # supplied catalog above always takes precedence over these fallbacks.
+    if model_id == "hyper3d/rigging":
+        return {"image": True, "text": False, "mesh": True}
+    if model_id == "hyper3d/lowpoly":
+        return {"image": True, "text": True, "mesh": True}
+    if model_id == "tripo3d/segment":
+        return {"image": False, "text": False, "mesh": True}
     if model_id == MODEL3D_IMAGE_DEFAULT:
         return {"image": True, "text": False, "mesh": False}
     if model_id == MODEL3D_TEXT_DEFAULT:

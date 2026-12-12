@@ -16,7 +16,7 @@ IMG_PORT_RE = re.compile(r"^img\d*$")        # llm vision slots, decide candidat
 EDIT_IMG_RE = re.compile(r"^image\d*$")      # edit multi-reference: image, image2, ...
 VID_PORT_RE = re.compile(r"^vid\d*$")        # combine clips
 CLIP_PORT_RE = re.compile(r"^clip\d*$")      # combine clips (spec alias)
-REF_PORT_RE = re.compile(r"^ref\d*$")        # tvideo reference images
+REF_PORT_RE = re.compile(r"^ref\d*$")        # tvideo + vedit reference images
 MAX_FRAMES = 48
 _FRAME_PORT_INDEX = {"frame%d" % i: i for i in range(1, MAX_FRAMES + 1)}
 
@@ -61,6 +61,8 @@ NODE_TYPES = {
                    "static": ["image", "mask"], "network": True},
     "slice-3d": {"title": "Slice 3D", "static": ["model", "paletteImage"],
                 "outputs": [("sheet", "image"), ("layout", "text"), ("image", "image")]},
+    "render3d": {"title": "Render 3D", "static": ["model"],
+                 "outputs": [("image", "image"), ("video", "video")]},
     "sprite-stack-render": {"title": "Sprite stack render", "static": ["sheet"],
                             "outputs": [("image", "image"), ("video", "video")]},
     "resize":     {"title": "Resize / crop",    "outputs": [("image", "image")],
@@ -80,7 +82,7 @@ NODE_TYPES = {
     "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("assets", "text")],
                    "static": ["image", "model"], "network": True},
     "vedit":      {"title": "Video edit",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "static": ["video", "keyframe"], "network": True},
+                   "static": ["video", "image", "keyframe", "background"], "dynamic": [REF_PORT_RE], "network": True},
     "vframes":    {"title": "Video → frames",   "outputs": [("frame1", "image")],
                    "static": ["video"]},
     "combine":    {"title": "Combine videos",   "outputs": [("video", "video")],
@@ -130,6 +132,9 @@ _WIRE_FIELDS = {
     "edit": _IMAGE_FIELDS,
     "inpaint": _IMAGE_FIELDS,
     "slice-3d": ("preset", "clip", "frames", "slices", "resolution", "palette", "outline", "upAxis"),
+    "render3d": ("mode", "azimuth", "elevation", "distance", "width", "height", "background",
+                 "clipAxis", "clipPos", "clipSweep", "explode", "isolate", "animClip", "animTime",
+                 "turntable", "duration", "fps"),
     "sprite-stack-render": ("yaw", "pitch", "spacing", "scale", "turntable", "fps", "duration",
                             "yawStart", "yawEnd"),
     "resize": ("mode", "width", "height"),
@@ -278,10 +283,7 @@ def wire_issue(graph, link):
     if issue:
         return issue
     port = link.to_port
-    # The editor can attach these media inputs, but Python would discard them.
-    video_edit_image = target.type == "vedit" and (
-        port == "image" or (isinstance(port, str) and REF_PORT_RE.fullmatch(port)))
-    if video_edit_image or (target.type == "llm" and port == "video"):
+    if target.type == "llm" and port == "video":
         return ('%s uses %s input "%s", which the Python SDK cannot send. '
                 'Run the graph in the browser or remove the wire.'
                 % (_wire_path(link), display_name(target), port))
@@ -312,6 +314,7 @@ _OPTIONAL_OUTPUTS = {
     "edit": ("layers",),
     "inpaint": ("layers",),
     "sprite-stack-render": ("video",),
+    "render3d": ("image", "video"),
 }
 
 
@@ -490,7 +493,9 @@ def classify_inbound(node, links):
     inputs, overrides = {}, {}
     for l in links:
         port = l.to_port
-        if is_input_port(node, port):
+        # A text wire selects a 3D generator. A model wire supplies a mesh.
+        model_choice = node.type == "model3d" and port == "model" and l.from_port == "text"
+        if is_input_port(node, port) and not model_choice:
             inputs[port] = (l.from_node, l.from_port)
         elif port in _WIRE_FIELDS.get(node.type, ()):
             overrides[port] = (l.from_node, l.from_port)

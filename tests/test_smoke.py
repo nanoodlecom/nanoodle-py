@@ -49,7 +49,7 @@ class SmokeTest(unittest.TestCase):
         settings = {s.key: s for s in wf.settings}
         self.assertIn("n2.model", settings)
         self.assertIn("n3.size", settings)
-        self.assertEqual(settings["n3.size"].default, "1k")
+        self.assertEqual(settings["n3.size"].default, "2k")
         # n3.prompt is IO (wired), never a setting
         self.assertNotIn("n3.prompt", settings)
 
@@ -67,7 +67,7 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(len(chats), 1)
         chat = chats[0]
         self.assertEqual(chat.json, {
-            "model": "zai-org/glm-5.2",
+            "model": "z-ai/glm-5.3-flash",
             "messages": [
                 {"role": "system", "content": STARTER_SYSTEM},
                 {"role": "user", "content": "a neon alley cat"},
@@ -85,7 +85,7 @@ class SmokeTest(unittest.TestCase):
         img = imgs[0]
         self.assertEqual(img.json, {
             "model": "nano-banana-2-fast",
-            "size": "1k",
+            "size": "2k",
             "n": 1,
             "response_format": "b64_json",
             "prompt": LLM_REPLY,   # the llm's text feeds the image prompt via the wire

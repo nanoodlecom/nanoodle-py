@@ -395,6 +395,13 @@ class Workflow(object):
             raise NanoodleError("missing required input%s: %s"
                                 % ("s" if len(missing) > 1 else "", ", ".join(missing)))
 
+        # A render may depend on a paid 3D step. Check local prerequisites
+        # before that step can spend. Inspection never imports Playwright.
+        renders = [n for n in graph.nodes.values() if n.type == "render3d"]
+        if renders:
+            from .render3d import preflight
+            preflight(renders)
+
         # 3. Require credentials before any paid request.
         if has_network and not self._api_key and self._payment is None:
             raise NanoodleError("no API key — pass api_key=, set the NANOGPT_API_KEY "
@@ -789,6 +796,8 @@ class Workflow(object):
                 out = run.out or {}
                 if ospec.type == "endpoint":
                     primary = endpoint_out_port(graph.node(ospec.node_id), emitted=out)[0]
+                elif ospec.type == "render3d":
+                    primary = "video" if "video" in out else "image"
                 value = out.get(primary)
                 outputs[ospec.key] = value
                 outputs[ospec.node_id] = value

@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import struct
 import tempfile
 import unittest
@@ -27,6 +28,36 @@ def run_cli(argv):
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = main(argv)
     return code, out.getvalue(), err.getvalue()
+
+
+class FrameFilesTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_saves_every_actual_frame_and_reserves_primary_names(self):
+        graph = {"nodes": [
+            {"id": "clip", "type": "vupload", "fields": {}},
+            {"id": "stills", "type": "vframes", "name": "Look",
+             "fields": {"frames": 1, "dir": "start", "gap": 0.25}},
+            {"id": "cover", "type": "vframes", "name": "Look_frame2", "fields": {"frames": 1}},
+        ], "links": [{"from": {"node": "clip", "port": "video"}, "to": {"node": node, "port": "video"}}
+                     for node in ("stills", "cover")]}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "g.json"
+            path.write_text(json.dumps(graph))
+            code, out, err = run_cli(["run", str(path), "--input", "clip.video=@" + fixture("media/clipA.mp4"),
+                                      "--set", "stills.frames=4", "--out", d, "--json"])
+            self.assertEqual(code, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["costUsd"], 0)
+            files = summary["frameFiles"]["Look"]
+            primary = summary["outputs"]["Look"]["file"]
+            other = summary["outputs"]["Look_frame2"]["file"]
+            self.assertEqual(primary, str(Path(d) / "Look.jpg"))
+            self.assertEqual(other, str(Path(d) / "Look_frame2.jpg"))
+            self.assertEqual(files[0], primary)
+            self.assertEqual(len(files), 4)
+            self.assertEqual(len(set(files + [other])), 5)
+            for name in files + [other]:
+                self.assertTrue(Path(name).read_bytes().startswith(b"\xff\xd8"))
 
 
 class SpriteFilesTest(unittest.TestCase):
@@ -113,6 +144,32 @@ class InspectTest(unittest.TestCase):
         self.assertIn("n2.model", out)
         self.assertIn("Nodes:", out)
         self.assertIn("n3", out)
+
+
+class VideoModelsTest(MockedTest):
+    def test_video_settings_use_model_wire_names_without_fetching_a_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = Path(tmp) / "graph.json"
+            models = Path(tmp) / "video-models.json"
+            fields = {"model": "film", "prompt": "fish", "duration": "5", "aspect": "16:9", "resolution": "480p"}
+            graph.write_text(json.dumps({"nodes": [{"id": "shot", "type": "tvideo", "fields": fields}], "links": []}))
+            args = ["run", str(graph), "--api-key", "test", "--base-url", self.mock.base_url,
+                    "--video-models", str(models), "--json"]
+            for wrong in ("private contents", '{"data":[]}', '[{"id":"film"}]'):
+                models.write_text(wrong)
+                code, out, err = run_cli(args)
+                self.assertEqual(code, 1)
+                self.assertIn("--video-models", str(json.loads(out)["errors"]))
+                self.assertNotIn("private contents", out + err)
+                self.assertFalse(self.mock.requests_to("/api/generate-video"))
+            params = {"resolution": {}, "seconds": {}, "orientation": {}}
+            models.write_text(json.dumps({"data": [{"id": "film", "supported_parameters": {"parameters": params}}]}))
+            self.mock.script("POST", "/api/generate-video", {"status": 400, "json": {"error": "test stop"}})
+            run_cli(args)
+            calls = self.mock.requests_to("/api/generate-video")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].json, {"model": "film", "prompt": "fish", "resolution": "480p",
+                                              "seconds": "5", "orientation": "16:9"})
 
 
 class EnvFileTest(MockedTest):

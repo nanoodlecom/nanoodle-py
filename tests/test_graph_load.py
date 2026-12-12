@@ -272,17 +272,14 @@ class TargetWireTest(unittest.TestCase):
                     self.assertEqual(materialize(self._graph(node_type, port)).warnings, [])
 
     def test_browser_only_inputs_report_the_python_runtime_limit(self):
-        for node_type, port in (("llm", "video"), ("vedit", "image"), ("vedit", "ref2")):
-            with self.subTest(node_type=node_type, port=port):
-                media = "video" if port == "video" else "image"
-                graph = self._graph(node_type, port)
-                graph["nodes"][0]["type"] = "vupload" if media == "video" else "upload"
-                graph["links"][0]["from"]["port"] = media
-                wf = Workflow.from_dict(graph, api_key="k", http=tripwire_http)
-                self.assertIn(f'input "{port}", which the Python SDK cannot send', wf.warnings[0])
-                with self.assertRaises(NanoodleError) as ctx:
-                    wf.run()
-                self.assertEqual(str(ctx.exception), wf.warnings[0])
+        graph = self._graph("llm", "video")
+        graph["nodes"][0]["type"] = "vupload"
+        graph["links"][0]["from"]["port"] = "video"
+        wf = Workflow.from_dict(graph, api_key="k", http=tripwire_http)
+        self.assertIn('input "video", which the Python SDK cannot send', wf.warnings[0])
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run()
+        self.assertEqual(str(ctx.exception), wf.warnings[0])
 
 
 class CompetingInputTest(unittest.TestCase):

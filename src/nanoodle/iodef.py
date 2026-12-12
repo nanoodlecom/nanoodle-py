@@ -132,6 +132,22 @@ SETTING_SPECS = {
                 ("size", "Image size", "select", "1024x1024", _SIZES),
                 ("seed", "Seed", "number", None, None)],
     # local media knobs (play.html SETTING_SPECS) — shape-affecting for vframes
+    "render3d": [("mode", "Output", "select", "image", ["image", "video"]),
+                 ("azimuth", "Azimuth (degrees)", "number", "35", None),
+                 ("elevation", "Elevation (degrees)", "number", "18", None),
+                 ("distance", "Distance (multiple of size)", "number", "1.9", None),
+                 ("width", "Width", "number", "800", None), ("height", "Height", "number", "600", None),
+                 ("background", "Background", "select", "dark", ["dark", "light", "transparent"]),
+                 ("clipAxis", "Slice axis", "select", "none", ["none", "x", "y", "z"]),
+                 ("clipPos", "Slice position", "number", "0", None),
+                 ("clipSweep", "Sweep the slice", "boolean", False, None),
+                 ("explode", "Separate parts", "number", "0", None),
+                 ("isolate", "Isolate part", "text", "", None),
+                 ("animClip", "Animation clip", "text", "", None),
+                 ("animTime", "Animation time (s)", "number", "0", None),
+                 ("turntable", "Turntable (degrees)", "number", "360", None),
+                 ("duration", "Duration (s)", "number", "2", None),
+                 ("fps", "Frames per second", "number", "24", None)],
     "slice-3d": [("preset", "Preset", "select", "default", ["default", "character"]),
                  ("clip", "Animation clip", "text", "", None), ("frames", "Pose frames", "number", "1", None),
                  ("slices", "Slices", "number", "48", None), ("resolution", "Tile resolution", "number", "48", None),
@@ -319,6 +335,8 @@ def derive_outputs(graph):
         if node.type == "endpoint":
             from .endpoint import endpoint_out_port
             ports = [endpoint_out_port(node)[0]]
+        if node.type == "render3d" and node.fields.get("mode") == "video":
+            ports = ["video", "image"]
         # vframes grows frame1..frameN from max(fields.frames, wired floor)
         if node.type == "vframes":
             try:

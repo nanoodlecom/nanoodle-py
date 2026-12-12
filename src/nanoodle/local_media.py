@@ -575,6 +575,80 @@ def extract_video_frames(url, count=1, gap=0.5, dir="end", fetcher=None,
         return result
 
 
+def _probe_clip(path, ra):
+    data, _ = _run("ffprobe", [
+        "-v", "error", "-show_data_hash", "sha256", "-show_entries",
+        "stream=codec_type,codec_name,width,height,duration,avg_frame_rate,time_base,"
+        "sample_rate,channels,extradata_hash:stream_disposition=attached_pic:"
+        "stream_side_data=rotation:format=duration,format_name", "-of", "json", path], **ra)
+    result = json.loads(data)
+    streams = result.get("streams", [])
+    fmt = result.get("format", {})
+    v = next((s for s in streams if s["codec_type"] == "video"
+              and not s.get("disposition", {}).get("attached_pic")), None)
+    a = next((s for s in streams if s["codec_type"] == "audio"), None)
+    if not v or not v.get("width") or not v.get("height"):
+        raise NanoodleError("clip has no video track")
+    width, height = v["width"], v["height"]
+    if any(d.get("rotation", 0) % 180 == 90 for d in v.get("side_data_list", [])):
+        width, height = height, width
+    duration = float(v.get("duration") or fmt.get("duration") or 0)
+    n, d = map(int, v.get("avg_frame_rate", "0/0").split("/"))
+    frame = d / n if n > 0 and d > 0 else 1 / 30
+
+    # Stream copy can silently corrupt a mixed-rate soundtrack. Allow it only
+    # for MP4s with the same streams in the same order, time bases and codecs.
+    signature = None
+    if ("mp4" in fmt.get("format_name", "").split(",") and v.get("codec_name") == "h264"
+            and (not a or a.get("codec_name") == "aac")
+            and len(streams) == (2 if a else 1)
+            and all(s.get("extradata_hash") for s in streams)):
+        signature = [{k: value for k, value in s.items() if k != "duration"} for s in streams]
+    return dict(width=width, height=height, duration=duration, frame=frame,
+                audio=a is not None, signature=signature)
+
+
+def _concat_filtered(paths, clips, out_path, ra):
+    args = ["-y", "-filter_complex_threads", "1"]
+    for path in paths:
+        args.extend(["-threads", "2", "-i", path])
+    w, h = clips[0]["width"], clips[0]["height"]
+    w, h = w + w % 2, h + h % 2
+    audio = any(c["audio"] for c in clips)
+    filters, parts = [], []
+    for i, c in enumerate(clips):
+        skip = c["skip"]
+        trim = "trim=start_frame=1," if skip else ""
+        filters.append(f"[{i}:V:0]{trim}setpts=PTS-STARTPTS,"
+                       f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                       f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]")
+        parts.append(f"[v{i}]")
+        if audio:
+            if not math.isfinite(c["duration"]) or c["duration"] <= 0:
+                raise NanoodleError("clip has no readable duration")
+            length = c["duration"] - skip
+            if c["audio"]:
+                trim = f"atrim=start={skip:.6f}," if skip else ""
+                src = (f"[{i}:a:0]{trim}asetpts=PTS-STARTPTS,"
+                       "aresample=48000,aformat=channel_layouts=stereo,apad")
+            else:
+                # A silent clip must still occupy its place on the audio timeline.
+                src = "anullsrc=r=48000:cl=stereo"
+            filters.append(f"{src},atrim=duration={length:.6f}[a{i}]")
+            parts.append(f"[a{i}]")
+    filters.append("".join(parts) + f"concat=n={len(clips)}:v=1:a={int(audio)}[v]" + ("[a]" if audio else ""))
+    args.extend(["-filter_complex", ";".join(filters), "-map", "[v]"])
+    frame = clips[0]["frame"]
+    if 1 / 240 <= frame <= 1 and all(c["frame"] == frame for c in clips):
+        args.extend(["-r", str(1 / frame)])
+    else:
+        args.extend(["-fps_mode", "vfr"])
+    args.extend(["-c:v", "libx264", "-threads", "4", "-preset", "ultrafast", "-crf", "18"])
+    if audio:
+        args.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "128k"])
+    _run("ffmpeg", args + ["-movflags", "+faststart", out_path], **ra)
+
+
 def concat_videos(urls, dedup=True, fetcher=None, cancel_check=None, deadline=None):
     if not urls or len(urls) < 2:
         raise NanoodleError("wire at least two clips to combine")
@@ -582,35 +656,29 @@ def concat_videos(urls, dedup=True, fetcher=None, cancel_check=None, deadline=No
         cancel_check()
     ra = _run_args(cancel_check, deadline)
     with tempfile.TemporaryDirectory(prefix="nanoodle-media-") as d:
-        paths = [_write_input(d, "c%d" % i, u, fetcher) for i, u in enumerate(urls)]
-        prepared = []
-        for i, p in enumerate(paths):
+        paths, clips = [], []
+        for i, url in enumerate(urls):
             if cancel_check:
                 cancel_check()
-            if dedup and i > 0:
-                trimmed = os.path.join(d, "t%d.mp4" % i)
-                _run("ffmpeg", [
-                    "-y", "-ss", "0.033", "-i", p,
-                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
-                    "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", trimmed], **ra)
-                prepared.append(trimmed)
-            else:
-                prepared.append(p)
-        list_path = os.path.join(d, "list.txt")
-        with open(list_path, "w", encoding="utf-8") as f:
-            for p in prepared:
-                f.write("file '%s'\n" % p.replace("'", "'\\''"))
+            path = _write_input(d, "c%d" % i, url, fetcher)
+            c = _probe_clip(path, ra)
+            c["skip"] = c["frame"] if dedup and i > 0 and c["duration"] > c["frame"] else 0
+            paths.append(path)
+            clips.append(c)
         out_path = os.path.join(d, "out.mp4")
-        try:
+        signature = clips[0]["signature"]
+        if not dedup and signature and all(c["signature"] == signature for c in clips):
+            list_path = os.path.join(d, "list.txt")
+            with open(list_path, "w", encoding="utf-8") as f:
+                for path in paths:
+                    f.write("file '%s'\n" % path.replace("'", "'\\''"))
             _run("ffmpeg", [
                 "-y", "-f", "concat", "-safe", "0", "-i", list_path,
                 "-c", "copy", "-movflags", "+faststart", out_path], **ra)
-        except NanoodleError:
-            _run("ffmpeg", [
-                "-y", "-f", "concat", "-safe", "0", "-i", list_path,
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
-                "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_path], **ra)
+        else:
+            _concat_filtered(paths, clips, out_path, ra)
         return _data_url_from_file(out_path, "video/mp4")
+
 
 
 def mux_soundtrack(video_url, audio_url, loop=False, fetcher=None,

@@ -1283,9 +1283,28 @@ def _run_inpaint(engine, node, inp, on_cost):
 
 # ---- video family (submit + poll) ------------------------------------------
 
-def _video_dims(node):
+def _video_dims(node, catalog=None):
     out = {}
     f = node.fields
+    # Use the selected model's actual keys, including models chosen by a
+    # wire at execution time. Preserve the established no-catalog behavior.
+    model = _catalog_item(catalog, "video", _mdl(node)) or {}
+    spec = model.get("supported_parameters")
+    params = spec.get("parameters") if isinstance(spec, dict) else None
+    if isinstance(params, dict) and node.type in ("tvideo", "ivideo", "vedit", "lipsync"):
+        soft = node.type in ("tvideo", "ivideo")
+        if "resolution" in params and f.get("resolution") not in (None, ""):
+            out["resolution"] = f["resolution"]
+        for field, keys in (("aspect", ("aspect_ratio", "orientation", "resolution_ratio")),
+                            ("duration", ("duration", "seconds"))):
+            key = next((key for key in keys if key in params), keys[0])
+            param = params.get(key)
+            value = f.get(field)
+            if value in (None, "") and isinstance(param, dict):
+                value = param.get("default")
+            if (soft or key in params) and value not in (None, ""):
+                out[key] = value
+        return out
     if f.get("resolution"):
         out["resolution"] = f["resolution"]
     if f.get("aspect"):
@@ -1419,7 +1438,7 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None, want_
     # 3D omits an empty prompt so an image-only model isn't sent a blank string.
     if not (media_kind == "model3d" and not str(prompt or "").strip()):
         body["prompt"] = prompt
-    dims = _video_dims(node)
+    dims = _video_dims(node, getattr(engine, "catalog", None))
     body.update(dims)
     body.update(extra_body.pop("_sources", {}))
     if node.type in ("tvideo", "ivideo", "vedit"):
@@ -1489,12 +1508,50 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None, want_
                         % int(cap if cap is not None else engine.timeout_video))
 
 
+def _video_references(engine, node, inp):
+    """Send the ordered reference ports using the catalog's key and limit."""
+    refs = _collect_ports(inp, REF_PORT_RE)
+    if not refs:
+        return {}
+    model = _mdl(node)
+    item = _catalog_item(getattr(engine, "catalog", None), "video", model)
+    params = (item or {}).get("supported_parameters") or {}
+    params = params.get("parameters") or params
+    pricing = (item or {}).get("pricing") or {}
+    keys = ("reference_images", "reference_image_urls", "referenceImages")
+    key = next((k for k in keys if k in params), None)
+    modes = (params.get("mode") or {}).get("options") or []
+    if not key:
+        from .estimate import pricing_advertises_refs
+        advertised = pricing_advertises_refs(pricing) or any(
+            isinstance(m, dict) and re.match(r"reference\b", str(m.get("value")), re.I)
+            for m in modes)
+        if item is not None and not advertised:
+            return {}
+        key = "reference_images"
+    spec = params.get(key) or {}
+    spec = spec if isinstance(spec, dict) else {}
+    limit = spec.get("max") or spec.get("maxItems") or spec.get("max_items")
+    if not limit:
+        # Match the JS runner when providers document a family limit separately.
+        if re.search("seedance|minimax-h3", model, re.I):
+            limit = 9
+        elif re.search(r"gemini-omni-flash/v1\.2", model, re.I):
+            limit = 6
+        elif re.search("luma|ray", model, re.I):
+            limit = 4
+        else:
+            limit = pricing.get("included_reference_images") or 4
+    try:
+        cap = int(limit)
+    except (TypeError, ValueError, OverflowError):
+        cap = 4
+    return {key: [engine.resolve_content_url(url) for url in refs[:cap if cap > 0 else 4]]}
+
+
 def _run_tvideo(engine, node, inp, on_cost):
     prompt = _prompt_of(node)
-    extra = {}
-    refs = _collect_ports(inp, REF_PORT_RE)
-    if refs:
-        extra["reference_images"] = refs
+    extra = _video_references(engine, node, inp)
     ref, assets = _gen_video(engine, node, on_cost, prompt, extra, want_assets=True)
     return {"video": ref, **assets}
 
@@ -1540,7 +1597,17 @@ def _run_vedit(engine, node, inp, on_cost):
     prompt = _fstr(node, "prompt").strip()
     src = engine.resolve_content_url(_as_url(inp["video"]))
     sources = {"videoUrl": src} if re.match(r"^https?:", src) else {"videoDataUrl": src}
-    extra = {"_sources": sources}
+    extra = {"_sources": sources, **_video_references(engine, node, inp)}
+    item = _catalog_item(getattr(engine, "catalog", None), "video", _mdl(node))
+    if inp.get("image"):
+        # Motion transfer models take a character image alongside the video.
+        # A stale wire must not send a photo to a plain video-edit model.
+        arch = (item or {}).get("architecture") or {}
+        mods = arch.get("input_modalities")
+        if not isinstance(mods, list):
+            mods = str(arch.get("modality") or "").split("->")[0].split("+")
+        if item is None or ("image" in mods and "video" in mods and "text" not in mods):
+            extra["imageDataUrl"] = engine.resolve_content_url(_as_url(inp["image"]))
     # Keyframe still (models whose catalog declares a `keyframes` array param —
     # LTX-2.5 Shot Edit REQUIRES one): the wired still + fields.keyframeTime
     # ride as keyframes=[{time, image_url}]; _gen_video applies extra_body
@@ -1555,6 +1622,16 @@ def _run_vedit(engine, node, inp, on_cost):
         # stored modelOpts copy from an earlier keyframes model is dropped
         # too. Catalog miss: unknowable, the blob rides as authored.
         extra["_drop_opts"] = ("keyframes",)
+    sp = (item or {}).get("supported_parameters") or {}
+    if item is not None and "background_image" not in (sp.get("parameters") or sp):
+        extra["_drop_opts"] = (*extra.get("_drop_opts", ()), "background_image")
+    elif inp.get("background"):
+        if ((node.fields.get("modelOpts") or {}).get("output_format") or "mp4") != "mp4":
+            raise NanoodleError("Choose MP4 to use a background image.")
+        bg = engine.resolve_content_url(_as_url(inp["background"]))
+        if not re.fullmatch(r"https://\S+", bg, re.IGNORECASE):
+            raise NanoodleError("Use the sample background or connect an image with a public HTTPS URL.")
+        extra["background_image"] = bg
     ref, assets = _gen_video(engine, node, on_cost, prompt, extra, want_assets=True)
     return {"video": ref, **assets}
 
@@ -1779,6 +1856,9 @@ def _run_upload(field):
                 return {field: ""}
             raise NanoodleError("no %s provided — supply it as a run input" % field)
         url = _as_url(v)
+        # Resolve only the public input files shipped with the article examples.
+        if re.fullmatch(r"examples/field-notes/media/\d{2}-[a-z0-9-]+\.(?:wav|mp3|mp4|jpg|png|webp)", url):
+            url = "https://nanoodle.com/" + url
         return {field: engine._media_ref(url) if not isinstance(v, MediaRef) else v}
     return run
 
@@ -1805,6 +1885,14 @@ def _media_url(v):
     if isinstance(v, MediaRef):
         return v.url
     return v
+
+
+def _run_render3d(engine, node, inp, on_cost):
+    from .render3d import render
+    if not inp.get("model"):
+        raise NanoodleError("Render 3D needs a model input")
+    port, data = render(inp["model"], node.fields, **engine._local_opts())
+    return {port: engine._media_ref(data)}
 
 
 def _run_sprite(engine, node, inp, on_cost):
@@ -1859,22 +1947,15 @@ def _run_combine(engine, node, inp, on_cost):
         m = re.search(r"(\d+)$", name)
         return int(m.group(1)) if m else 1
 
-    # Sort by port number then name so clip1/vid1 order is stable across families;
-    # de-dupe values while preserving first-seen order.
+    # Keep repeated takes. The numbered ports set the order on the timeline.
     keys = sorted(
         [k for k in inp if CLIP_PORT_RE.match(k) or VID_PORT_RE.match(k)],
         key=lambda k: (port_idx(k), k))
-    ordered = []
-    seen = set()
-    for k in keys:
-        c = _media_url(inp.get(k))
-        if c and c not in seen:
-            seen.add(c)
-            ordered.append(c)
+    ordered = [clip for k in keys if (clip := _media_url(inp[k]))]
     if len(ordered) < 2:
         raise NanoodleError("wire at least two clips to combine")
     dedup_raw = node.fields.get("dedup")
-    dedup = True if dedup_raw is None else str(dedup_raw).lower() not in ("false", "0", "")
+    dedup = dedup_raw is None or str(dedup_raw).lower() in ("true", "1")
     return {"video": engine._media_ref(concat_videos(
         ordered, dedup=dedup, **engine._local_opts()))}
 
@@ -2025,6 +2106,7 @@ _EXECUTORS = {
     "join": _run_join,
     "slice-3d": _run_sprite,
     "sprite-stack-render": _run_sprite,
+    "render3d": _run_render3d,
     "resize": _run_resize,
     "vframes": _run_vframes,
     "combine": _run_combine,

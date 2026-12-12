@@ -231,6 +231,62 @@ class SourceMediaTest(MockedTest):
              "to": {"node": "n3", "port": "keyframe"}},
         ]}
 
+    def test_vedit_character_and_references(self):
+        catalog = {"video": [
+            {"id": "swap", "architecture": {"input_modalities": ["video", "image"]}},
+            {"id": "angle", "pricing": {"included_reference_images": 5}},
+            {"id": "alternate", "supported_parameters": {"referenceImages": {"maxItems": 1}}},
+            {"id": "plain"}]}
+
+        def run(model, port, **opts):
+            graph = self._keyframe_graph(model)
+            graph["links"][1]["to"]["port"] = port
+            if port == "ref2":
+                graph["nodes"].append({"id": "n4", "type": "upload", "fields": {"image": "https://host/first.jpg"}})
+                graph["links"].append({"id": "l3", "from": {"node": "n4", "port": "image"},
+                                       "to": {"node": "n3", "port": "ref1"}})
+            wf = self.wf_dict(graph, **opts, **FAST)
+            self.assertFalse(wf.warnings)
+            self._complete()
+            wf.run()
+            body = self.mock.requests_to("/api/generate-video")[-1].json
+            self.assertEqual(body["videoUrl"], "https://host/in.mp4")
+            return body
+
+        for opts in ({}, {"catalog": catalog}):
+            self.assertEqual(run("swap", "image", **opts)["imageDataUrl"], "https://host/key.png")
+            self.assertEqual(run("angle", "ref2", **opts)["reference_images"],
+                             ["https://host/first.jpg", "https://host/key.png"])
+        self.assertEqual(run("alternate", "ref2", catalog=catalog)["referenceImages"], ["https://host/first.jpg"])
+        self.assertNotIn("imageDataUrl", run("plain", "image", catalog=catalog))
+        self.assertNotIn("reference_images", run("plain", "ref2", catalog=catalog))
+
+    def test_public_background_on_mp4_only(self):
+        catalog = {"video": [
+            {"id": "replace", "supported_parameters": {"parameters": {"background_image": {"type": "text"}}}},
+            {"id": "plain"}]}
+
+        def make(model, fmt="mp4", image="examples/field-notes/media/11-background.png"):
+            graph = self._keyframe_graph(model, {"modelOpts": {
+                "output_format": fmt, "background_image": "https://host/old.png"}})
+            graph["nodes"][0]["fields"]["video"] = "examples/field-notes/media/11-clip.mp4"
+            graph["nodes"][1]["fields"]["image"] = image
+            graph["links"][1]["to"]["port"] = "background"
+            return self.wf_dict(graph, catalog=catalog, **FAST)
+
+        for model in ("replace", "plain"):
+            self._complete()
+            make(model).run()
+        with self.assertRaisesRegex(RunError, "MP4"):
+            make("replace", fmt="webm").run()
+        with self.assertRaisesRegex(RunError, "HTTPS"):
+            make("replace", image="data:image/png;base64,TEST").run()
+        swap, plain = self.mock.requests_to("/api/generate-video")
+        self.assertEqual(swap.json["videoUrl"], "https://nanoodle.com/examples/field-notes/media/11-clip.mp4")
+        self.assertEqual(swap.json["background_image"], "https://nanoodle.com/examples/field-notes/media/11-background.png")
+        self.assertNotIn("imageDataUrl", swap.json)
+        self.assertNotIn("background_image", plain.json)
+
     def test_vedit_keyframe_wire_rides_as_keyframes(self):
         self._complete()
         wf = self.wf_dict(self._keyframe_graph("ltx-shot-edit", {"modelOpts": {

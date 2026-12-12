@@ -4,6 +4,7 @@ Soft dependency: ffmpeg on PATH. Mirrors nanoodle-js/tests/local-media.test.mjs.
 """
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -16,8 +17,8 @@ from tests import fixture
 from tests._util import tripwire_http
 
 from nanoodle import MediaRef, NanoodleError, RunError, Workflow, media_from_file
-from nanoodle.local_media import extract_video_frames, resize_plan
-from nanoodle.media import parse_data_url
+from nanoodle.local_media import concat_videos, extract_video_frames, resize_plan
+from nanoodle.media import make_data_url, parse_data_url
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
 MEDIA = lambda name: fixture(os.path.join("media", name))
@@ -357,6 +358,40 @@ class CombineNodeTest(unittest.TestCase):
         out = wf.run({"A": a, "B": b})["Combine videos"]
         self.assertIsInstance(out, MediaRef)
         self.assertGreater(len(out.bytes()), 1000)
+
+        repeated = wf.run({"A": a, "B": a})["Combine videos"]
+        probe = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "V:0",
+            "-show_entries", "stream=nb_frames", "-of", "json", "pipe:0"], input=repeated.bytes())
+        self.assertEqual(int(json.loads(probe)["streams"][0]["nb_frames"]), 50)
+
+    @skip_no_ffmpeg
+    def test_mixed_audio_clocks_and_silent_shot(self):
+        # Like the train example. A is red with 44.1 kHz mono. C is blue,
+        # 192×96 with an 880 Hz / 32 kHz stereo tone. The green insert has no
+        # audio stream. All three lavfi fixtures last one second at 25 fps.
+        clips = [make_data_url(media_from_file(MEDIA(name + ".mp4")).bytes(), "video/mp4")
+                 for name in ("clipA", "clipSilent", "clipC")]
+        for dedup, count in [(False, 75), (True, 73)]:
+            with self.subTest(dedup=dedup):
+                _, mp4 = parse_data_url(concat_videos(clips, dedup))
+                probe = subprocess.check_output([
+                    "ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
+                    "stream=width,height,nb_frames", "-of", "json", "pipe:0"], input=mp4)
+                v = json.loads(probe)["streams"][0]
+                self.assertEqual((v["width"], v["height"], int(v["nb_frames"])), (160, 120, count))
+                # A successful process exit can still leave a short or silent track.
+                pcm = subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-i", "pipe:0", "-map", "0:a:0",
+                    "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"], input=mp4)
+                self.assertAlmostEqual(len(pcm) / 16000, count / 25, delta=0.04)
+                for i in range(3):
+                    peak = max(abs(int.from_bytes(pcm[2*j:2*j+2], "little", signed=True))
+                               for j in range(i*8000+3200, i*8000+6400))
+                    if i == 1:
+                        self.assertLess(peak, 10)
+                    else:
+                        self.assertGreater(peak, 500)
 
     @skip_no_ffmpeg
     def test_one_clip_errors(self):

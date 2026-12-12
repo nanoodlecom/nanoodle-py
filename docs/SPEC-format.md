@@ -52,7 +52,7 @@ field-port overrides the typed field value at run time.
 | tvideo | Text→Video | — | ref1..:image | video:video | model, prompt, duration, aspect, resolution, modelOpts |
 | ivideo | Image→Video | image:image | endframe:image | video:video | model, prompt, duration, aspect, resolution, modelOpts |
 | model3d | 3D model | image:image | — | model:model3d | model, prompt (image and/or text, from the model's modalities) |
-| vedit | Video edit | video:video | — | video:video | model, prompt, resolution, modelOpts |
+| vedit | Video edit | video:video, image:image, keyframe:image, background:image | ref1…:image | video:video | model, prompt, resolution, keyframeTime, modelOpts |
 | vframes | Video→frames | video:video | — | frame1..frameN:image (dynamic, fields.frames) | frames(1-48), gap, dir(end\|start) (LOCAL) |
 | combine | Combine videos | — | clip1..:video | video:video | dedup (LOCAL) |
 | soundtrack | Soundtrack | video:video, audio:audio | — | video:video | loop (LOCAL) |
@@ -69,7 +69,17 @@ field-port overrides the typed field value at run time.
 
 Display name resolution (play.html `displayName`): `node.name` (trimmed, if set) → NODE_TYPES[type].title → type → "?".
 
-## Canonical fixture
-/home/ntc/dev/nanoodlecom/nanoodle/noodle-graph.json — starter graph: text("a cozy ramen shop on a rainy night")
-→ llm(model "zai-org/glm-5.2", system prompt-writer) → image(model "nano-banana-2-fast", size "1k", variations "1").
-Wire n1.text→n2.prompt, n2.text→n3.prompt.
+## Try the format
+
+[The local greeting](https://nanoodle.com/guide/greeting.json) joins two text nodes.
+Follow `n1.text` to `n3.a` and `n2.text` to `n3.b`. The result is named `Greeting`.
+
+The [CLI starter](https://github.com/nanoodlecom/nanoodle-js/blob/main/templates/starter-graph.json)
+uses two model calls. `n1.text` feeds `n2.prompt`. The language model’s response
+feeds `n3.prompt`, which produces the image. Inspect the file for current settings.
+
+A model input can carry a text selection from a Choice step or a connected 3D
+asset. The first selects the generator. The second supplies an existing mesh for
+a processor such as rigging. Video-edit inputs likewise depend on the selected
+model. A reference image, character image, timed keyframe and background have
+different jobs. Connect each to the matching port.
