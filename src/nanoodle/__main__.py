@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 from . import (MediaRef, NanoodleError, RunError, Workflow, __version__,
                media_from_file)
@@ -195,8 +196,8 @@ def _save_outputs(result, outputs, out_dir, videos):
     # Reserve preferred filenames first, including for outputs saved later.
     reserved = {f"{stem}.{ext}".lower() for _, _, stem, ext, _ in media}
     used = set()
-    saved = {}
-    for output, value, stem, ext, frame in media:
+
+    def output_path(stem, ext):
         filename = f"{stem}.{ext}"
         if filename.lower() in used:
             suffix = 2
@@ -204,11 +205,24 @@ def _save_outputs(result, outputs, out_dir, videos):
             while filename.lower() in reserved:
                 suffix += 1
                 filename = f"{stem}_{suffix}.{ext}"
-            reserved.add(filename.lower())
+        reserved.add(filename.lower())
         used.add(filename.lower())
-        path = os.path.join(out_dir, filename)
+        return os.path.join(out_dir, filename)
+
+    saved = {}
+    for output, value, stem, ext, frame in media:
         try:
-            value.save(path)
+            if ext == "bin" and not value.mime:
+                # A hosted video may first reveal its type in the response.
+                # Stream it once, then choose a name alongside the other results.
+                with tempfile.TemporaryDirectory(dir=out_dir) as temp:
+                    part = os.path.join(temp, "download")
+                    value.save(part)
+                    path = output_path(stem, value.suggested_extension())
+                    os.replace(part, path)
+            else:
+                path = output_path(stem, ext)
+                value.save(path)
         except (NanoodleError, OSError, ValueError) as error:
             errors.append(_output_save_error(output, error))
             path = None
