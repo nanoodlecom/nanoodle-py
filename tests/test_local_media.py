@@ -223,6 +223,12 @@ class IndexedVframesTest(unittest.TestCase):
             pattern = os.path.join(directory, "f%02d.png")
             for name, fps, timestamps in [
                 ("cfr", "24", []),
+                ("practice", "20", []),
+                ("fast", "60", []),
+                ("long_audio", "24", [
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-map", "0:v", "-map", "1:a", "-c:a", "aac",
+                ]),
                 ("vfr", "100", [
                     "-vf", "setpts='if(lt(N,4),N*4,16+(N-4)*13)'",
                     "-fps_mode", "vfr", "-output_ts_offset", "2",
@@ -234,6 +240,14 @@ class IndexedVframesTest(unittest.TestCase):
                     *timestamps, "-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-q:v", "1", path,
                 ], check=True, timeout=30)
                 setattr(cls, name, media_from_file(path))
+                if name == "long_audio":
+                    # Matroska reports the container duration without a
+                    # separate video duration. A late seek produces no JPEG.
+                    mux = os.path.join(directory, "sound-tail.mkv")
+                    subprocess.run([
+                        "ffmpeg", "-loglevel", "error", "-i", path, "-c", "copy", mux,
+                    ], check=True, timeout=30)
+                    cls.sound_tail = media_from_file(mux)
 
     def assert_indices(self, output, expected):
         self.assertEqual(list(output), [f"frame{i}" for i in range(1, len(expected) + 1)])
@@ -244,6 +258,23 @@ class IndexedVframesTest(unittest.TestCase):
                 red, _, _ = image.convert("RGB").getpixel((8, 8))
             indices.append(round(red / 10))
         self.assertEqual(indices, expected)
+
+    def test_hero_image_is_the_last_frame_at_different_frame_rates(self):
+        # The Product photo to hero ad workflow asks for one frame from
+        # the end with no stride or range. Check the picture, not just a JPEG.
+        for name in ("practice", "cfr", "fast", "long_audio"):
+            with self.subTest(clip=name):
+                self.assert_indices(extract_video_frames(getattr(self, name)), [23])
+
+    def test_seek_past_the_last_picture_falls_back_to_display_times(self):
+        self.assert_indices(
+            extract_video_frames(self.sound_tail, count=3, gap=0.25), [23, 17, 11])
+
+    def test_frames_count_from_the_end_of_the_video_when_audio_lasts_longer(self):
+        self.assert_indices(
+            extract_video_frames(self.long_audio, count=3, gap=0.25), [23, 17, 11])
+        self.assert_indices(
+            extract_video_frames(self.long_audio, count=3, gap=0.5, dir="start"), [0, 12, 23])
 
     def test_cfr_stride_selects_exact_display_indices(self):
         self.assert_indices(
