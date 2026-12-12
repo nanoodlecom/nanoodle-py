@@ -31,6 +31,28 @@ def run_cli(argv):
 
 
 class FrameFilesTest(unittest.TestCase):
+    def test_inspect_distinguishes_a_time_gap_from_an_explicit_frame_stride(self):
+        for stride in (None, "1", "60"):
+            with self.subTest(stride=stride), tempfile.TemporaryDirectory() as folder:
+                fields = {"frames": "4", "gap": "2.5", "dir": "start"}
+                if stride is not None:
+                    fields["stride"] = stride
+                graph = {"nodes": [
+                    {"id": "take", "type": "vupload", "fields": {}},
+                    {"id": "frames", "type": "vframes", "fields": fields},
+                ], "links": [{"from": {"node": "take", "port": "video"},
+                              "to": {"node": "frames", "port": "video"}}]}
+                path = Path(folder) / "g.json"
+                path.write_text(json.dumps(graph))
+                code, out, err = run_cli(["inspect", str(path)])
+                self.assertEqual(code, 0, err)
+                self.assertRegex(out, r"frames\.gap\s+kind=number\s+current='2\.5'")
+                line = next(s for s in out.splitlines() if s.strip().startswith("frames.stride "))
+                if stride is None:
+                    self.assertNotIn("current=", line)
+                else:
+                    self.assertIn("current='%s'" % stride, line)
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_saves_every_actual_frame_and_reserves_primary_names(self):
         graph = {"nodes": [

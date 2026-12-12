@@ -164,7 +164,8 @@ SETTING_SPECS = {
     "vframes": [("dir", "Start from", "select", "end", ["end", "start"]),
                 ("frames", "Frames", "number", "1", None),
                 ("gap", "Gap (s)", "number", "0.5", None),
-                ("stride", "Stride (every Nth frame)", "number", "1", None),
+                # Unset uses gap in seconds. An explicit 1 selects consecutive frames.
+                ("stride", "Stride (every Nth frame)", "number", None, None),
                 ("startSec", "Range start (s)", "number", None, None),
                 ("endSec", "Range end (s)", "number", None, None)],
     "combine": [("dedup", "Trim duplicate seam frame", "boolean", True, None)],
