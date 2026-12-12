@@ -691,6 +691,28 @@ def concat_videos(urls, dedup=True, fetcher=None, cancel_check=None, deadline=No
         return _data_url_from_file(out_path, "video/mp4")
 
 
+def _picture_duration(path, ra):
+    # The old audio track can outlast the picture. Ignore attached covers.
+    try:
+        data, _ = _run("ffprobe", [
+            "-v", "error", "-select_streams", "V:0", "-show_entries", "stream=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", path], **ra)
+        duration = float(data.strip())
+        if math.isfinite(duration) and duration > 0:
+            return duration
+    except (NanoodleError, ValueError):
+        pass
+    # Streaming Matroska can have no duration header. Only in that case
+    # (or without ffprobe), read the final time of a video-only decode.
+    data, _ = _run("ffmpeg", [
+        "-v", "error", "-i", path, "-map", "0:V:0", "-vsync", "0",
+        "-f", "null", "-", "-progress", "pipe:1"], **ra)
+    for line in reversed(data.splitlines()):
+        key, _, value = line.partition(b"=")
+        if key == b"out_time_us" and value.isdigit() and int(value) > 0:
+            return int(value) / 1_000_000
+    raise NanoodleError("video has no readable duration")
+
 
 def mux_soundtrack(video_url, audio_url, loop=False, fetcher=None,
                    cancel_check=None, deadline=None):
@@ -701,37 +723,22 @@ def mux_soundtrack(video_url, audio_url, loop=False, fetcher=None,
         v_path = _write_input(d, "v", video_url, fetcher)
         a_path = _write_input(d, "a", audio_url, fetcher)
         out_path = os.path.join(d, "out.mp4")
-        vdur = None
-        try:
-            out, _ = _run("ffprobe", [
-                "-v", "error", "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1", v_path], **ra)
-            vdur = float(out.decode("utf-8", "replace").strip())
-        except (NanoodleError, ValueError):
-            pass
-        args = ["-y", "-i", v_path]
-        if loop:
-            args += ["-stream_loop", "-1"]
-        args += ["-i", a_path, "-map", "0:v:0", "-map", "1:a:0",
-                 "-c:v", "copy", "-c:a", "aac", "-b:a", "128k"]
-        if loop and vdur is not None:
-            args += ["-t", str(vdur)]
-        else:
-            args.append("-shortest")
-        args += ["-movflags", "+faststart", out_path]
-        try:
-            _run("ffmpeg", args, **ra)
-        except NanoodleError:
-            args2 = ["-y", "-i", v_path]
+        duration = str(_picture_duration(v_path, ra))
+        # Count decoded samples. Repeating MP3 timestamps can add a gap
+        # for the encoder delay at every seam. Pad one-shot audio instead.
+        clock = "asettb=1/sr,asetpts=N" + ("" if loop else ",apad=whole_dur=" + duration)
+
+        def mux(*codec):
+            inputs = ["-y", "-i", v_path]
             if loop:
-                args2 += ["-stream_loop", "-1"]
-            args2 += ["-i", a_path, "-map", "0:v:0", "-map", "1:a:0",
-                      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
-                      "-c:a", "aac", "-b:a", "128k"]
-            if loop and vdur is not None:
-                args2 += ["-t", str(vdur)]
-            else:
-                args2.append("-shortest")
-            args2 += ["-movflags", "+faststart", out_path]
-            _run("ffmpeg", args2, **ra)
+                inputs += ["-stream_loop", "-1"]
+            _run("ffmpeg", inputs + [
+                "-i", a_path, "-map", "0:V:0", "-map", "1:a:0", "-c:v", *codec,
+                "-af", clock, "-c:a", "aac", "-b:a", "128k", "-t", duration,
+                "-movflags", "+faststart", out_path], **ra)
+
+        try:
+            mux("copy")
+        except NanoodleError:
+            mux("libx264", "-preset", "ultrafast", "-crf", "18")
         return _data_url_from_file(out_path, "video/mp4")

@@ -17,7 +17,7 @@ from tests import fixture
 from tests._util import tripwire_http
 
 from nanoodle import MediaRef, NanoodleError, RunError, Workflow, media_from_file
-from nanoodle.local_media import concat_videos, extract_video_frames, resize_plan
+from nanoodle.local_media import concat_videos, extract_video_frames, mux_soundtrack, resize_plan
 from nanoodle.media import make_data_url, parse_data_url
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
@@ -444,6 +444,50 @@ class CombineNodeTest(unittest.TestCase):
 
 
 class SoundtrackNodeTest(unittest.TestCase):
+    @skip_no_ffmpeg
+    def test_duration_follows_picture_and_mp3_repeats_without_gaps(self):
+        # lavfi: 1.2 s of purple at 25 fps, 1.75 s of old audio, a 0.32 s 440 Hz MP3.
+        video = make_data_url(media_from_file(MEDIA("picture.mp4")).bytes(), "video/mp4")
+        audio = make_data_url(media_from_file(MEDIA("beat.mp3")).bytes(), "audio/mpeg")
+        for loop in (False, True):
+            with self.subTest(loop=loop):
+                _, mp4 = parse_data_url(mux_soundtrack(video, audio, loop))
+                probe = json.loads(subprocess.check_output([
+                    "ffprobe", "-v", "error", "-show_entries",
+                    "stream=duration,nb_frames:packet=stream_index,duration", "-of", "json", "pipe:0"], input=mp4))
+                picture, sound = probe["streams"]
+                self.assertEqual(int(picture["nb_frames"]), 30)
+                self.assertAlmostEqual(float(sound["duration"]), 1.2, delta=0.025)
+                ticks = [p["duration"] for p in probe["packets"] if p["stream_index"] == 1]
+                self.assertGreater(len(ticks), 50)
+                self.assertEqual(set(ticks[1:-1]), {1024}, "gap at MP3 seam")
+                pcm = subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-i", "pipe:0", "-map", "0:a:0",
+                    "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"], input=mp4)
+
+                def peak(start):
+                    return max(abs(int.from_bytes(pcm[i:i + 2], "little", signed=True))
+                               for i in range(2 * start, 2 * (start + 800), 2))
+
+                self.assertGreater(len(pcm), 17600)
+                self.assertGreater(peak(800), 500)
+                if loop:
+                    self.assertGreater(peak(8000), 500)
+                else:
+                    self.assertLess(peak(8000), 5)
+
+    @skip_no_ffmpeg
+    def test_streamed_matroska_without_duration_header(self):
+        clip = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-i", MEDIA("picture.mp4"),
+            "-map", "0:v:0", "-c:v", "copy", "-f", "matroska", "pipe:1"])
+        song = make_data_url(media_from_file(MEDIA("beat.mp3")).bytes(), "audio/mpeg")
+        _, mp4 = parse_data_url(mux_soundtrack(make_data_url(clip, "video/x-matroska"), song, False))
+        probe = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "V:0",
+            "-show_entries", "stream=nb_frames", "-of", "json", "pipe:0"], input=mp4)
+        self.assertEqual(int(json.loads(probe)["streams"][0]["nb_frames"]), 30)
+
     @skip_no_ffmpeg
     def test_mux_wav_onto_video(self):
         vid = media_from_file(MEDIA("clipA.mp4"))
