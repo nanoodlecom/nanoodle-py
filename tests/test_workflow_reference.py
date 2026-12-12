@@ -1,4 +1,5 @@
 """Run the local examples from the README and the workflow references."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -62,6 +63,13 @@ class WorkflowReference(unittest.TestCase):
                 self.assertIn(key, inspect)
             output = run("-m", "nanoodle", "run", "greeting.json", "--input", "n2.text=reader!")
             self.assertIn("Hello, reader!", output)
+            self.assertIn("--save-step ID", run("-m", "nanoodle", "run", "--help"))
+            keep = block(README.split("### Keep a step")[1], "bash")
+            self.assertEqual(keep, commands.splitlines()[1] + " --save-step n2 --out ./review --json")
+            report = json.loads(run("-m", "nanoodle", "run", "greeting.json", "--input", "n2.text=reader!",
+                                    "--save-step", "n2", "--out", "./review", "--json"))
+            self.assertEqual(report["outputs"]["Greeting"], "Hello, reader!")
+            self.assertEqual((Path(folder) / report["stepFiles"]["n2"]["text"]).read_text(), "reader!")
             skill = (DOCS / "agent-skills.md").read_text(encoding="utf-8")
             self.assertIn(commands, skill)
             self.assertIn("Hello, Rosa!", run("-m", "nanoodle", "run", "greeting.json",

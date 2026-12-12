@@ -66,11 +66,12 @@ class FrameFilesTest(unittest.TestCase):
             path = Path(d) / "g.json"
             path.write_text(json.dumps(graph))
             code, out, err = run_cli(["run", str(path), "--input", "clip.video=@" + fixture("media/clipA.mp4"),
-                                      "--set", "stills.frames=4", "--out", d, "--json"])
+                                      "--set", "stills.frames=4", "--out", d, "--json", "--save-step", "stills"])
             self.assertEqual(code, 0, err)
             summary = json.loads(out)
             self.assertEqual(summary["costUsd"], 0)
             files = summary["frameFiles"]["Look"]
+            self.assertEqual(list(summary["stepFiles"]["stills"].values()), files)
             primary = summary["outputs"]["Look"]["file"]
             other = summary["outputs"]["Look_frame2"]["file"]
             self.assertEqual(primary, str(Path(d) / "Look.jpg"))
@@ -108,7 +109,7 @@ class SpriteFilesTest(unittest.TestCase):
             movie = base64.b64decode(inline["url"].split(",", 1)[1])
             self.assertEqual(movie[4:8], b"ftyp")
 
-            code, out, err = run_cli(args + ["--out", d, "--json"])
+            code, out, err = run_cli(args + ["--out", d, "--json", "--save-step", "render"])
             self.assertEqual(code, 0, err)
             summary = json.loads(out)
             self.assertEqual(summary["costUsd"], 0)
@@ -116,6 +117,7 @@ class SpriteFilesTest(unittest.TestCase):
             self.assertEqual(summary["outputs"]["Walk"]["file"], poster)
             self.assertEqual(Path(poster).read_bytes()[1:4], b"PNG")
             video = summary["extraOutputs"]["render"]["video"]
+            self.assertEqual(summary["stepFiles"]["render"], {"image": poster, "video": video["file"]})
             self.assertEqual(video, {"url": None, "mime": "video/mp4", "file": str(Path(d) / "Walk_video.mp4")})
             self.assertEqual(Path(video["file"]).read_bytes(), movie)
 
@@ -304,6 +306,113 @@ class RunCliTest(MockedTest):
     def _argv(self, *extra):
         return ["run", fixture("starter-graph.json"),
                 "--api-key", "cli-key", "--base-url", self.mock.base_url] + list(extra)
+
+    def test_save_step_keeps_only_the_requested_draft_and_reuses_final_media(self):
+        self._script_ok()
+        with tempfile.TemporaryDirectory() as d:
+            code, out, err = run_cli(self._argv("--out", d, "--save-step", "n2",
+                                               "--save-step", "n3", "--save-step", "n2", "--json"))
+            self.assertEqual(code, 0, err)
+            result = json.loads(out)
+            self.assertEqual(len(self.mock.requests), 2)
+            self.assertEqual(list(result["outputs"]), ["Image"])
+            draft = Path(d) / "step-n2.txt"
+            self.assertEqual(result["stepFiles"], {"n2": {"text": str(draft)},
+                                                   "n3": {"image": result["outputs"]["Image"]["file"]}})
+            self.assertEqual(draft.read_text(), "a vivid prompt")
+            self.assertEqual(Path(result["stepFiles"]["n3"]["image"]).read_bytes(), base64.b64decode(PNG_B64))
+
+    def test_save_step_validates_id_and_directory_before_billing(self):
+        with tempfile.TemporaryDirectory() as d:
+            taken = Path(d) / "taken"
+            taken.write_text("unchanged")
+            for key, path, expected in [("n99", d, "n99"), ("n2", taken, "taken")]:
+                code, out, _ = run_cli(self._argv("--out", str(path), "--save-step", key, "--json"))
+                self.assertEqual(code, 1)
+                result = json.loads(out)
+                self.assertEqual(result["costUsd"], 0)
+                self.assertIn(expected, result["errors"][0]["message"])
+                self.assertEqual(result["nodes"], {})
+            self.assertEqual(self.mock.requests, [])
+
+    def test_save_step_recovers_completed_draft_before_failure(self):
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("an unfinished trip"))
+        self.mock.script("POST", "/v1/images/generations", {"status": 400, "json": {"error": "invalid drawing"}})
+        with tempfile.TemporaryDirectory() as d:
+            code, out, err = run_cli(self._argv("--out", d, "--save-step", "n2", "--save-step", "n3"))
+            self.assertEqual(code, 1)
+            self.assertIn("invalid drawing", err)
+            self.assertIn("step-n2.txt", out)
+            self.assertEqual((Path(d) / "step-n2.txt").read_text(), "an unfinished trip")
+            self.assertEqual(len(self.mock.requests), 2)
+
+    def test_save_step_keeps_picture_reviewed_by_vision_and_reports_failed_download(self):
+        graph = {"nodes": [
+            {"id": "paint", "type": "image", "fields": {"model": "fixture", "prompt": "a lighthouse"}},
+            {"id": "review", "type": "vision", "name": "Notes",
+             "fields": {"model": "fixture", "prompt": "What do you see?"}},
+        ], "links": [{"from": {"node": "paint", "port": "image"}, "to": {"node": "review", "port": "image"}}]}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "review.json"
+            path.write_text(json.dumps(graph))
+            for missing in (False, True):
+                asset = self.mock.base_url + "/picture?sig=private-fixture"
+                self.mock.script("POST", "/v1/images/generations", image_response(urls=[asset], cost=0.02))
+                self.mock.script("POST", "/api/v1/chat/completions", chat_response("the light is on"))
+                self.mock.script("GET", "/picture", {"status": 404} if missing else {
+                    "headers": {"content-type": "image/png"}, "body": base64.b64decode(PNG_B64),
+                })
+                code, out, err = run_cli(["run", str(path), "--out", d, "--save-step", "paint", "--json",
+                                          "--base-url", self.mock.base_url, "--api-key", "fixture"])
+                self.assertEqual(code, int(missing), err)
+                result = json.loads(out)
+                self.assertEqual(result["outputs"], {"Notes": "the light is on"})
+                self.assertNotIn("private-fixture", out + err)
+                image = result["stepFiles"]["paint"]["image"]
+                if missing:
+                    self.assertIsNone(image)
+                    self.assertEqual(result["errors"][0]["node_id"], "paint")
+                    self.assertEqual(result["errors"][0]["code"], "output-save-failed")
+                else:
+                    self.assertEqual(image, str(Path(d) / "step-paint.png"))
+                    self.assertEqual(Path(image).read_bytes(), base64.b64decode(PNG_B64))
+            self.assertEqual(len(self.mock.requests), 6)
+
+    def test_save_step_keeps_gate_answer_and_skips_unrun_step(self):
+        from tests.test_decide import decision, gate_graph
+        self.mock.script("POST", "/api/v1/decisions", decision({"type": "noul", "noul": 0.1}, 0.000001))
+        with tempfile.TemporaryDirectory() as d:
+            graph = Path(d) / "gate.json"
+            graph.write_text(json.dumps(gate_graph()))
+            code, out, err = run_cli(["run", str(graph), "--out", d, "--save-step", "g", "--save-step", "l",
+                                      "--json", "--base-url", self.mock.base_url, "--api-key", "fixture"])
+            self.assertEqual(code, 0, err)
+            result = json.loads(out)
+            self.assertEqual(result["nodes"]["l"]["status"], "skipped")
+            self.assertEqual(list(result["stepFiles"]), ["g"])
+            self.assertEqual(Path(result["stepFiles"]["g"]["text"]).read_text(), "no")
+            self.assertEqual(len(self.mock.requests), 1)
+
+    def test_save_step_distinct_safe_paths_and_no_overwrite(self):
+        ids = ["A B", "a_B", "../draft", "__proto__", "constructor"]
+        graph = {"nodes": [
+            {"id": key, "type": "text", "name": f"Note {i}", "fields": {"text": f"word {i}"}}
+            for i, key in enumerate(ids)
+        ]}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "test.json"
+            path.write_text(json.dumps(graph))
+            previous = Path(d) / "step-A_B.txt"
+            previous.write_text("precious")
+            flags = [arg for key in ids for arg in ("--save-step", key)]
+            code, out, err = run_cli(["run", str(path), "--out", d, "--json"] + flags)
+            self.assertEqual(code, 0, err)
+            paths = [Path(json.loads(out)["stepFiles"][key]["text"]) for key in ids]
+            self.assertEqual(len({p.name.lower() for p in paths}), len(ids))
+            self.assertEqual(previous.read_text(), "precious")
+            for i, p in enumerate(paths):
+                self.assertEqual(p.parent, Path(d))
+                self.assertEqual(p.read_text(), f"word {i}")
 
     def test_conversion_guide_saves_the_returned_svg_intact(self):
         doc = Path(__file__).parents[1] / "docs" / "vector-and-video-workflows.md"

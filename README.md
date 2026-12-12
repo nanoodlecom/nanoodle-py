@@ -31,17 +31,18 @@ agents.
 
 ```bash
 python -m pip install nanoodle
-python -m nanoodle inspect --help
+python -m nanoodle run --help
 ```
 
-**For video edits or Render 3D**, look for `--video-models` in the help.
-If it’s missing, use the current source. With Git installed, activate your
-project’s virtual environment first. This replaces Nanoodle and its dependencies
-in that environment, even if the version number stays the same.
+Look for `--save-step` to keep an intermediate result, or `--video-models`
+for video edits and Render 3D. If the flag you need is missing, use the
+current source. With Git installed, activate your project’s virtual environment
+first. This replaces Nanoodle and its dependencies in that environment, even
+if the version number stays the same.
 
 ```bash
 python -m pip install --force-reinstall git+https://github.com/nanoodlecom/nanoodle-py.git
-python -m nanoodle inspect --help
+python -m nanoodle run --help
 ```
 
 Older builds can miss the Render 3D step, cut a soundtrack short or save just
@@ -269,6 +270,8 @@ For a paid example,
 Save it as `poster.noodle-graph.json`. Inspect the `Idea` input and `Poster`
 output, then set `NANOGPT_API_KEY` in your environment. **Run pays for a
 prompt writer and one 2K image.** Check the lighting against the description.
+To compare the written prompt with the picture, add `--save-step n2` to
+the run command before you start. Running again costs money.
 
 ```bash
 python -m nanoodle inspect poster.noodle-graph.json
@@ -283,7 +286,8 @@ With `--json`, a **failed** run still prints the same JSON on stdout — per-nod
 `status` and `error`, the outputs that did complete, the cost already spent, any
 prompt trims (`promptTrims`) and any Nano deposit the run asked for (`payments`,
 empty unless you ran `--pay`) — and exits 1. Without `--json` a failed run prints
-`error: …` on stderr and exits 1, as before.
+the error on stderr and exits 1. If you asked for `--save-step`, the CLI
+also saves any requested steps that finished.
 
 That includes a failure caught **before** the first node runs (a missing required input,
 an unknown key, an unreadable graph). Nothing executed, so `nodes` is `{}` and `costUsd`
@@ -298,6 +302,27 @@ is `0.0`, and the reason is in `errors[0].message`:
 
 When an output cannot be saved, the CLI continues saving the other media.
 `--json` reports the save error and the unsaved output’s URL alongside the run result.
+
+### Keep a step that another step uses
+
+Try this free example with the same `greeting.json`. In `inspect`, find the
+step ID in the first column under **Nodes**. Here `n2` supplies the second
+word and `n3` joins the words.
+
+```bash
+python -m nanoodle run greeting.json --input "n2.text=reader!" --save-step n2 --out ./review --json
+```
+
+The greeting is `Hello, reader!`. Open the path in `stepFiles.n2.text` to see
+just `reader!`. In a new folder that file is `review/step-n2.txt`.
+
+Repeat `--save-step ID` to keep several results in one run. You get each
+step’s main output, all extracted frames and any animated sprite movie.
+The runner reuses final media files and skips steps that didn’t run.
+
+Without `--out`, this option uses `./noodle-out`. If a step file already
+exists, the new one gets a number like `step-n2_2.txt`. Check `stepFiles`
+for the paths. Use a new folder to keep previous final outputs as well.
 
 ### Check the spacing between pictures
 

@@ -20,6 +20,7 @@ import sys
 from . import (MediaRef, NanoodleError, RunError, Workflow, __version__,
                media_from_file)
 from .media import MODEL_FILE_MIMES
+from ._step_files import save_steps, select_steps
 
 _MEDIA_EXT = re.compile(
     r"\.(png|apng|jpe?g|gif|webp|bmp|avif|ico|cur|mp3|wav|ogg|oga|opus|flac|aac|m4a|mp4|webm|mov)$", re.I)
@@ -282,6 +283,15 @@ def cmd_run(args):
                            base_url=args.base_url or "https://nano-gpt.com")
         inputs = _parse_kv(args.input, "input")
         settings = _parse_kv(args.set, "set") or None
+        steps = select_steps(wf.graph, getattr(args, "save_step", None))
+        if steps:
+            args.out = args.out or "noodle-out"
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                if not os.access(args.out, os.W_OK | os.X_OK):
+                    raise PermissionError("no write access")
+            except (OSError, ValueError) as error:
+                raise NanoodleError("cannot save steps under %r — %s" % (args.out, error)) from error
     except (NanoodleError, OSError) as e:
         # the graph would not even load (bad path, unreadable file, malformed save), or an
         # --input/--set argument is malformed. The human path keeps raising exactly as
@@ -319,7 +329,7 @@ def cmd_run(args):
         # A failed run still carries a full RunResult: per-node status and error, the
         # outputs that DID complete, and the cost already spent. With --json an agent
         # reads the failure detail from stdout, so print the same payload and exit 1.
-        if not args.json:
+        if not args.json and not steps:
             raise
         failure = e
         result = e.result
@@ -334,6 +344,7 @@ def cmd_run(args):
     friendly = [o.key for o in wf.outputs]
     videos = _sprite_videos(result, wf.outputs)
     saved, frame_files, save_errors = _save_outputs(result, wf.outputs, args.out, videos) if args.out else ({}, {}, [])
+    step_files = save_steps(steps, result, wf.outputs, args.out, saved, frame_files, save_errors) if steps else {}
     if args.json:
         payload = {"outputs": {}, "costUsd": result.cost_usd, "costExact": result.cost_exact,
                    "remainingBalance": result.remaining_balance,
@@ -357,6 +368,8 @@ def cmd_run(args):
                 payload["outputs"][key] = value
         if frame_files:
             payload["frameFiles"] = frame_files
+        if step_files:
+            payload["stepFiles"] = step_files
         for node_id, video in videos.items():
             path = saved.get((node_id, "video"))
             payload.setdefault("extraOutputs", {})[node_id] = {
@@ -382,6 +395,10 @@ def cmd_run(args):
                 print("%s.video: %s" % (node_id, path))
             elif not args.out:
                 print("%s.video: use --out DIR to save the MP4" % node_id)
+        for node_id, ports in step_files.items():
+            for port, path in ports.items():
+                if path:
+                    print(f"{node_id}.{port}: {path}")
         approx = "" if result.cost_exact else "~"
         usd = result.cost_usd or 0.0
         # sub-cent calls (a ⚖️ Decide answer is ~$0.000002) must not print as $0.0000
@@ -423,6 +440,9 @@ get the JSON file. Inspect each workflow before running paid model steps.""",
     p_run.add_argument("--set", action="append", metavar="NODE.FIELD=VALUE",
                        help="setting override (repeatable)")
     p_run.add_argument("--out", metavar="DIR", help="save media outputs, sprite videos and all extracted frames into DIR")
+    p_run.add_argument("--save-step", action="append", metavar="ID",
+                       help="keep this step's result under --out (default ./noodle-out), even if another "
+                            "step uses it. Repeat for more steps. Find IDs under Nodes in inspect")
     p_run.add_argument("--json", action="store_true", help="print a machine-readable result")
     p_run.add_argument("--api-key", default=None, help="NanoGPT API key (default: $NANOGPT_API_KEY)")
     p_run.add_argument("--env-file", default=None, metavar="PATH",
