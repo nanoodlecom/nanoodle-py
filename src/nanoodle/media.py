@@ -4,6 +4,7 @@ import base64
 import binascii
 import os
 import re
+import tempfile
 
 from .errors import NanoodleError
 
@@ -119,6 +120,24 @@ def parse_data_url(url):
     return mime, data
 
 
+def _write_atomic(path, data):
+    """Write bytes to `path` via a temp file in the same directory + rename,
+    so a failure mid-write never leaves a partial file at `path`."""
+    dest_dir = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=dest_dir, prefix=".nanoodle-", suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
 class MediaRef(object):
     """A media output value: a data: or https URL plus lazy byte access.
 
@@ -126,9 +145,14 @@ class MediaRef(object):
     the payload; ``ref.save(path)`` writes it to disk.
     """
 
-    def __init__(self, url, mime=None, fetcher=None):
+    def __init__(self, url, mime=None, fetcher=None, downloader=None):
         self.url = url
         self._fetcher = fetcher  # callable(url) -> (bytes, content_type) for https
+        # callable(url, path) -> content_type for https: streams to disk with
+        # retries (transport.download_to_file via the engine). save() prefers
+        # it over the in-memory fetcher so a large or flaky download never
+        # hinges on a single whole-body read.
+        self._downloader = downloader
         if mime is None and url.startswith("data:"):
             head = url[5:].split(",", 1)[0]
             mime = head.split(";")[0] or None
@@ -146,10 +170,15 @@ class MediaRef(object):
         return data
 
     def save(self, path):
-        data = self.bytes()
-        with open(path, "wb") as f:
-            f.write(data)
-        return path
+        if self.url.startswith("data:"):
+            _, data = parse_data_url(self.url)
+            return _write_atomic(path, data)
+        if self._downloader is not None:
+            ctype = self._downloader(self.url, path)
+            if self.mime is None and ctype:
+                self.mime = ctype.split(";")[0].strip() or None
+            return path
+        return _write_atomic(path, self.bytes())
 
     def suggested_extension(self):
         mime = self.mime or (sniff_mime(self.bytes()) if self.url.startswith("data:") else None)
