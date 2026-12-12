@@ -1,152 +1,255 @@
-# Nanoodle Run Engine — server-side re-implementation spec
+# How the workflow runner executes a graph
 
-Blueprint = play.html RUNTIME_JS (the exported-app runtime). Line refs are play.html.
+Start with the [local greeting](SPEC-format.md#a-complete-local-example).
+It exercises loading, two inputs, one Join and a named output. If you
+only want to change its text, use [the small script](SPEC-io.md).
+For a model workflow, inspect the selected models and the inputs you
+will send before you run it.
 
-## Endpoints & auth
-```
-NANOGPT = https://nano-gpt.com
-IMG_ENDPOINT   POST {NANOGPT}/v1/images/generations      (note: NOT /api/v1)
-CHAT_ENDPOINT  POST {NANOGPT}/api/v1/chat/completions
-VIDEO submit   POST {NANOGPT}/api/generate-video
-VIDEO poll     GET  {NANOGPT}/api/video/status?requestId=<id>
-AUDIO speech   POST {NANOGPT}/api/v1/audio/speech        (music + tts + remix)
-AUDIO poll     GET  {NANOGPT}/api/tts/status?<qs>
-TRANSCRIBE     POST {NANOGPT}/api/v1/audio/transcriptions   (multipart)
-Catalogs (public, no key): /api/v1/models?detailed=true, /api/v1/image-models,
-                           /api/v1/video-models, /api/v1/audio-models
-```
-Every JSON call: `Content-Type: application/json` + BOTH `Authorization: Bearer <key>` and `x-api-key: <key>`.
-Multipart transcribe: the two auth headers, NO explicit Content-Type (let the http lib set boundary). File form field MUST be named "file"; also fields `model`, optional `language`.
+## Execution order
 
-All media is inlined as base64 `data:` URLs in JSON bodies (no upload endpoint). MEDIA_INLINE_MAX = 4.4MB — guard locally and raise a clear error above it **when the graph has network nodes** (NanoGPT request bodies). Local-only graphs (resize / vframes / combine / soundtrack / trim / extractaudio) may accept larger `data:` inputs for on-device ffmpeg. Chat runs NON-STREAMING (no `stream` key); parse `r.json()` once.
+1. **Load.** The runner reads the nodes and links, applies legacy aliases
+   and reports unknown operations or invalid wiring. Check the warnings.
+   A file can open even when it cannot run.
+2. **Plan.** The runner follows link dependencies. A cycle prevents a run.
+   A ready step can start without waiting for unrelated steps. In the
+   greeting, Join waits for both Text steps.
+3. **Resolve inputs.** A link supplies a named port or overrides a field
+   such as `prompt`. Two unconditional sources for the same input are an
+   error. If a route or optional output determines which source is active,
+   the runner checks the values that actually arrive.
+4. **Run.** An unavailable upstream result can block a dependent step.
+   Independent steps may still finish. A model call that completes before
+   a later error may already have cost credit. Check the recorded results
+   before retrying the entire graph.
+5. **Collect.** Final outputs come from steps with no outgoing links.
+   Look at `result.nodes` for intermediate values and skipped routes.
+   A closed Decide gate is a valid outcome. A failed final step can raise
+   `RunError` with partial results.
 
-Model strings pass through VERBATIM (`body.model = node.fields.model`). Missing model → error "pick a model first". Endpoint choice is by node TYPE, never by model lookup. The catalog is optional/best-effort (capability gating + clamps); the library must run fine with no catalog fetch.
+### Local text and file inputs
 
-## Per-node payloads
+- Text emits its saved or supplied `text`. Choice takes a selected line
+  from `options`, falling back to the first non-empty option. An empty
+  option list is an error.
+- Join takes `a` before `b`, skips empty inputs and uses `sep` between
+  the values. Omitting `sep` adds a space. An empty string joins the
+  values directly. A newline in the separator produces multiple lines.
+- Image, audio, video and 3D inputs pass a file to another step. A missing
+  required file needs a value. Mark a genuinely optional input with
+  `fields.optional`. Comments have no runtime output.
 
-### llm → CHAT_ENDPOINT (genChat 1481-1504, run 2574-2603)
-```
-body = { model, messages, temperature: 0.8 }
-if maxTokens          body.max_tokens = +maxTokens
-if format == "JSON"   body.response_format = { type: "json_object" }
-if reasoningEffort set and != "default"  body.reasoning_effort = value
-```
-messages: optional {role:"system", content: fields.system} then user message.
-User content = plain string prompt, UNLESS wired images (img1,img2,... sorted by index) or wired audio:
-then array `[{type:"text",text:prompt}, {type:"image_url",image_url:{url:<value verbatim>}}..., audioPart?]`.
-audioPart = `{type:"input_audio", input_audio:{data:<base64 body, no data: prefix>, format:"mp3"|"wav"|...}}`.
-prompt = wired `prompt` port value ?? fields.prompt; error "no prompt" if empty.
-Parse: `j.choices[0].message.content` (if array, join `.map(p=>p.text)`); throw "no text in response" if null/empty.
-(withLocale non-English system suffix: SKIP in the library / make opt-in.)
+## Local media
 
-### vision → same as llm: one user message [{text: q||"Describe this image."}, {image_url: inp.image}]
+Try [Join two shots](https://nanoodle.com/#library=join-two-shots) or
+[inspect four frames](https://nanoodle.com/#library=inspect-four-frames)
+before adding a model step. Install `ffmpeg` and `ffprobe` together on
+your `PATH`. Check both commands with `-version`. For a recipe with
+downloadable inputs, see the [local editing examples](https://nanoodle.com/examples/library/#topic-local-video-editing).
 
-### decide → POST /api/v1/decisions (nanoodle-js src/decide.mjs; editor/play "⚖️ DECIDE" twin block)
-```
-body = { model, state, questions: { answer: q } }
-state = text                                   (no images)
-      | [text?, "image_1:", {type:"image_url",image_url:{url}}, "image_2:", ...]   (labels only when >1 image)
-q: pick   → {type:"choice", instructions, criteria:{image_1:"image 1",...}}   (≥2 images)
-   choose → {type:"choice", instructions, criteria:{<label>:null,...}}        (2..255 de-duplicated labels)
-   score  → {type:"score",  instructions, criteria:[levels worst→best]}       (2..10, default poor/okay/good/great)
-   yesno  → {type:"noul",   instructions}
-```
-Images: every wired image is re-encoded as JPEG on white, long edge ≤ maxDimension, each ≤ maxEncodedBytes·0.95/N
-characters (ffmpeg). Limits come from catalog chat[].decision_input.image_limits; absent → {maxImages:4, maxDimension:512,
-maxEncodedBytes:240000}; a known text-only model refuses wired images before any request.
-pick asks twice (in order + reversed), maps reversed slots back and averages probabilities (first-image bias), cost = both.
-Outputs: text = pick "image N" | choose label | score 1-based expected level (2 dp) | yesno "yes"/"no" (P(yes) ≥ 0.5);
-image = pick winner (original, unshrunk) | first wired image. Cost: usage.cost (input tokens only).
-Gate (yesno + fields.gate true/"true" + no): the runner raises (code "decide-gate"); the workflow records status "gated"
-(out kept, billed), every downstream node "skipped" with gated_by, result.gated lists it, run() does not fail.
+The Python runner uses FFmpeg and ffprobe for the following edits.
+They are separate system tools. [See the local media code](../src/nanoodle/local_media.py).
 
-### image / edit / inpaint → IMG_ENDPOINT (genImage 1465-1480)
-```
-body = { model, size: fields.size || "1024x1024", n: variations||1, response_format: "b64_json" }
-if prompt        body.prompt = prompt
-if source image  body.imageDataUrl = <string OR array of strings (edit multi-ref)>
-if mask          body.maskDataUrl = <mask data URL; white = repaint>
-+ seed (when numeric), + customCivitaiAir (model "custom-civitai"), + LoRA params
-```
-- image node: `variations` → n (multi output = j.data list).
-- edit: sources from wired `image, image2, ...` ports; single → string, multiple → array. Prompt may be empty for upscaler models — do not hard-require.
-- edit role models (`IMG_INPUT_ROLES`, engine.py): a few models need a fixed ORDERED set of images — `flux-pro/v1/vto` = `[person, garment]`. The catalog declares no minimum (215-model scan 2026-07-31), so refuse before the send when a slot is unwired, reading the RAW port keys (`_collect_ports` compacts, so an empty slot 1 would silently promote slot 2's image into the person role — a paid wrong result). Sending 1 image is a plain 400, uncharged; reversed order is charged and drifts identity toward the garment photo.
-- edit/inpaint returns: keep `urls[0]` and disclose `model returned N images, kept the first` (a `node-note` progress event + a `RuntimeWarning`) — always-N models (`fixed_image_count: 4`: `midjourney/text-to-image`, `higgsfield-soul`) bill for the whole batch. No probed model dishonours `n: 1`.
-- Trap: a data-URL whose MIME doesn't match its bytes comes back as a 413 `IMAGE_INPUT_TOO_LARGE` with nonsense dimensions, not a format error.
-- Upstream-broken, not client-fixable (2026-07-31): `riverflow-2-fast` / `riverflow-2-standard` 400 "invalid AIR identifier" (use `riverflow-2.0-pro`); `gpt-image-1-mini`, `cogview-4`, `lucid-origin`, `reve-text-to-image`, `imagen-3.0-generate-002` fail fast, uncharged, with or without `size`.
-- inpaint: source+mask from ports or fields. (Browser composites mask onto black at source size via canvas; library v1: pass mask through verbatim and document the caveat.)
-Parse: `j.data[]` → `d.b64_json ? "data:<sniffed mime>;base64,"+b64 : d.url`. Sniff mime from magic bytes (PNG \x89PNG, JPEG \xFF\xD8, GIF, WEBP RIFF....WEBP; default image/png). Throw "no image in response" if empty.
+| Operation | How to check the result |
+| --- | --- |
+| `resize` | Try `fit` to keep the whole image, `fill` to cover a rectangle or `exact` to stretch it. Fit avoids enlarging a small source. |
+| `vframes` | Ask for 1–48 JPEGs. Look for `frame1`, `frame2` and so on. A wire to a higher numbered frame raises the requested count within that limit. A short range can return fewer images. |
+| `combine` | Wire at least two clips to `clip1`, `clip2` and so on. The legacy `vid1` family also works. Clips play in numeric order. Reusing a clip repeats it. Listen for audio in the last shot. |
+| `soundtrack` | Supply `video` and `audio`. Enable `loop` to repeat a short track over the picture. |
+| `trim` | Set `start` and `length` in seconds. A blank length defaults to 30 seconds. Check the first word and the end of the WAV. |
+| `extractaudio` | Supply a video. A blank length keeps the remaining audio after `start`. |
 
-### tvideo / ivideo / vedit / lipsync → submit + poll (genVideo 1527-1588)
-```
-body = { model, prompt }
-+ dims from node fields: aspect → aspect_ratio, duration → duration, resolution → resolution
-  (catalog can rename e.g. aspect→orientation / duration→seconds; WITHOUT catalog use the standard names)
-+ ivideo/lipsync source image → body.imageDataUrl (data: or https, verbatim)
-+ ivideo wired endframe → body.last_image
-+ vedit source: https URL → body.videoUrl ; local data → body.videoDataUrl
-+ lipsync audio: https → body.audioUrl ; local → body.audioDataUrl
-+ Object.assign(body, fields.modelOpts || {})   (per-model knobs incl. seed)
-+ tvideo wired ref1.. → body.reference_images (array) — catalog may rename key; default "reference_images"
-```
-Submit response: `runId = j.runId || j.id`. Then poll every 5s: GET /api/video/status?requestId=<runId>.
-status = (s.data?.status || s.status).toUpperCase().
-COMPLETED|SUCCEEDED → url = s.data?.output?.video?.url || out.url || out.video?.[0]?.url (out = s.data?.output or s).
-FAILED|ERROR|CANCELED → raise "video failed: " + (s.data?.error || status). Timeout 600s.
+For **Video → frames**, use `startSec` and `endSec` to restrict the
+inclusive time range, measured from the first video frame. Set `dir` to
+`start` or `end` to choose the direction. A positive integer `stride`
+selects every Nth displayed frame. Leave it blank to use `gap`, the
+minimum spacing in seconds. This distinction matters for variable frame
+rates.
 
-### music / tts / remix → AUDIO speech endpoint (genAudio 1591-1637)
-```
-body = { model, input: <wired text ?? fields.prompt> } + params
-music params: lyrics, instrumental(bool), duration(number), negative_prompt, seed, response_format(default "mp3")
-tts params:   voice, speed(omit when 1), instructions, response_format(default "mp3")
-remix params: lyrics, duration, response_format + body.audio = <source: https as-is | local data URL>
-+ merge fields.extraJson (parsed object) verbatim last
-Omit empty params. (Catalog gating of voice/duration: skip in v1 — send what the node has.)
-```
-Response handling:
-- content-type JSON → url = j.url||j.audioUrl||j.data?.url||j.data?.audioUrl; if none but j.runId||j.id → poll
-  GET /api/tts/status?runId=..&model=..&cost=..&paymentSource=..&isApiRequest=true every 3s;
-  status lowercase: completed|succeeded → s.audioUrl||s.url||s.data?.audioUrl||s.data?.url;
-  error|failed|content_policy_violation → raise. Timeout 300s.
-- else BINARY body → the audio bytes; mime from response content-type (pin from requested format if generic).
-  Library returns bytes+mime (a data: URL or MediaRef), not an object URL.
+For **Combine videos**, the default `dedup: true` trims the first frame
+of each later multi-frame shot at the join. Set it to `false` to keep
+every frame. With mixed inputs, the first shot determines the frame shape.
+A silent shot keeps its place on the timeline.
 
-### transcribe → multipart (1641-1666)
-FormData: file=<audio blob> (field name "file"), model, language?. Local guard: >3.5MB raise.
-Parse: `j.transcription ?? j.text ?? j.data?.transcription ?? j.data?.text`.
+### Local 3D and sprites
 
-### cleanvoice → AUDIO speech endpoint, then the same poll as music/tts
-```
-source = wired audio, else wired video, else fields.url
-refuses data: and blob: before any request (NanoGPT downloads the file)
-body = { model: fields.model || "elevenlabs/audio-isolation", input: "", audio: <public https URL>, duration }
-duration = probed length clamped to 0.6–3600s, else 60 (a quote; the server re-measures)
-```
-POST `/api/v1/audio/speech`. A 202 `{runId}` polls GET `/api/tts/status` like speech. Price on the catalog is per second ($0.121/min for ElevenLabs Audio Isolation; VEED Clean Audio is `per_billing_interval`).
+- In the [walking fox](https://nanoodle.com/guide/examples/slice-3d),
+  Slice 3D produces a sheet, layout and preview. Pass the sheet to Sprite
+  stack render. Use the `Walk` and `Run` clips to compare the twelve
+  poses in each loop. The sprite encoder can make the video without a
+  separate FFmpeg installation.
+- Render 3D takes a 3D file directly. Try a still before a long turntable.
+  The headless renderer needs the `render3d` extra and Chromium. Set
+  `NANOODLE_CHROME` if detection fails. A video also needs FFmpeg.
+  [Check the setup for your runner](https://nanoodle.com/guide/run-headless#what-runs-where).
+  A `model3d` step that generates a new model is a separate billed operation.
 
-### model3d → same submit + poll as video, media kind 3d
-```
-body = { model, prompt? , imageDataUrl? } + fields.modelOpts
-omit prompt when it is empty
-```
-POST `/api/generate-video`, poll GET `/api/video/status`. A completed payload counts only when `output.kind == "3d"` or `output.format == "glb"`; the URL is `model_url || model.url || video.url || videoUrls[0]`. A bare video url is "completed but no model url". Polling stops at 25 minutes (or `timeouts["video"]` when that is shorter). Modalities come from the catalog (`modalities` or `architecture.input_modalities`); unknown ids accept image and text. `tripo3d/v2.5` is image-only.
+## Model requests
 
-### endpoint → POST the graph's own URL (no NanoGPT key, no x402)
-Modes: chat, image, video, audio, json. `http` is allowed for localhost, 127.0.0.1, ::1, RFC1918, link-local, and `.local`; anything else must be `https`. Credentials in the URL are refused. A wired `url` or `mode` (often a Choice path like `/post`) joins onto the authored host and does not replace `fields.url`. The output port follows the mode.
+The table lists paths relative to the configured NanoGPT base URL
+(`https://nano-gpt.com` by default). Keep credentials in the runner's
+environment or client configuration. A step can use an upstream selection
+instead of its saved model ID. Check the effective request, including any
+catalog-dependent input roles, before running a graph from someone else.
 
-### estimate
-`estimate_graph_cost(graph, catalogs)` / `Workflow.estimate(catalogs)`. Catalogs are caller-supplied and never fetched. Image prices are exact; other billable types are estimates. Local nodes (including endpoint and uploads) are $0 and are not counted as unpriced. An untouched video audio switch — the key absent from `modelOpts` — is priced at the catalog default, which is what NanoGPT bills when the generate-video body omits the key. Explicit false stays on the silent tier. A model with no audio-switch descriptor stays silent.
+| Steps | Method and path |
+| --- | --- |
+| `llm`, `vision` | POST `/api/v1/chat/completions` |
+| `decide` | POST `/api/v1/decisions` |
+| `image`, `edit`, `inpaint` | POST `/v1/images/generations` |
+| `tvideo`, `ivideo`, `vedit`, `lipsync`, `model3d` | POST `/api/generate-video`, then GET `/api/video/status` using the request ID |
+| `music`, `tts`, `remix`, `cleanvoice` | POST `/api/v1/audio/speech`, then GET `/api/tts/status` for queued jobs |
+| `transcribe` | POST `/api/v1/audio/transcriptions` with multipart form data |
 
-## Cost extraction (costFromJson 998-1013)
-USD priority: j.cost (if >0) → j.x_nanogpt_pricing.(costUsd|cost|amount) → j.metadata?.cost → header x-cost / x-nano-cost.
-Balance: header x-remaining-balance (wins) → j.remainingBalance → x_nanogpt_pricing.remainingBalance.
-Present-but-zero = known-included (subscription), keep 0. Absent → cost unknown (mark total inexact).
+The client supplies `Authorization: Bearer …` and `x-api-key` for normal
+key-authenticated NanoGPT requests. JSON payloads use `application/json`.
+Multipart uploads need the boundary generated by the HTTP library.
+An inline `data:` URL includes base64 overhead. The 4.4 MiB inline guard
+counts the encoded value. It is not a limit on a local-only video edit.
 
-## HTTP errors (922-935)
-- 401/403 → auth error ("API key rejected").
-- 402 OR body matching /insufficient|balance|funds|not enough|payment required/i → out-of-funds error.
-- else → error "<status>: <body first 160 chars>".
-No streaming retries needed (engine is non-streaming). Poll GET failures: silently continue the loop until timeout.
+### Text, vision and decisions
+
+Chat sends a model, a list of messages and a temperature (default `0.8`).
+The system message is optional. The user message contains the prompt.
+For multimodal input it can contain text, `image_url` items ordered by
+image number and an `input_audio` item. That item's `data` is the base64
+payload without the data URL prefix, paired with its format. A wire to
+`llm.video` needs the browser player or editor.
+
+| Workflow setting | Chat request |
+| --- | --- |
+| `maxTokens` | `max_tokens` when set |
+| `format` of `JSON` | `response_format.type` is `json_object` |
+| `reasoningEffort` | `reasoning_effort` when explicitly selected. Check model support first. |
+
+Read `choices[0].message.content`. Text parts of an array are joined.
+Missing content, null and an empty string fail the step. See the
+[chat tests](../tests/test_chat_nodes.py). Vision sends an image and a question.
+When `q` is omitted, the default is “Describe this image.”
+
+Decide can choose an image or label, score a candidate or answer Yes/No.
+A No on a gate marks the step `gated` and skips its downstream path.
+Branching uses `decide-branch` in the file. A valid answer activates
+exactly one route. An invalid answer cannot select either route.
+
+### Images, edits and masks
+
+The image request contains `model`, `size`, `n` and `response_format`
+(`b64_json`). The Image step's `variations` controls `n`. The runner
+can supply `prompt`, a numeric `seed` and model-specific options.
+Some upscalers accept a source image without an instruction. For a
+complete conversion that needs only a source image, see
+[trace a drawing into an SVG](vector-and-video-workflows.md).
+
+- Edit reads `image`, `image2` and later references in order. A single
+  input uses a string for `imageDataUrl`. Multiple inputs use an array.
+  Respect the model's role order. For a person and garment pair, the
+  person comes first.
+- Inpaint needs a source and a mask. White marks the area to repaint.
+  The runner prepares the mask against black at the source dimensions
+  before sending `maskDataUrl`.
+- Inspect the entries in `data`. They may include `b64_json` data or
+  URLs. The main image appears on `image`. Use `images` for the set and
+  check `layers` when the model returns separate layers. Verify the
+  actual file format when a provider rejects an input image.
+
+### Video and 3D models
+
+Supply a current video catalog when the graph relies on model-specific
+roles or parameter names. For example, a model can name its aspect
+setting `orientation` or its duration setting `seconds`. A catalog can
+also distinguish an audio-driven preset avatar from a model that needs
+a portrait. [See the catalog example](../README.md).
+
+| Workflow input | Request behavior |
+| --- | --- |
+| Text→Video references | `ref1` and later images are ordered. The model can specify the array name and limit. |
+| Initial and final images | `imageDataUrl` carries the source. An accepted `endframe` supplies `last_image`. |
+| A clip to edit | A hosted file uses `videoUrl`. An inline clip uses `videoDataUrl`. |
+| A timed still | `keyframe` supplies a keyframe image with `keyframeTime` in seconds. Check that time against the source clip. |
+| A replacement background | Use the model's background input. A character reference or a keyframe has a different purpose. |
+| Avatar voice | A hosted file uses `audioUrl`. An inline file uses `audioDataUrl`. Check the model's portrait requirement. |
+| A mesh to process | A compatible `model3d` step sends the input model as `model_url`. A generator may instead accept a photo, prompt or both. |
+
+Follow a submitted job using the ID from the response. On completion,
+check that the desired asset is present. An image preview of a 3D job
+cannot replace the mesh. Additional files may appear on `assets` or
+individual ports such as `depth`, `normals` and `points`. Video jobs
+can also supply a matte or a cutout.
+
+### Songs, speech and transcripts
+
+Start with [Give a song a different arrangement](https://nanoodle.com/#field=remix-song).
+Keep the original source while you change the style. For
+[Change a song's style](https://nanoodle.com/#library=cover-version),
+trace the wire from the generated song to the cover. That workflow
+also transcribes both takes and compares the words.
+
+- Music and Speech take the text in `prompt`. The request usually
+  carries it as `input`. Some song models, including `minimax/music-3`,
+  expect `prompt`. Music can include lyrics, a duration, a seed,
+  `instrumental` or a negative prompt. Speech can include a voice,
+  speed and instructions.
+- Remix needs an audio input and a direction. For `minimax/music-cover`,
+  a hosted source uses `audio_url`. A saved `audio_url` in `extraJson`
+  takes precedence. Clear it if you want to follow the wire. A local
+  clip uses `audio` when there is no saved override. Check a model's
+  source requirements before using a local file.
+- Advanced audio settings in `extraJson` must parse as JSON. Music and
+  Remix remove song-count overrides because each step keeps one track.
+- Clean voice needs a **hosted** audio or video file that the provider
+  can fetch. An inline upload cannot serve as that public link.
+- A response can contain audio bytes, a URL or a queued job ID. For
+  a queued track, follow the status request until the service supplies
+  the audio or reports an error.
+- Transcribe sends a multipart `file` and `model`, plus an optional
+  `language`. Keep audio below the runner's 3.5 MiB file limit.
+  Trim long clips locally or extract the relevant part of a video first.
+
+### Custom endpoints
+
+A Custom endpoint sends a POST to the graph's URL. Review the URL and
+any field or wire that can change the target. The NanoGPT key is not used
+for this request. The endpoint has its own optional `auth` field.
+The selected mode controls the request and result. See
+[the local endpoint guide](https://nanoodle.com/guide/custom-endpoint) before
+connecting a workflow to your own service.
+
+## Costs and errors
+
+Check `result.cost_usd` with `result.cost_exact`. An explicit zero is a
+known cost. A missing price can make the total incomplete. Even a response
+with unusable content can carry a charge.
+
+When reading a model response, the runner checks these sources in order.
+
+1. A positive numeric `cost`. Decide can provide this through `usage.cost`.
+2. The first available `costUsd`, `cost` or `amount` in `x_nanogpt_pricing`.
+3. `metadata.cost`.
+4. A numeric `cost`, including zero.
+5. The `x-cost` or `x-nano-cost` response header.
+
+For the remaining balance, `x-remaining-balance` takes precedence over
+`remainingBalance` in the JSON. A balance and the cost of a single step
+answer different questions.
+
+On an authentication or balance error, inspect the response before
+retrying. When a job reaches a deadline, it may still be running at the
+provider. Check the job ID and any recorded charges before submitting
+another request.
+
+## Deadlines
+
+Python uses seconds. The default video polling limit is open-ended.
+Audio polling defaults to five minutes. A 3D job has a 25-minute limit
+and can end earlier under a shorter video timeout. A workflow deadline
+can also end the wait sooner.
+
+## Implementation and tests
+
+- [Workflow execution](../src/nanoodle/workflow.py) and [branch tests](../tests/test_decider_branches.py)
+- [Request assembly and polling](../src/nanoodle/engine.py), [video tests](../tests/test_video_nodes.py) and [audio tests](../tests/test_audio_nodes.py)
+- [Video and 3D assets](../tests/test_assets_surfacing.py) and [local media tests](../tests/test_local_media.py)
 
 ## Run deadline (`run(timeout=…)`)
 A run-level timeout sets an absolute deadline on the engine. The deadline outranks every per-node timeout:
@@ -204,34 +307,3 @@ The record is written BEFORE the callback fires, because the worker thread can b
 `_record_payment` re-checks the cancel flag under the same lock `cancel()` latches it with. So once `cancel()` returns the ledger cannot grow, and every deposit that will ever exist is already visible to the caller that cancelled.
 
 `Workflow` copies the ledger to `result.payments` and names every unredeemed deposit in the error message of the node that sent it, with one sentence per state: "a Nano deposit was already sent …", "a Nano deposit may have been sent …" (callback still in flight), or "no Nano deposit was sent (payment …): the wallet callback failed — …". So a user who sent XNO gets the payment id and explorer URL even when the run timed out and the worker's `NodeCancelled` went nowhere, and a user whose wallet failed is never told money moved.
-
-## Execution (runGraph 3000-3133)
-1. Materialize the graph. Normalize aliases and migrate music/tts inbound `text` to `prompt`. Python keeps unknown node types and wires with missing endpoint nodes, undeclared ports, or browser-only inputs for inspection, then rejects them before execution. A declared dynamic or optional source port may emit no value in a particular run.
-2. Kahn topological order; cyclic → error naming the cyclic nodes.
-3. Concurrency: node starts when ITS deps finish (siblings run concurrently). Library: same semantics (asyncio / Promise per node).
-4. Read each wire's value from `srcNode.out[from.port]`. Declared inputs, including node-specific dynamic slots, receive the value in the node's input map. Declared field wires replace typed values for fields such as `prompt`, `system`, `model`, `lyrics`, and `q`.
-   Python detects competing sources for one input before execution when both wires and their outputs are unconditional. When a branch, gate, or optional output controls availability, the consuming node checks the active wires with emitted values before it runs. Repeated wires from the same source port count once.
-5. Node failure: record error for that node, continue independent lanes (library default: collect; raise at end if a sink failed — see DESIGN).
-6. comment nodes never run. Fixed-seed skip-cache: optional for a library (stateless one-shot runs don't need it) — SKIP in v1.
-
-## Local nodes to IMPLEMENT (pure logic)
-- text: out.text = fields.text
-- upload/aupload/vupload: out = the stored/provided data URL. Empty + author-marked optional
-  (`fields.optional` true or "true") = out is "" and the run continues; consumers drop empty
-  media. Empty and NOT optional = error.
-- choice: options = fields.options.split("\n") non-empty trimmed; out = fields.selected if in options else first; error if no options
-- join: [a,b].filter(non-empty).join(sep) where sep = fields.sep ?? " ", literal "\\n" in sep means newline
-- comment: skip
-
-## Local media nodes (on-device; require ffmpeg on PATH — soft dependency, not an npm package)
-Implemented in `src/local-media.mjs` (JS) / `nanoodle/local_media.py` (Py). Behaviour mirrors the browser:
-
-- **resize** — `mode` fit|fill|exact, width/height; fit never upscales; PNG stays PNG else JPEG.
-- **vframes** — `frames` 1–48, `gap` seconds, `dir` end|start. An optional positive integer `stride` selects every Nth displayed frame. Optional `startSec` and `endSec` bound the selection inclusively, measured from the first displayed frame. With any of those fields set, results contain up to the requested number of JPEG data URLs in sampling order as `frame1..frameN`. A range without a stride samples by `gap`. Existing gap-only graphs continue using timestamp seeks.
-  - **wiredFramesFloor** raises the resolved frame count to the highest outbound `frameK` wire within 1–48. Python applies the floor after inbound field overrides and also uses it for the setting minimum. Indexed sampling still returns only the frames available in the selected range.
-- **combine** — clip1../vid1.. inputs (≥2), sorted by port number then name, de-duped; `dedup` drops ~1 frame from subsequent clips; concat → mp4.
-- **soundtrack** — video+audio; `loop` loops audio to fill video length; mux → mp4.
-- **trim** — audio → mono WAV @ 16 kHz; `start` + `length` (default 30s when blank).
-- **extractaudio** — video → mono WAV @ 16 kHz; blank `length` = whole clip after start.
-
-Missing ffmpeg → clear error naming the binary. No `UnsupportedNodeError` for these types. Local media subprocesses honour the workflow deadline (cancel check before each op / between vframes frames; remaining time caps ffmpeg timeouts).

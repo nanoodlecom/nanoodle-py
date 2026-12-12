@@ -5,59 +5,55 @@ description: Generate a poster image from a short idea — an LLM expands the id
 
 # Poster generator
 
-Runs the bundled nanoodle workflow `workflows/poster.noodle-graph.json` against the NanoGPT
-API: a text input (`Idea`) feeds an LLM that writes a vivid image prompt, which feeds an
-image model that renders the poster (`Poster`). Requires Python >= 3.9 and the `nanoodle`
-PyPI package (stdlib-only, `pip install nanoodle`).
+Use this skill when someone wants a poster from a short idea. A Text step
+named `Idea` supplies the brief. A language model writes an image prompt,
+then an image model returns `Poster`. Both model steps can spend NanoGPT
+credit. Check the requested subject, style and exact lettering before running.
 
-## API key
+Use Python 3.11 or later. Install the `nanoodle` package with
+`python -m pip install nanoodle`. This also installs Pillow.
 
-The run needs a NanoGPT API key. Use whichever is available:
+## Inspect first
 
-- `NANOGPT_API_KEY` already set in the environment — prefer this; no extra flags.
-- A `.env` file containing `NANOGPT_API_KEY=...` — pass `--env-file <path>` only when the
-  key is not already in the environment. (With this CLI, ambient environment variables win
-  over `--env-file`.)
-
-Never print the key.
-
-## Run
-
-From this skill's directory (or prefix paths if running from elsewhere):
-
-```sh
-python -m nanoodle run workflows/poster.noodle-graph.json \
-  --input "Idea=<the user's poster idea, e.g. a cozy ramen shop on a rainy night>" \
-  --out ./poster-out
-```
-
-(With the package installed, `nanoodle-py run …` is equivalent.) Add `--env-file .env` only
-when the key is not already exported. For a machine-readable payload (paths, cost, balance),
-add `--json`.
-
-Optional style override (workflow also exposes this input):
-
-```sh
---input "System prompt=<custom image-prompt writer instructions>"
-```
-
-Inspect the interface anytime with:
+From the folder containing this file, inspect the saved workflow for free.
 
 ```sh
 python -m nanoodle inspect workflows/poster.noodle-graph.json
 ```
 
-## Outputs
+Check for `Idea` (`n1.text`), optional `System prompt` (`n2.system`) and the
+output `Poster`. Inspect `n2.model`, `n3.model` and `n3.size`. Confirm the
+current price and that the user intends to run a paid generation.
 
-- Media is saved under `--out` as `Poster.<ext>` where `<ext>` follows the image MIME
-  (often `jpg` or `png`). **Use the path the CLI prints on the `Poster:` line** — do not
-  hard-code `.png`.
-- With `--json`, the path is in `outputs.Poster.file` (and cost/balance in the same object).
-- The CLI also prints total cost (and remaining balance when the API reports it) to stderr.
+## Run the paid example
 
-## Cost and review
+Use `NANOGPT_API_KEY` from the environment. Keep the key out of prompts,
+commands and output. If using an approved environment file, add
+`--env-file .env` when the key is unset. Existing environment variables take precedence.
+
+Replace the example idea with the user's brief. Pass the entire input as
+one argument. When invoking the CLI from code, use an argument list so
+a quote or dollar sign in the brief stays part of the text. Pick an empty
+output folder to avoid replacing a previous run.
+
+```sh
+python -m nanoodle run workflows/poster.noodle-graph.json \
+  --input "Idea=a paper dragon above a rainy market" \
+  --out ./poster-out --json
+```
+
+For a custom writing instruction, append a second input such as
+`--input "System prompt=Describe a woodcut in two sentences."`
+
+## Review the result
+
+1. Check the exit status and the JSON `errors` list. On failure, report
+   any recorded cost and completed work before considering another run.
+2. Read `outputs.Poster.file` for the saved file. Its extension depends on the
+   image format. Open it and compare the subject and lettering with the brief.
+3. Return the file path and the reported `costUsd`. If `costExact` is false,
+   explain that part of the cost was unavailable.
 
 NanoGPT listed `nano-banana-2-fast` at $0.045 for one 2K image on 12 December
 2026. The prompt writer adds a variable text charge. Check the current price
-before running and report the actual cost from the result. Inspect any lettering
-and compare the image with the original brief before presenting it.
+before running and report the actual cost from the result.

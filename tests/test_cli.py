@@ -283,6 +283,30 @@ class RunCliTest(MockedTest):
         return ["run", fixture("starter-graph.json"),
                 "--api-key", "cli-key", "--base-url", self.mock.base_url] + list(extra)
 
+    def test_conversion_guide_saves_the_returned_svg_intact(self):
+        doc = Path(__file__).parents[1] / "docs" / "vector-and-video-workflows.md"
+        text = doc.read_text(encoding="utf-8")
+        graph = text.split("```json\n")[1].split("\n```")[0]
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="2"/></svg>'
+        self.mock.script("POST", "/v1/images/generations",
+                         image_response(b64_list=[base64.b64encode(svg).decode()]))
+        with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
+            Path("trace.json").write_text(graph, encoding="utf-8")
+            Path("sticker.png").write_bytes(base64.b64decode(PNG_B64))
+            args = ["run", "trace.json", "--input", "Source=@sticker.png", "--out", "./traced"]
+            self.assertIn("python -m nanoodle " + " ".join(args), text)
+            code, output, errors = run_cli(args + [
+                "--api-key", "test-key", "--base-url", self.mock.base_url])
+            self.assertEqual(code, 0, errors)
+            self.assertEqual(len(self.mock.requests), 1)
+            body = self.mock.requests[0].json
+            self.assertEqual(body["model"], "ideogram/vector")
+            self.assertEqual(body["vector_operation"], "convert")
+            self.assertEqual(body["imageDataUrl"], "data:image/png;base64," + PNG_B64)
+            self.assertNotIn("prompt", body)
+            self.assertIn("Vector.svg", output)
+            self.assertEqual(Path("traced/Vector.svg").read_bytes(), svg)
+
     def test_run_json_output_shape(self):
         self._script_ok()
         code, out, err = run_cli(self._argv("--input", "Text=hello", "--json"))
