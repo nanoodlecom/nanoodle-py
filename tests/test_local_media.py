@@ -269,6 +269,10 @@ class IndexedVframesTest(unittest.TestCase):
     def test_seek_past_the_last_picture_falls_back_to_display_times(self):
         self.assert_indices(
             extract_video_frames(self.sound_tail, count=3, gap=0.25), [23, 17, 11])
+        self.assert_indices(
+            extract_video_frames(self.sound_tail, count=3, gap=0), [23, 23, 23])
+        self.assert_indices(
+            extract_video_frames(self.sound_tail, count=3, gap=0.5, dir="start"), [0, 12, 23])
 
     def test_frames_count_from_the_end_of_the_video_when_audio_lasts_longer(self):
         self.assert_indices(
