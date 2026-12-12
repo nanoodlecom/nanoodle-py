@@ -61,6 +61,51 @@ class FrameFilesTest(unittest.TestCase):
 
 
 class SpriteFilesTest(unittest.TestCase):
+    def test_poster_and_optional_movie(self):
+        from PIL import Image
+
+        sheet = Path(fixture("media/sprite-sequence.apng"))
+        graph = {
+            "nodes": [
+                {"id": "source", "type": "upload", "fields": {}},
+                {"id": "render", "type": "sprite-stack-render", "name": "Walk", "fields": {"turntable": False}},
+            ],
+            "links": [{"from": {"node": "source", "port": "image"}, "to": {"node": "render", "port": "sheet"}}],
+        }
+        with tempfile.TemporaryDirectory() as d:
+            path, still = Path(d) / "sprite.json", Path(d) / "still.png"
+            path.write_text(json.dumps(graph))
+            with Image.open(sheet) as image:
+                image.save(still)
+            args = ["run", str(path), "--input", "source.image=@" + str(sheet)]
+            code, out, err = run_cli(args + ["--json"])
+            self.assertEqual(code, 0, err)
+            inline = json.loads(out)["extraOutputs"]["render"]["video"]
+            self.assertEqual(inline["mime"], "video/mp4")
+            self.assertIsNone(inline["file"])
+            movie = base64.b64decode(inline["url"].split(",", 1)[1])
+            self.assertEqual(movie[4:8], b"ftyp")
+
+            code, out, err = run_cli(args + ["--out", d, "--json"])
+            self.assertEqual(code, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["costUsd"], 0)
+            poster = str(Path(d) / "Walk.png")
+            self.assertEqual(summary["outputs"]["Walk"]["file"], poster)
+            self.assertEqual(Path(poster).read_bytes()[1:4], b"PNG")
+            video = summary["extraOutputs"]["render"]["video"]
+            self.assertEqual(video, {"url": None, "mime": "video/mp4", "file": str(Path(d) / "Walk_video.mp4")})
+            self.assertEqual(Path(video["file"]).read_bytes(), movie)
+
+            code, out, err = run_cli(args + ["--out", d])
+            self.assertEqual(code, 0, err)
+            self.assertIn("render.video: " + video["file"], out)
+            code, out, err = run_cli(["run", str(path), "--input", "source.image=@" + str(still),
+                                      "--out", d, "--json"])
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["outputs"]["Walk"]["file"], poster)
+            self.assertNotIn("extraOutputs", json.loads(out))
+
     def test_at_file_slices_gltf_and_binary_ply_and_preserves_upload_extension(self):
         graph = json.loads(Path(fixture("sprite-stack.json")).read_text())
         ply = base64.b64decode(graph["nodes"][0]["fields"]["model"].partition(",")[2])
