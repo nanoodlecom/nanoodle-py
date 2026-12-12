@@ -80,7 +80,7 @@ NODE_TYPES = {
     "model3d":    {"title": "3D model",         "outputs": [("model", "model3d")],
                    "static": ["image", "model"], "network": True},
     "vedit":      {"title": "Video edit",       "outputs": [("video", "video")],
-                   "static": ["video"], "network": True},
+                   "static": ["video", "keyframe"], "network": True},
     "vframes":    {"title": "Video → frames",   "outputs": [("frame1", "image")],
                    "static": ["video"]},
     "combine":    {"title": "Combine videos",   "outputs": [("video", "video")],
