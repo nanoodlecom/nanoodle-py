@@ -18,6 +18,7 @@ A response spec is a dict:
     {"status": 200, "json": {...}}                      # JSON body
     {"status": 200, "body": b"...", "headers": {...}}   # raw body
     {"delay": 0.3, ...}                                 # sleep before replying
+    {"barrier": threading.Barrier(2), ...}              # wait for both requests
 When a script queue runs out, its LAST response repeats.
 """
 
@@ -176,6 +177,13 @@ class MockNanoGPT(object):
                                               % (method, parsed.path)}).encode("utf-8")
                         self._reply(404, {"Content-Type": "application/json"}, payload)
                         return
+                    if spec.get("barrier") is not None:
+                        # Wait outside the lock so another handler can join us.
+                        try:
+                            spec["barrier"].wait(timeout=5)
+                        except threading.BrokenBarrierError:
+                            self._reply(400, {}, b"Expected concurrent requests")
+                            return
                     if spec.get("delay"):
                         time.sleep(spec["delay"])
                     headers = dict(spec.get("headers") or {})

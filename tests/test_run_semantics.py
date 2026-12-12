@@ -2,6 +2,7 @@
 isolation (a run never mutates the loaded workflow), result lookup sugar,
 check_balance."""
 
+import threading
 import time
 import unittest
 
@@ -16,15 +17,13 @@ PNG_B64 = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
 
 class ConcurrencyTest(MockedTest):
     def test_parallel_lanes_overlap(self):
+        # Require both requests to arrive before either can get a reply.
+        # A serial scheduler cannot pass, even on a fast machine.
         self.mock.script("POST", "/api/v1/chat/completions",
-                         dict(chat_response("slow"), delay=0.25))
-        wf = self.wf("parallel-lanes.json")
-        t0 = time.monotonic()
-        result = wf.run()
-        elapsed = time.monotonic() - t0
+                         dict(chat_response("slow"), barrier=threading.Barrier(2)))
+        result = self.wf("parallel-lanes.json").run()
         self.assertEqual(len(self.mock.requests_to("/api/v1/chat/completions")), 2)
-        self.assertGreaterEqual(self.mock.max_concurrent, 2)   # both lanes in flight at once
-        self.assertLess(elapsed, 0.48)                          # ran concurrently, not serially
+        self.assertEqual(self.mock.max_concurrent, 2)
         self.assertEqual(result["Lane A"], "slow")
         self.assertEqual(result["Lane B"], "slow")
 
