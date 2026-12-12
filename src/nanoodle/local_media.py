@@ -430,7 +430,7 @@ def _read_frame_timestamps(in_path, cancel_check, deadline):
                 raise NanoodleError("ffprobe frame timestamp output is too large")
 
         _run("ffprobe", [
-            "-v", "error", "-select_streams", "v:0", "-show_frames",
+            "-v", "error", "-select_streams", "V:0", "-show_frames",
             "-show_entries", "stream=time_base:frame=best_effort_timestamp",
             "-of", "json", in_path,
         ], cancel_check=check_probe, deadline=deadline, stdout_to=probe_file)
@@ -504,7 +504,7 @@ def _extract_indexed_frames(in_path, directory, count, stride, gap, start, end,
     # when sampling from the end.
     expression = "+".join(f"eq(n,{index})" for index in selected)
     _run("ffmpeg", [
-        "-y", "-i", in_path, "-map", "0:v:0", "-vf", f"select='{expression}'",
+        "-y", "-i", in_path, "-map", "0:V:0", "-vf", f"select='{expression}'",
         "-fps_mode", "passthrough", "-frames:v", str(len(selected)), "-q:v", "2",
         "-start_number", "1", os.path.join(directory, "frame-%d.jpg"),
     ], **_run_args(cancel_check, deadline))
@@ -569,13 +569,15 @@ def extract_video_frames(url, count=1, gap=0.5, dir="end", fetcher=None,
             frame_path = os.path.join(d, "f%d.jpg" % (i + 1))
             _run("ffmpeg", [
                 "-y", "-ss", str(t), "-i", in_path, "-map", "0:V:0",
-                "-frames:v", "1", "-q:v", "2", frame_path], **ra)
+                # FFmpeg 8 needs an explicit JPEG format when a late
+                # seek returns no picture to negotiate one from.
+                "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "2", frame_path], **ra)
             if not os.path.isfile(frame_path) or not os.path.getsize(frame_path):
                 # A variable frame rate or a missing video duration can still
                 # put the seek beyond the final image. FFmpeg exits 0 without
                 # a file in this case. Use the actual display timestamps.
                 tail = _extract_indexed_frames(
-                    in_path, d, n - i if from_end else 1, None, step, 0, math.inf,
+                    in_path, d, n - i if from_end and step else 1, None, step, 0, math.inf,
                     True, cancel_check, deadline)
                 for offset in range(n - i):
                     result[f"frame{i + offset + 1}"] = tail[f"frame{min(offset + 1, len(tail))}"]

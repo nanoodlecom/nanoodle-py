@@ -99,6 +99,12 @@ class BranchTest(MockedTest):
                         self.assertIsNone(result.nodes[nid].cost_usd)
                 decisions = self.mock.requests_to("/api/v1/decisions")
                 chat = self.mock.requests_to("/api/v1/chat/completions")
+                if not scenario.get("error"):
+                    fields = {n["id"]: n["fields"] for n in graph["nodes"]}
+                    self.assertEqual(chat[-1].json["messages"], [
+                        {"role": "system", "content": fields[scenario["output"]]["system"]},
+                        {"role": "user", "content": fields["n1"]["text"] + "\n\nPoint to cover\nn3"},
+                    ])
                 calls = ["n2", "n5"][:len(decisions)] + [models[r.json["model"]] for r in chat]
                 self.assertCountEqual(calls, scenario["calls"])
                 self.assertEqual(len(self.mock.requests), len(calls))
