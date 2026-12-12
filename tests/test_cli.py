@@ -1,13 +1,16 @@
 """CLI: python -m nanoodle run|inspect — flags, --json shape, media saving,
 @file inputs, error exit codes. All against the mock harness."""
 
+import base64
 import contextlib
 import io
 import json
 import os
+import struct
 import tempfile
 import unittest
 import unittest.mock
+from pathlib import Path
 
 from tests import fixture
 from tests._util import MockedTest
@@ -24,6 +27,77 @@ def run_cli(argv):
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = main(argv)
     return code, out.getvalue(), err.getvalue()
+
+
+class SpriteFilesTest(unittest.TestCase):
+    def test_at_file_slices_gltf_and_binary_ply_and_preserves_upload_extension(self):
+        graph = json.loads(Path(fixture("sprite-stack.json")).read_text())
+        ply = base64.b64decode(graph["nodes"][0]["fields"]["model"].partition(",")[2])
+        graph["nodes"][0]["fields"] = {}
+        graph["nodes"][2]["fields"]["turntable"] = False
+
+        # Unpack the fixture GLB into a self-contained JSON glTF with its original animation.
+        glb = Path(fixture("media/sprite-knight.glb")).read_bytes()
+        size = struct.unpack_from("<I", glb, 12)[0]
+        model = json.loads(glb[20:20 + size])
+        model["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64.b64encode(glb[28 + size:]).decode()
+        gltf = json.dumps(model).encode()
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            saved = root / "graph.json"
+            for name, data, mime in (("knight.GLTF", gltf, "model/gltf+json"), ("cloud.PLY", ply, "model/ply")):
+                with self.subTest(name=name):
+                    mesh = root / name
+                    mesh.write_bytes(data)
+                    graph["nodes"][1]["fields"]["frames"] = 2 if name.endswith("GLTF") else 1
+                    saved.write_text(json.dumps(graph))
+                    code, out, err = run_cli(["run", str(saved), "--input", "m.model=@" + str(mesh), "--json"])
+                    self.assertEqual(code, 0, err or out)
+                    self.assertEqual(json.loads(out)["nodes"]["r"]["status"], "done")
+
+                    saved.write_text(json.dumps({"nodes": [dict(graph["nodes"][0], name="Model")]}))
+                    code, out, err = run_cli(["run", str(saved), "--input", "m.model=@" + str(mesh),
+                                              "--out", d, "--json"])
+                    self.assertEqual(code, 0, err or out)
+                    self.assertEqual((root / ("Model" + mesh.suffix.lower())).read_bytes(), data)
+                    self.assertEqual(json.loads(out)["outputs"]["Model"]["mime"], mime)
+
+    def test_at_file_reads_sprite_palettes_and_animated_sheet(self):
+        from nanoodle.sprite_codecs import encode_png
+        from tests.test_sprite_bmp import icon
+
+        graph = json.loads(Path(fixture("sprite-stack.json")).read_text())
+        graph["nodes"].append({"id": "p", "type": "upload", "fields": {}})
+        graph["nodes"][1]["fields"]["palette"] = 2
+        graph["nodes"][2]["fields"]["turntable"] = False
+        graph["links"].append({"from": {"node": "p", "port": "image"},
+                               "to": {"node": "s", "port": "paletteImage"}})
+        ico = icon([(1, 1, 32, encode_png(1, 1, bytes((235, 77, 41, 255))))])
+        cur = b"\0\0\x02\0" + ico[4:]
+        avif = Path(fixture("media/sprite-alpha.avif")).read_bytes()
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            saved = root / "graph.json"
+            saved.write_text(json.dumps(graph))
+            for name, data in (("palette.AVIF", avif), ("palette.ico", ico), ("palette.cur", cur)):
+                with self.subTest(name=name):
+                    path = root / name
+                    path.write_bytes(data)
+                    code, out, err = run_cli(["run", str(saved), "--input", "p.image=@" + str(path), "--json"])
+                    self.assertEqual(code, 0, err or out)
+                    self.assertEqual(json.loads(out)["nodes"]["s"]["status"], "done")
+
+            saved.write_text(json.dumps({
+                "nodes": [graph["nodes"][-1], graph["nodes"][2]],
+                "links": [{"from": {"node": "p", "port": "image"}, "to": {"node": "r", "port": "sheet"}}],
+            }))
+            code, out, err = run_cli(["run", str(saved), "--input",
+                                      "p.image=@" + fixture("media/sprite-sequence.apng"), "--json"])
+            self.assertEqual(code, 0, err or out)
+            self.assertEqual(json.loads(out)["nodes"]["r"]["status"], "done")
+
 
 
 class InspectTest(unittest.TestCase):
@@ -119,12 +193,171 @@ class RunCliTest(MockedTest):
         self.assertEqual(chat.json["messages"][1]["content"], "hello")
         self.assertEqual(chat.headers.get("authorization"), "Bearer cli-key")
 
+    def test_cycle_failure_preserves_json_diagnostic(self):
+        code, out, err = run_cli(["run", fixture("cycle.json"), "--json"])
+        self.assertEqual(code, 1)
+        report = json.loads(out)
+        self.assertEqual(report["nodes"], {})
+        self.assertEqual(report["outputs"], {})
+        self.assertEqual(report["costUsd"], 0.0)
+        message = report["errors"][0]["message"]
+        self.assertIn("cycle involving", message)
+        self.assertIn("n1", message)
+        self.assertIn("n2", message)
+        self.assertIn(message, err)
+        self.assertEqual(self.mock.requests, [])
+
+    def test_distinct_media_outputs_get_distinct_sanitized_filenames(self):
+        clip_a = Path(fixture("media/clipA.mp4")).read_bytes()
+        clip_b = Path(fixture("media/clipB.mp4")).read_bytes()
+        clips = {"Clip / A": clip_a, "Clip ? A": clip_b, "clip_A_2": clip_a}
+        graph = {"nodes": [
+            {"id": f"v{i}", "type": "vupload", "name": name, "fields": {
+                "video": "data:video/mp4;base64," + base64.b64encode(data).decode("ascii"),
+            }} for i, (name, data) in enumerate(clips.items())
+        ]}
+        with tempfile.TemporaryDirectory() as d:
+            saved = Path(d) / "graph.json"
+            saved.write_text(json.dumps(graph), encoding="utf-8")
+            folder = Path(d) / "out"
+            code, out, err = run_cli(["run", str(saved), "--out", str(folder), "--json"])
+            self.assertEqual(code, 0, err or out)
+            files = {name: Path(output["file"]) for name, output in json.loads(out)["outputs"].items()}
+            self.assertEqual({name: path.name for name, path in files.items()}, {
+                "Clip / A": "Clip_A.mp4", "Clip ? A": "Clip_A_3.mp4", "clip_A_2": "clip_A_2.mp4",
+            })
+            self.assertEqual({name: path.read_bytes() for name, path in files.items()}, clips)
+            self.assertEqual(set(folder.iterdir()), set(files.values()))
+        self.assertEqual(self.mock.requests, [])
+
+    def test_malformed_wires_are_inspectable_and_stop_run_before_paid_work(self):
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("ok"))
+        data = {
+            "nodes": [
+                {"id": "source", "type": "text", "fields": {"text": "upstream"}},
+                {"id": "sink", "type": "llm", "fields": {"model": "m", "prompt": "stored fallback"}},
+            ],
+        }
+        cases = [
+            ("source", "obsoletePort", "sink", "prompt", 'undeclared source port "obsoletePort"'),
+            ("source", "text", "sink", "promtp", 'undeclared target port "promtp"'),
+            ("absent", "text", "sink", "prompt", 'missing source node "absent"'),
+            ("source", "text", "absent", "prompt", 'missing target node "absent"'),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            saved = Path(d) / "graph.json"
+            argv = ["run", str(saved), "--api-key", "cli-key",
+                    "--base-url", self.mock.base_url, "--json"]
+            for source, from_port, target, to_port, issue in cases:
+                with self.subTest(issue=issue):
+                    data["links"] = [{"id": "wire", "from": {"node": source, "port": from_port},
+                                      "to": {"node": target, "port": to_port}}]
+                    saved.write_text(json.dumps(data), encoding="utf-8")
+                    code, _, err = run_cli(["inspect", str(saved)])
+                    self.assertEqual(code, 0)
+                    self.assertIn(issue, err)
+                    code, out, err = run_cli(argv)
+                    self.assertEqual(code, 1)
+                    self.assertIn(issue, err)
+                    payload = json.loads(out)
+                    self.assertIn(issue, payload["errors"][0]["message"])
+                    self.assertIn(f"{source}.{from_port} → {target}.{to_port}",
+                                  payload["errors"][0]["message"])
+                    self.assertEqual(payload["nodes"], {})
+                    self.assertIsNone(payload["outputs"]["LLM"])
+                    self.assertEqual(payload["costUsd"], 0.0)
+                    self.assertEqual(self.mock.requests, [])
+
+            data["links"] = [{"id": "wire", "from": {"node": "source", "port": "text"},
+                              "to": {"node": "sink", "port": "prompt"}}]
+            saved.write_text(json.dumps(data), encoding="utf-8")
+            code, out, err = run_cli(argv)
+        self.assertEqual(code, 0, err or out)
+        req, = self.mock.requests_to("/api/v1/chat/completions")
+        self.assertEqual(req.json["messages"][-1]["content"], "upstream")
+
+    def test_malformed_node_records_have_json_errors_before_paid_work(self):
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("ok"))
+        request = {"id": 12, "type": "llm", "fields": {"model": "m", "prompt": "stored prompt"}}
+        cases = [
+            (None, "node at position 2 must be an object"),
+            ({"type": "text"}, "node at position 2 has a missing or invalid id"),
+            ({"id": "damaged"}, "node at position 2 has a missing or invalid type"),
+            ({"id": "future", "type": "future-node-fixture"}, "unknown node type 'future-node-fixture'"),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            saved = Path(d) / "graph.json"
+            argv = ["run", str(saved), "--api-key", "cli-key",
+                    "--base-url", self.mock.base_url, "--json"]
+            for bad, diagnostic in cases:
+                with self.subTest(bad=bad):
+                    saved.write_text(json.dumps({"nodes": [request, bad]}), encoding="utf-8")
+                    code, out, err = run_cli(argv)
+                    self.assertEqual(code, 1)
+                    self.assertIn(diagnostic, err)
+                    self.assertNotIn("Traceback", err)
+                    report = json.loads(out)
+                    self.assertIn(diagnostic, report["errors"][0]["message"])
+                    self.assertEqual(report["nodes"], {})
+                    self.assertEqual(report["costUsd"], 0.0)
+                    self.assertEqual(self.mock.requests, [])
+
+            saved.write_text(json.dumps({"nodes": [request, {
+                "id": 0, "type": "text", "fields": {"text": "wired prompt"},
+            }], "links": [
+                {"from": {"node": 0, "port": "text"}, "to": {"node": 12, "port": "prompt"}},
+            ]}), encoding="utf-8")
+            code, out, err = run_cli(argv)
+        self.assertEqual(code, 0, err or out)
+        self.assertEqual(json.loads(out)["errors"], [])
+        req, = self.mock.requests_to("/api/v1/chat/completions")
+        self.assertEqual(req.json["messages"][-1]["content"], "wired prompt")
+
     def test_run_set_overrides_setting(self):
         self._script_ok()
         code, _, _ = run_cli(self._argv("--input", "Text=x", "--set", "n3.size=2k", "--json"))
         self.assertEqual(code, 0)
         img = self.mock.requests_to("/v1/images/generations")[0]
         self.assertEqual(img.json["size"], "2k")
+
+    def test_competing_prompt_wires_fail_before_paid_work_in_either_order(self):
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("ok"))
+        data = {"nodes": [
+            {"id": "first", "type": "text", "fields": {"text": "first"}},
+            {"id": "second", "type": "text", "fields": {"text": "second"}},
+            {"id": "sink", "type": "llm", "fields": {"model": "m", "prompt": "stored fallback"}},
+        ]}
+        left = {"id": "left", "from": {"node": "first", "port": "text"},
+                "to": {"node": "sink", "port": "prompt"}}
+        right = {"id": "right", "from": {"node": "second", "port": "text"},
+                 "to": {"node": "sink", "port": "prompt"}}
+        issue = ("input sink.prompt has competing wires from first.text, second.text. "
+                 "Leave one active wire for this input.")
+        with tempfile.TemporaryDirectory() as d:
+            saved = Path(d) / "graph.json"
+            argv = ["run", str(saved), "--api-key", "cli-key",
+                    "--base-url", self.mock.base_url, "--json"]
+            for links in ([left, right], [right, left]):
+                data["links"] = links
+                saved.write_text(json.dumps(data), encoding="utf-8")
+                code, _, err = run_cli(["inspect", str(saved)])
+                self.assertEqual(code, 0)
+                self.assertIn(issue, err)
+                code, out, err = run_cli(argv)
+                self.assertEqual(code, 1)
+                self.assertIn(issue, err)
+                result = json.loads(out)
+                self.assertEqual(result["errors"][0]["message"], issue)
+                self.assertEqual(result["nodes"], {})
+                self.assertEqual(result["costUsd"], 0.0)
+                self.assertEqual(self.mock.requests, [])
+
+            data["links"] = [left, dict(left, id="copy")]
+            saved.write_text(json.dumps(data), encoding="utf-8")
+            code, out, err = run_cli(argv)
+        self.assertEqual(code, 0, err or out)
+        req, = self.mock.requests_to("/api/v1/chat/completions")
+        self.assertEqual(req.json["messages"][-1]["content"], "first")
 
     def test_run_out_dir_saves_media(self):
         self._script_ok()
@@ -235,6 +468,62 @@ class FailedRunJsonTest(MockedTest):
         self.assertIn("error: output node", err)
 
 
+class OutputSaveFailureTest(MockedTest):
+    def test_missing_hosted_output_preserves_cost_and_saves_other_media(self):
+        asset = self.mock.base_url + "/missing.png"
+        self.mock.script("POST", "/v1/images/generations", image_response(urls=[asset], cost=0.2, balance=3))
+        self.mock.script("GET", "/missing.png", {"status": 404})
+        inline = "data:image/png;base64," + PNG_B64
+        graph = {"nodes": [
+            {"id": "generated", "type": "image", "name": "Generated", "fields": {
+                "model": "fixture", "prompt": "make a thumbnail",
+            }},
+            {"id": "reference", "type": "upload", "name": "Reference", "fields": {"image": inline}},
+        ]}
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            graph_path = root / "graph.json"
+            graph_path.write_text(json.dumps(graph), encoding="utf-8")
+            code, out, err = run_cli(["run", str(graph_path), "--json", "--out", str(root / "out"),
+                                      "--base-url", self.mock.base_url, "--api-key", "fixture"])
+            self.assertEqual(code, 1)
+            payload = json.loads(out)
+            self.assertEqual(payload["costUsd"], 0.2)
+            self.assertTrue(payload["costExact"])
+            self.assertEqual(payload["remainingBalance"], 3)
+            self.assertEqual(payload["nodes"]["generated"]["status"], "done")
+            self.assertEqual(payload["outputs"]["Generated"], {"file": None, "mime": None, "url": asset})
+            saved = payload["outputs"]["Reference"]
+            self.assertIsNone(saved["url"])
+            self.assertEqual(Path(saved["file"]).read_bytes(), base64.b64decode(PNG_B64))
+            issue, = payload["errors"]
+            self.assertEqual((issue["node_id"], issue["name"]), ("generated", "Generated"))
+            self.assertIn("could not download media (404)", issue["message"])
+            self.assertIn(issue["message"], err)
+        self.assertEqual(len(self.mock.requests_to("/v1/images/generations")), 1)
+        self.assertEqual(len(self.mock.requests_to("/missing.png")), 1)
+
+    def test_bad_output_directory_still_returns_completed_result(self):
+        inline = "data:image/png;base64," + PNG_B64
+        graph = {"nodes": [{"id": "image", "type": "upload", "fields": {"image": inline}}]}
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            graph_path = root / "graph.json"
+            graph_path.write_text(json.dumps(graph), encoding="utf-8")
+            occupied = root / "not-a-directory"
+            occupied.write_text("original", encoding="utf-8")
+            code, out, err = run_cli(["run", str(graph_path), "--out", str(occupied), "--json"])
+            self.assertEqual(occupied.read_text(encoding="utf-8"), "original")
+        self.assertEqual(code, 1)
+        self.assertIn("could not create output directory", err)
+        payload = json.loads(out)
+        self.assertEqual(payload["nodes"]["image"]["status"], "done")
+        self.assertEqual(payload["costUsd"], 0.0)
+        self.assertEqual(payload["outputs"]["Image input"], {"file": None, "mime": "image/png", "url": inline})
+        self.assertIn("could not create output directory", payload["errors"][0]["message"])
+        self.assertEqual(self.mock.requests, [])
+
+
 class PreRunFailureJsonTest(MockedTest):
     """--json must answer the failures that happen BEFORE the first node runs.
 
@@ -269,6 +558,29 @@ class PreRunFailureJsonTest(MockedTest):
                                           "--input", "Bogus=x"))
         self.assertEqual(code, 1)
         self.assertIn("Bogus", json.loads(out)["errors"][0]["message"])
+
+    def test_malformed_graph_files_return_json_without_a_traceback(self):
+        cases = [(b'{"nodes": [}', "invalid workflow JSON"),
+                 (b'{"nodes": ["\xff"]}', "workflow file must be UTF-8")]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "graph.json"
+            argv = ["run", str(path), "--api-key", "fixture", "--base-url", self.mock.base_url]
+            for body, expected in cases:
+                with self.subTest(expected=expected):
+                    path.write_bytes(body)
+                    code, out, err = run_cli(argv + ["--json"])
+                    self.assertEqual(code, 1)
+                    report = json.loads(out)
+                    self.assertEqual(report["nodes"], {})
+                    self.assertEqual(report["costUsd"], 0.0)
+                    self.assertIn(expected, report["errors"][0]["message"])
+                    self.assertIn(expected, err)
+                    self.assertNotIn("Traceback", err)
+                    code, out, err = run_cli(argv)
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertIn(expected, err)
+                    self.assertNotIn("Traceback", err)
+        self.assertEqual(self.mock.requests, [])
 
     def test_a_graph_that_cannot_be_read_still_answers_json(self):
         code, out, err = run_cli(["run", os.path.join(tempfile.gettempdir(), "no-such-graph.json"),

@@ -154,6 +154,7 @@ A run-level timeout sets an absolute deadline on the engine. The deadline outran
 - The sleep between poll attempts is interruptible. It waits on a cancel event and never sleeps past the deadline.
 - Per-request socket timeouts are capped at the time left, so one read cannot outlive the deadline by up to `http_timeout` (120 s).
 - The x402 settle poll stops at the deadline too, and starts no NEW deposit once the run is cancelled.
+- A late successful response or closed gate reports a timeout even if the scheduler sees its completed future. Charges observed before the report closes still count toward the run total.
 This matters because a live worker can block interpreter exit, not just `run()`. `ThreadPoolExecutor` workers are non-daemon, and both the `concurrent.futures` atexit hook and `threading._shutdown()` join every non-daemon thread, so a thread still polling an abandoned run holds the whole process. The run pool is therefore `workflow._DaemonPool`, whose workers are daemon threads: deadline-aware loops shorten that window, and daemon workers close it. With no `timeout=`, no deadline exists and every loop behaves exactly as it did before.
 
 A daemon thread is frozen at interpreter finalization, which is right for a poll loop and wrong in the middle of a wallet callback. Those spans mark themselves money-critical (`engine._money_critical`) and an atexit hook waits up to `EXIT_MONEY_GRACE` (5 s) for them, then exits anyway.
@@ -205,10 +206,11 @@ The record is written BEFORE the callback fires, because the worker thread can b
 `Workflow` copies the ledger to `result.payments` and names every unredeemed deposit in the error message of the node that sent it, with one sentence per state: "a Nano deposit was already sent …", "a Nano deposit may have been sent …" (callback still in flight), or "no Nano deposit was sent (payment …): the wallet callback failed — …". So a user who sent XNO gets the payment id and explorer URL even when the run timed out and the worker's `NodeCancelled` went nowhere, and a user whose wallet failed is never told money moved.
 
 ## Execution (runGraph 3000-3133)
-1. Alias/filter nodes (materialize): audio→tts, drop unknown types + orphaned links, migrate music/tts inbound "text" port → "prompt".
+1. Materialize the graph. Normalize aliases and migrate music/tts inbound `text` to `prompt`. Python keeps unknown node types and wires with missing endpoint nodes, undeclared ports, or browser-only inputs for inspection, then rejects them before execution. A declared dynamic or optional source port may emit no value in a particular run.
 2. Kahn topological order; cyclic → error naming the cyclic nodes.
 3. Concurrency: node starts when ITS deps finish (siblings run concurrently). Library: same semantics (asyncio / Promise per node).
-4. Input resolution per node: for declared ports, value = srcNode.out[from.port]. Dynamic families: img\d+ / image\d*, vid\d+, clip\d+, audio, endframe, ref\d+, frame\d+ (vframes outputs). ANY other inbound link = FIELD OVERRIDE: run with fields = {...fields, [port]: value} (that's how wired prompt/system/lyrics/q override typed values).
+4. Read each wire's value from `srcNode.out[from.port]`. Declared inputs, including node-specific dynamic slots, receive the value in the node's input map. Declared field wires replace typed values for fields such as `prompt`, `system`, `model`, `lyrics`, and `q`.
+   Python detects competing sources for one input before execution when both wires and their outputs are unconditional. When a branch, gate, or optional output controls availability, the consuming node checks the active wires with emitted values before it runs. Repeated wires from the same source port count once.
 5. Node failure: record error for that node, continue independent lanes (library default: collect; raise at end if a sink failed — see DESIGN).
 6. comment nodes never run. Fixed-seed skip-cache: optional for a library (stateless one-shot runs don't need it) — SKIP in v1.
 
@@ -225,8 +227,8 @@ The record is written BEFORE the callback fires, because the worker thread can b
 Implemented in `src/local-media.mjs` (JS) / `nanoodle/local_media.py` (Py). Behaviour mirrors the browser:
 
 - **resize** — `mode` fit|fill|exact, width/height; fit never upscales; PNG stays PNG else JPEG.
-- **vframes** — `frames` 1–12, `gap` seconds, `dir` end|start; emits `frame1..frameN` JPEG data URLs.
-  - **wiredFramesFloor**: before run (and in `derive_settings` min), raise `fields.frames` up to the highest outbound `frameK` wire (clamped 1..12). Graphs saved with `frames=1` but a wire from `frame3` would otherwise starve the consumer after paid upstream steps.
+- **vframes** — `frames` 1–48, `gap` seconds, `dir` end|start. An optional positive integer `stride` selects every Nth displayed frame. Optional `startSec` and `endSec` bound the selection inclusively, measured from the first displayed frame. With any of those fields set, results contain up to the requested number of JPEG data URLs in sampling order as `frame1..frameN`. A range without a stride samples by `gap`. Existing gap-only graphs continue using timestamp seeks.
+  - **wiredFramesFloor** raises the resolved frame count to the highest outbound `frameK` wire within 1–48. Python applies the floor after inbound field overrides and also uses it for the setting minimum. Indexed sampling still returns only the frames available in the selected range.
 - **combine** — clip1../vid1.. inputs (≥2), sorted by port number then name, de-duped; `dedup` drops ~1 frame from subsequent clips; concat → mp4.
 - **soundtrack** — video+audio; `loop` loops audio to fill video length; mux → mp4.
 - **trim** — audio → mono WAV @ 16 kHz; `start` + `length` (default 30s when blank).

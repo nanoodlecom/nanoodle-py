@@ -1,9 +1,10 @@
-"""Graph loading: aliases, link migration, orphan drop, unknown types, topo
+"""Graph loading: aliases, link migration, malformed records, unknown types, topo
 order, cycle errors, comment nodes (SPEC-format loader semantics)."""
 
 import unittest
 
 from tests import fixture
+from tests._util import tripwire_http
 
 from nanoodle import NanoodleError, UnsupportedNodeError, Workflow
 from nanoodle.graph import display_name, materialize, topo_order
@@ -66,16 +67,26 @@ class LoaderSemanticsTest(unittest.TestCase):
         }, api_key="k")
         self.assertEqual(wf.graph.links[0].to_port, "text")
 
-    def test_orphaned_links_dropped_and_minimal_form(self):
-        wf = Workflow.from_dict({"nodes": [{"id": "n1", "type": "text", "fields": {}}],
-                                 "links": [{"id": "l1", "from": {"node": "nX", "port": "text"},
-                                            "to": {"node": "n1", "port": "text"}}]}, api_key="k")
-        self.assertEqual(wf.graph.links, [])
+    def test_dangling_links_are_retained_but_do_not_shape_io(self):
+        for role, source, target in (("source", "nX", "n1"), ("target", "n1", "nX")):
+            with self.subTest(role=role):
+                wf = Workflow.from_dict({"nodes": [{"id": "n1", "type": "text", "fields": {}}],
+                                         "links": [{"id": "l1", "from": {"node": source, "port": "text"},
+                                                    "to": {"node": target, "port": "text"}}]}, api_key="k")
+                self.assertEqual([l.id for l in wf.graph.links], ["l1"])
+                self.assertEqual([s.field for s in wf.inputs], ["text"])
+                self.assertEqual([s.node_id for s in wf.outputs], ["n1"])
+                self.assertIn('missing %s node "nX"' % role, wf.warnings[0])
+                with self.assertRaises(NanoodleError) as ctx:
+                    wf.run()
+                self.assertEqual(str(ctx.exception), wf.warnings[0])
+
+    def test_minimal_form(self):
         # {nodes} only (no links/v/nid/lid/view) is a valid save
-        wf2 = Workflow.from_dict({"nodes": [{"id": "n1", "type": "text",
-                                             "fields": {"text": "x"}}]}, api_key="k")
-        self.assertEqual(wf2.graph.node("n1").fields["text"], "x")
-        self.assertEqual(wf2.graph.links, [])
+        wf = Workflow.from_dict({"nodes": [{"id": "n1", "type": "text",
+                                            "fields": {"text": "x"}}]}, api_key="k")
+        self.assertEqual(wf.graph.node("n1").fields["text"], "x")
+        self.assertEqual(wf.graph.links, [])
 
     def test_layout_and_editor_keys_ignored(self):
         wf = Workflow.load(fixture("starter-graph.json"), api_key="k")
@@ -103,14 +114,6 @@ class LoaderSemanticsTest(unittest.TestCase):
             wf.run()
         self.assertEqual(ctx.exception.node_id, "n1")
 
-    def test_node_without_id_skipped_with_warning(self):
-        wf = Workflow.from_dict({"nodes": [
-            {"type": "text", "fields": {"text": "lost"}},
-            {"id": "n1", "type": "text", "fields": {"text": "kept"}},
-        ]}, api_key="k")
-        self.assertEqual(list(wf.graph.nodes), ["n1"])
-        self.assertTrue(any("no id" in w for w in wf.warnings))
-
     def test_non_object_json_rejected(self):
         with self.assertRaises(NanoodleError):
             materialize([1, 2, 3])
@@ -119,6 +122,13 @@ class LoaderSemanticsTest(unittest.TestCase):
         wf = Workflow.from_dict('{"nodes": [{"id":"n1","type":"text","fields":{"text":"x"}}]}',
                                 api_key="k")
         self.assertEqual(wf.graph.node("n1").fields["text"], "x")
+
+    def test_invalid_json_string_reports_line_and_column(self):
+        data = '{\n  "nodes": [}'
+        for load in (Workflow.from_dict, materialize):
+            with self.subTest(load=load.__name__), self.assertRaisesRegex(
+                    NanoodleError, r"invalid workflow JSON .*line 2 column 13"):
+                load(data)
 
     def test_display_name_resolution(self):
         wf = Workflow.from_dict({"nodes": [
@@ -129,6 +139,172 @@ class LoaderSemanticsTest(unittest.TestCase):
         self.assertEqual(display_name(wf.graph.node("n1")), "Poet")   # custom, trimmed
         self.assertEqual(display_name(wf.graph.node("n2")), "LLM")    # type title
         self.assertEqual(display_name(wf.graph.node("n3")), "LLM")    # blank name -> title
+
+
+class MalformedNodeRecordTest(unittest.TestCase):
+    def test_invalid_records_report_their_position(self):
+        invalid_ids = (None, "", " ", [], {}, True, False, float("inf"), float("nan"))
+        invalid_types = (None, "", "\t", [], {}, 1, True)
+        cases = [(entry, "must be an object") for entry in (None, [], "text", 1, False)]
+        cases += [({"type": "text"}, "invalid id"), ({"id": "bad"}, "invalid type")]
+        cases += [({"id": nid, "type": "text"}, "invalid id") for nid in invalid_ids]
+        cases += [({"id": "bad", "type": ntype}, "invalid type") for ntype in invalid_types]
+        cases += [({"id": "bad", "type": "text", "fields": 1}, "invalid fields")]
+        for entry, expected in cases:
+            with self.subTest(entry=entry):
+                with self.assertRaises(NanoodleError) as ctx:
+                    materialize({"nodes": [{"id": "first", "type": "text"}, entry]})
+                self.assertIn("node at position 2", str(ctx.exception))
+                self.assertIn(expected, str(ctx.exception))
+
+    def test_invalid_node_list_shape_reports_graph_error(self):
+        for nodes in (None, "text", {}, False):
+            with self.subTest(nodes=nodes), self.assertRaisesRegex(NanoodleError, "'nodes' list"):
+                materialize({"nodes": nodes})
+
+    def test_numeric_ids_and_node_type_aliases_remain_addressable(self):
+        graph = materialize({"nodes": [
+            {"id": 0, "type": "text", "fields": {"text": "speak"}},
+            {"id": 12, "type": "audio", "fields": None},
+            {"id": 5.5, "type": "decide-branch"},
+        ], "links": [
+            {"from": {"node": 0, "port": "text"}, "to": {"node": 12, "port": "text"}},
+        ]})
+        self.assertEqual(list(graph.nodes), [0, 12, 5.5])
+        self.assertEqual(graph.node(12).type, "tts")
+        self.assertEqual(graph.links[0].to_port, "prompt")
+        self.assertEqual(graph.node(5.5).type, "decide")
+        self.assertTrue(graph.node(5.5).fields["branch"])
+        self.assertEqual(graph.warnings, [])
+
+
+class SourceWireTest(unittest.TestCase):
+    @staticmethod
+    def _graph(node_type, port):
+        return {"nodes": [
+            {"id": "source", "type": node_type, "fields": {"text": "upstream"}},
+            {"id": "sink", "type": "text", "fields": {"text": "stored fallback"}},
+        ], "links": [
+            {"id": "wire", "from": {"node": "source", "port": port},
+             "to": {"node": "sink", "port": "text"}},
+        ]}
+
+    def test_undeclared_source_is_retained_for_inspect_and_rejected_before_running(self):
+        wf = Workflow.from_dict(self._graph("text", "obsoletePort"), api_key="", http=tripwire_http)
+        issue = 'wire source.obsoletePort → sink.text uses undeclared source port "obsoletePort" on Text'
+        self.assertEqual(wf.warnings, [issue])
+        self.assertEqual(wf.graph.links[0].id, "wire")
+        events = []
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run(on_progress=events.append)
+        self.assertEqual(str(ctx.exception), issue)
+        self.assertEqual(events, [])
+
+    def test_structural_checks_accept_dynamic_alias_and_optional_outputs(self):
+        possible_ports = {
+            "audio": ("audio",),
+            "decide-branch": ("yes", "no", "decision"),
+            "edit": ("images", "layers"),
+            "endpoint": ("text", "image", "images", "audio", "video"),
+            "image": ("images",),
+            "inpaint": ("images", "layers"),
+            "slice-3d": ("sheet", "layout", "image"),
+            "sprite-stack-render": ("video",),
+            "vframes": ("frame1", "frame48"),
+            "model3d": ("model", "model2", "model10", "points", "depth", "assets"),
+            "vedit": ("matte", "cutout", "assets"),
+        }
+        for node_type, ports in possible_ports.items():
+            for port in ports:
+                with self.subTest(node_type=node_type, port=port):
+                    self.assertEqual(materialize(self._graph(node_type, port)).warnings, [])
+
+    def test_impossible_frame_spellings_are_rejected(self):
+        for port in ("frame0", "frame01", "frame49", "frame1\n", "frame١", None, []):
+            with self.subTest(port=port):
+                graph = materialize(self._graph("vframes", port))
+                self.assertEqual(len(graph.warnings), 1)
+                self.assertIn("undeclared source port", graph.warnings[0])
+
+
+class TargetWireTest(unittest.TestCase):
+    @staticmethod
+    def _graph(node_type, port):
+        return {"nodes": [
+            {"id": "source", "type": "text", "fields": {"text": "upstream"}},
+            {"id": "sink", "type": node_type, "fields": {"promtp": "typo in stored fields"}},
+        ], "links": [
+            {"id": "wire", "from": {"node": "source", "port": "text"},
+             "to": {"node": "sink", "port": port}},
+        ]}
+
+    def test_unrecognized_targets_fail_even_with_a_matching_stored_field(self):
+        for node_type, port in (("llm", "promtp"), ("llm", "text"), ("llm", "ref1"),
+                                ("decide", "branch"), ("join", None), ("join", [])):
+            with self.subTest(node_type=node_type, port=port):
+                wf = Workflow.from_dict(self._graph(node_type, port), api_key="", http=tripwire_http)
+                self.assertEqual([l.id for l in wf.graph.links], ["wire"])
+                self.assertIn("undeclared target port", wf.warnings[0])
+                events = []
+                with self.assertRaises(NanoodleError) as ctx:
+                    wf.run(on_progress=events.append)
+                self.assertEqual(str(ctx.exception), wf.warnings[0])
+                self.assertEqual(events, [])
+
+    def test_runtime_inputs_and_known_field_overrides_are_structurally_valid(self):
+        targets = {
+            "llm": ("prompt", "system", "model", "img", "img2", "audio"),
+            "edit": ("prompt", "image", "image2"),
+            "decide": ("text", "img2", "question", "options", "levels"),
+            "combine": ("vid1", "clip2"),
+            "tvideo": ("prompt", "ref2"),
+            "ivideo": ("image", "endframe"),
+            "model3d": ("model", "image", "prompt"),
+            "endpoint": ("url", "mode", "model", "system"),
+            "text": ("text",),
+            "choice": ("options", "selected"),
+            "music": ("text", "lyrics", "negative_prompt"),
+            "tts": ("text", "instructions"),
+        }
+        for node_type, ports in targets.items():
+            for port in ports:
+                with self.subTest(node_type=node_type, port=port):
+                    self.assertEqual(materialize(self._graph(node_type, port)).warnings, [])
+
+    def test_browser_only_inputs_report_the_python_runtime_limit(self):
+        for node_type, port in (("llm", "video"), ("vedit", "image"), ("vedit", "ref2")):
+            with self.subTest(node_type=node_type, port=port):
+                media = "video" if port == "video" else "image"
+                graph = self._graph(node_type, port)
+                graph["nodes"][0]["type"] = "vupload" if media == "video" else "upload"
+                graph["links"][0]["from"]["port"] = media
+                wf = Workflow.from_dict(graph, api_key="k", http=tripwire_http)
+                self.assertIn(f'input "{port}", which the Python SDK cannot send', wf.warnings[0])
+                with self.assertRaises(NanoodleError) as ctx:
+                    wf.run()
+                self.assertEqual(str(ctx.exception), wf.warnings[0])
+
+
+class CompetingInputTest(unittest.TestCase):
+    def test_legacy_and_current_prompt_ports_compete_after_migration(self):
+        wf = Workflow.from_dict({"nodes": [
+            {"id": "first", "type": "text", "fields": {"text": "first"}},
+            {"id": "second", "type": "text", "fields": {"text": "second"}},
+            {"id": "sink", "type": "audio", "fields": {"model": "m"}},
+        ], "links": [
+            {"id": "legacy", "from": {"node": "first", "port": "text"},
+             "to": {"node": "sink", "port": "text"}},
+            {"id": "current", "from": {"node": "second", "port": "text"},
+             "to": {"node": "sink", "port": "prompt"}},
+        ]}, api_key="k", http=tripwire_http)
+        self.assertEqual([(l.id, l.to_port) for l in wf.graph.links],
+                         [("legacy", "prompt"), ("current", "prompt")])
+        issue = ("input sink.prompt has competing wires from first.text, second.text. "
+                 "Leave one active wire for this input.")
+        self.assertEqual(wf.warnings, [issue])
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run()
+        self.assertEqual(str(ctx.exception), issue)
 
 
 class TopoOrderTest(unittest.TestCase):

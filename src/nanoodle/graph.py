@@ -5,22 +5,24 @@ exported-app runtime (play.html RUNTIME_JS runGraph step 1).
 """
 
 import json
+import math
 import re
 
+from .branches import PORTS as BRANCH_PORTS, potentially_skipped_nodes
 from .errors import NanoodleError
 
 # Dynamic input-port families (SPEC-engine execution step 4).
-IMG_PORT_RE = re.compile(r"^img\d+$")        # llm vision slots, decide candidates
+IMG_PORT_RE = re.compile(r"^img\d*$")        # llm vision slots, decide candidates
 EDIT_IMG_RE = re.compile(r"^image\d*$")      # edit multi-reference: image, image2, ...
-VID_PORT_RE = re.compile(r"^vid\d+$")        # combine clips
-CLIP_PORT_RE = re.compile(r"^clip\d+$")      # combine clips (spec alias)
-REF_PORT_RE = re.compile(r"^ref\d+$")        # tvideo reference images
-FRAME_PORT_RE = re.compile(r"^frame\d+$")    # vframes outputs
-MAX_FRAMES = 12
+VID_PORT_RE = re.compile(r"^vid\d*$")        # combine clips
+CLIP_PORT_RE = re.compile(r"^clip\d*$")      # combine clips (spec alias)
+REF_PORT_RE = re.compile(r"^ref\d*$")        # tvideo reference images
+MAX_FRAMES = 48
+_FRAME_PORT_INDEX = {"frame%d" % i: i for i in range(1, MAX_FRAMES + 1)}
 
 
 def wired_frames_floor(graph, node_id):
-    """Highest frameN port wired OUT of a vframes node (clamped 1..MAX_FRAMES).
+    """Highest supported frameN port wired OUT of a vframes node, at least 1.
 
     fields.frames is shape-affecting: run() emits frame1..frameN and downstream
     links read fixed frameK ports. A count below the highest wired port starves
@@ -28,16 +30,15 @@ def wired_frames_floor(graph, node_id):
     wiredFramesFloor — floor is raised at run and in derive_settings.
     """
     floor = 1
-    for link in (graph.links if graph is not None else []) or []:
-        if link.from_node != node_id:
-            continue
-        m = re.match(r"^frame(\d+)$", str(link.from_port))
-        if m:
-            floor = max(floor, int(m.group(1)) or 1)
-    return min(floor, MAX_FRAMES)
+    outbound = graph.outbound(node_id) if graph is not None else ()
+    for link in outbound:
+        if isinstance(link.from_port, str):
+            floor = max(floor, _FRAME_PORT_INDEX.get(link.from_port, 1))
+    return floor
 
 
 # Node type registry. outputs = [(port, kind)] with the PRIMARY port first.
+# extra_source_ports can be wired but don't change how terminal outputs are derived.
 # static = declared input port names; dynamic = port-name regexes.
 # network nodes need an API key; local media ops need ffmpeg on PATH (soft dependency).
 NODE_TYPES = {
@@ -50,11 +51,18 @@ NODE_TYPES = {
     "join":       {"title": "Join",             "outputs": [("text", "text")], "static": ["a", "b"]},
     "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio"],
                    "dynamic": [IMG_PORT_RE], "network": True},
-    "image":      {"title": "Image",            "outputs": [("image", "image")], "network": True},
+    "image":      {"title": "Image",            "outputs": [("image", "image")],
+                   "extra_source_ports": ("images",), "network": True},
     "edit":       {"title": "Edit",             "outputs": [("image", "image")],
+                   "extra_source_ports": ("images", "layers"),
                    "dynamic": [EDIT_IMG_RE], "network": True},
     "inpaint":    {"title": "Inpaint",          "outputs": [("image", "image")],
+                   "extra_source_ports": ("images", "layers"),
                    "static": ["image", "mask"], "network": True},
+    "slice-3d": {"title": "Slice 3D", "static": ["model", "paletteImage"],
+                "outputs": [("sheet", "image"), ("layout", "text"), ("image", "image")]},
+    "sprite-stack-render": {"title": "Sprite stack render", "static": ["sheet"],
+                            "outputs": [("image", "image"), ("video", "video")]},
     "resize":     {"title": "Resize / crop",    "outputs": [("image", "image")],
                    "static": ["image"]},
     "vision":     {"title": "Vision",           "outputs": [("text", "text")],
@@ -62,6 +70,7 @@ NODE_TYPES = {
     # ⚖️ Decide: text in + img1… candidates (IMG_PORT_RE); text out (the answer) + image out
     # (pick: the winner; otherwise the first wired image, passed through)
     "decide":     {"title": "Decide",           "outputs": [("text", "text"), ("image", "image")],
+                   "extra_source_ports": ("decision", "yes", "no"),
                    "static": ["text"], "dynamic": [IMG_PORT_RE], "network": True},
     "tvideo":     {"title": "Text→Video",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
                    "dynamic": [REF_PORT_RE], "network": True},
@@ -71,7 +80,7 @@ NODE_TYPES = {
     "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("assets", "text")],
                    "static": ["image", "model"], "network": True},
     "vedit":      {"title": "Video edit",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "static": ["video"], "network": True},
+                   "static": ["video", "keyframe"], "network": True},
     "vframes":    {"title": "Video → frames",   "outputs": [("frame1", "image")],
                    "static": ["video"]},
     "combine":    {"title": "Combine videos",   "outputs": [("video", "video")],
@@ -96,8 +105,52 @@ NODE_TYPES = {
     # 🔌 Custom endpoint: url/mode stay in the input dict (a Choice path joins the host).
     # Not a NanoGPT call — network is false so an endpoint-only graph needs no API key.
     "endpoint":   {"title": "Custom endpoint",  "outputs": [("text", "text")],
+                   "extra_source_ports": ("image", "images", "video", "audio"),
                    "static": ["text", "image", "audio", "video", "url", "mode"]},
     "comment":    {"title": "Comment",          "outputs": [], "note": True},
+}
+
+# Field overrides consumed by the SDK runners. Keep their wireability independent
+# of stored values and modes: for example a Choice can set a downstream model.
+_LORA_FIELDS = ("loras", "loraUrl", "loraStrength")
+_IMAGE_FIELDS = ("model", "prompt", "size", "seed", "modelOpts", "customCivitaiAir", *_LORA_FIELDS)
+_VIDEO_FIELDS = ("model", "prompt", "resolution", "aspect", "duration", "modelOpts")
+_AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
+_WIRE_FIELDS = {
+    "text": ("text",),
+    "upload": ("image", "optional"),
+    "aupload": ("audio", "optional"),
+    "vupload": ("video", "optional"),
+    "mupload": ("model", "optional"),
+    "choice": ("options", "selected"),
+    "join": ("sep",),
+    "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
+            "reasoningEffort", "showThinking"),
+    "image": (*_IMAGE_FIELDS, "variations", "sel"),
+    "edit": _IMAGE_FIELDS,
+    "inpaint": _IMAGE_FIELDS,
+    "slice-3d": ("preset", "clip", "frames", "slices", "resolution", "palette", "outline", "upAxis"),
+    "sprite-stack-render": ("yaw", "pitch", "spacing", "scale", "turntable", "fps", "duration",
+                            "yawStart", "yawEnd"),
+    "resize": ("mode", "width", "height"),
+    "vision": ("model", "q"),
+    "decide": ("model", "mode", "question", "options", "levels", "gate"),  # branching is authored
+    "tvideo": (*_VIDEO_FIELDS, *_LORA_FIELDS),
+    "ivideo": (*_VIDEO_FIELDS, *_LORA_FIELDS),
+    "vedit": (*_VIDEO_FIELDS, *_LORA_FIELDS),
+    "lipsync": _VIDEO_FIELDS,
+    "model3d": _VIDEO_FIELDS,
+    "vframes": ("frames", "gap", "dir", "stride", "startSec", "endSec"),
+    "combine": ("dedup",),
+    "soundtrack": ("loop",),
+    "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "negative_prompt", "seed"),
+    "remix": (*_AUDIO_FIELDS, "lyrics", "duration"),
+    "tts": (*_AUDIO_FIELDS, "voice", "speed", "instructions"),
+    "trim": ("start", "length"),
+    "extractaudio": ("start", "length"),
+    "transcribe": ("model", "language"),
+    "cleanvoice": ("model", "url"),
+    "endpoint": ("model", "auth", "prompt", "system", "size"),
 }
 
 # Kept for import compatibility; empty — local media ops are implemented (need ffmpeg).
@@ -135,16 +188,24 @@ class Graph(object):
         self.warnings = warnings    # list of str
 
     def node(self, node_id):
-        return self.nodes.get(node_id)
+        try:
+            return self.nodes.get(node_id)
+        except TypeError:
+            return None
+
+    def valid_links(self):
+        """Links that count for inspection and estimation. Run validates every link."""
+        return (link for link in self.links if not wire_issue(self, link))
 
     def inbound(self, node_id):
-        return [l for l in self.links if l.to_node == node_id]
+        return [l for l in self.links if l.to_node == node_id and not wire_issue(self, l)]
 
     def outbound(self, node_id):
-        return [l for l in self.links if l.from_node == node_id]
+        return [l for l in self.links if l.from_node == node_id and not wire_issue(self, l)]
 
     def port_is_fed(self, node_id, port):
-        return any(l.to_node == node_id and l.to_port == port for l in self.links)
+        return any(l.to_node == node_id and l.to_port == port and not wire_issue(self, l)
+                   for l in self.links)
 
 
 def optional_node(node):
@@ -162,6 +223,12 @@ def optional_node(node):
     return v is True or v == "true"
 
 
+def locked_node(node):
+    """Whether the author locked the node's fields against user overrides."""
+    flag = node.fields.get("locked")
+    return flag is True or flag == "true"
+
+
 def display_name(node):
     """node.name (trimmed) -> type title -> type -> '?' (play.html displayName)."""
     if node is None:
@@ -172,6 +239,99 @@ def display_name(node):
     if spec and spec.get("title"):
         return spec["title"]
     return node.type or "?"
+
+
+def _wire_path(link):
+    return "wire %s.%s → %s.%s" % (link.from_node, link.from_port, link.to_node, link.to_port)
+
+
+def is_input_port(node, port):
+    spec = node.spec()
+    return isinstance(port, str) and (port in spec.get("static", ())
+                                      or any(rx.fullmatch(port) for rx in spec.get("dynamic", ())))
+
+
+def source_wire_issue(source, link):
+    """Describe an undeclared source port, independent of what a run emits."""
+    if source is None or source.type not in NODE_TYPES:
+        return None
+    spec = source.spec()
+    port = link.from_port
+    if (any(name == port for name, _ in spec["outputs"])
+            or port in spec.get("extra_source_ports", ())
+            or (source.type == "model3d" and isinstance(port, str)
+                and re.fullmatch(r"model(?:[2-9]|[1-9][0-9]+)", port))
+            or (source.type == "vframes" and isinstance(port, str) and port in _FRAME_PORT_INDEX)):
+        return None
+    return ('%s uses undeclared source port "%s" on %s'
+            % (_wire_path(link), port, display_name(source)))
+
+
+def wire_issue(graph, link):
+    """Describe the first structural problem with a wire kept for inspection."""
+    source, target = graph.node(link.from_node), graph.node(link.to_node)
+    if source is None:
+        return '%s references missing source node "%s"' % (_wire_path(link), link.from_node)
+    if target is None:
+        return '%s references missing target node "%s"' % (_wire_path(link), link.to_node)
+    issue = source_wire_issue(source, link)
+    if issue:
+        return issue
+    port = link.to_port
+    # The editor can attach these media inputs, but Python would discard them.
+    video_edit_image = target.type == "vedit" and (
+        port == "image" or (isinstance(port, str) and REF_PORT_RE.fullmatch(port)))
+    if video_edit_image or (target.type == "llm" and port == "video"):
+        return ('%s uses %s input "%s", which the Python SDK cannot send. '
+                'Run the graph in the browser or remove the wire.'
+                % (_wire_path(link), display_name(target), port))
+    if (target.type in NODE_TYPES and not is_input_port(target, port)
+            and port not in _WIRE_FIELDS.get(target.type, ())):
+        return ('%s uses undeclared target port "%s" on %s'
+                % (_wire_path(link), port, display_name(target)))
+    return None
+
+
+def competing_input_issues(links):
+    """Name inputs with more than one source among the supplied eligible wires."""
+    sources = {}
+    for link in links:
+        target = (link.to_node, link.to_port)
+        sources.setdefault(target, set()).add((link.from_node, link.from_port))
+    issues = []
+    for (node, port), endpoints in sources.items():
+        if len(endpoints) > 1:
+            addresses = sorted("%s.%s" % endpoint for endpoint in endpoints)
+            issues.append("input %s.%s has competing wires from %s. Leave one active wire for this input."
+                          % (node, port, ", ".join(addresses)))
+    return sorted(issues)
+
+
+_OPTIONAL_OUTPUTS = {
+    "decide": BRANCH_PORTS,
+    "edit": ("layers",),
+    "inpaint": ("layers",),
+    "sprite-stack-render": ("video",),
+}
+
+
+def unconditional_competing_input_issues(graph):
+    """Validate guaranteed outputs. Branches and optional outputs resolve at run time."""
+    links = [link for link in graph.valid_links()
+             if graph.node(link.from_node).type in NODE_TYPES and graph.node(link.to_node).type in NODE_TYPES]
+    maybe_skipped = potentially_skipped_nodes(graph, links)
+
+    def guaranteed(link):
+        source_type = graph.node(link.from_node).type
+        if source_type == "model3d" and link.from_port != "model":
+            return False
+        if source_type in ("tvideo", "ivideo", "vedit") and link.from_port != "video":
+            return False
+        # Endpoint output follows its route; indexed extraction can yield fewer frames.
+        return (link.to_node not in maybe_skipped and source_type not in ("endpoint", "vframes")
+                and link.from_port not in _OPTIONAL_OUTPUTS.get(source_type, ()))
+
+    return competing_input_issues(link for link in links if guaranteed(link))
 
 
 # Media fields hold a data: or http(s) URL (the editor writes data: URLs; hand-authored
@@ -189,6 +349,10 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
     keys = _MEDIA_FIELD_KEYS + (("model",) if ntype == "mupload" else ())
     for key in keys:
         v = fields.get(key)
+        # The editor serializes its built-in samples relative to its own origin.
+        if isinstance(v, str) and re.fullmatch(r"examples/[A-Za-z0-9_./-]+", v) and ".." not in v:
+            fields[key] = "https://nanoodle.com/" + v
+            continue
         if v is None or v == "" or (isinstance(v, str) and _MEDIA_URL_RE.match(v)):
             continue
         if isinstance(v, str):
@@ -203,57 +367,85 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
             "key from inspect/wf.inputs), or inline a data: URL." % (nid, key, shown, key))
 
 
+def parse_graph_json(data):
+    try:
+        return json.loads(data)
+    except json.JSONDecodeError as error:
+        raise NanoodleError("invalid workflow JSON — %s" % error) from error
+
+
 def materialize(data, warnings=None):
     """Build a Graph from parsed noodle-graph.json (or a minimal {nodes, links}).
 
     Loader semantics replicated from the app:
       - type alias: audio -> tts (legacy)
-      - links kept only when both endpoints exist
       - links into a music/tts node's "text" port are migrated to "prompt"
-    Unknown node types are KEPT (with a load warning) — run() fails fast on them.
+      - invalid and competing wires are kept with warnings where diagnosable on load
+    Malformed node records fail on load. Unknown node types are kept with a
+    warning so they can be inspected, and run() fails fast on them.
     """
     if isinstance(data, str):
-        data = json.loads(data)
+        data = parse_graph_json(data)
     if not isinstance(data, dict):
+        raise NanoodleError("workflow JSON must be an object with a 'nodes' list")
+    raw_nodes = data.get("nodes", [])
+    if not isinstance(raw_nodes, (list, tuple)):
         raise NanoodleError("workflow JSON must be an object with a 'nodes' list")
     warnings = warnings if warnings is not None else []
 
     nodes = {}
-    for raw in (data.get("nodes") or []):
+    for position, raw in enumerate(raw_nodes, 1):
+        label = f"node at position {position}"
+        if not isinstance(raw, dict):
+            raise NanoodleError(f"{label} must be an object")
+        nid = raw.get("id")
+        valid_id = ((isinstance(nid, str) and bool(nid.strip()))
+                    or (isinstance(nid, int) and not isinstance(nid, bool))
+                    or (isinstance(nid, float) and math.isfinite(nid)))
+        if not valid_id:
+            raise NanoodleError(f"{label} has a missing or invalid id (expected a non-empty string or finite number)")
         ntype = raw.get("type")
+        if not isinstance(ntype, str) or not ntype.strip():
+            raise NanoodleError(f"{label} has a missing or invalid type (expected a non-empty string)")
         if ntype == "audio":  # legacy alias
             ntype = "tts"
         if ntype == "decide-branch":
             ntype = "decide"
-        nid = raw.get("id")
-        if not nid:
-            warnings.append("skipped a node with no id")
-            continue
         if nid in nodes:
             # twin of JS graph.mjs: a duplicate id is a load error, never a
             # silent overwrite of the first node (D4, fixed 2026-11-18)
             raise NanoodleError('duplicate node id "%s" — every node must have a unique id' % nid)
         if ntype not in NODE_TYPES:
             warnings.append("unknown node type %r (node %s) — it cannot be executed" % (ntype, nid))
-        fields = dict(raw.get("fields") or {})
+        try:
+            fields = dict(raw.get("fields") or {})
+        except (TypeError, ValueError) as exc:
+            raise NanoodleError(f"{label} has invalid fields (expected an object)") from exc
         if raw.get("type") == "decide-branch":
             fields["branch"] = True
         if ntype in NODE_TYPES:
             _scrub_media_placeholders(nid, fields, warnings, ntype)
         nodes[nid] = Node(nid, ntype, fields, raw.get("name"))
 
-    links = []
+    graph = Graph(nodes, [], warnings)
     for raw in (data.get("links") or []):
-        f, t = raw.get("from") or {}, raw.get("to") or {}
+        raw = raw if isinstance(raw, dict) else {}
+        f, t = raw.get("from"), raw.get("to")
+        f = f if isinstance(f, dict) else {}
+        t = t if isinstance(t, dict) else {}
         fn, fp, tn, tp = f.get("node"), f.get("port"), t.get("node"), t.get("port")
-        if fn not in nodes or tn not in nodes:
-            continue  # orphaned link
         # migration: legacy music/tts inbound "text" port is now "prompt"
-        if tp == "text" and nodes[tn].type in ("music", "tts"):
+        target = graph.node(tn)
+        if tp == "text" and target is not None and target.type in ("music", "tts"):
             tp = "prompt"
-        links.append(Link(raw.get("id"), fn, fp, tn, tp))
+        link = Link(raw.get("id"), fn, fp, tn, tp)
+        graph.links.append(link)
+        issue = wire_issue(graph, link)
+        if issue:
+            warnings.append(issue)
 
-    return Graph(nodes, links, warnings)
+    warnings.extend(unconditional_competing_input_issues(graph))
+    return graph
 
 
 def topo_order(graph):
@@ -263,7 +455,7 @@ def topo_order(graph):
     indeg = {nid: 0 for nid in ids}
     down = {nid: [] for nid in ids}
     seen_edges = set()
-    for l in graph.links:
+    for l in graph.valid_links():
         if l.from_node in idset and l.to_node in idset:
             edge = (l.from_node, l.to_node)
             if edge in seen_edges:
@@ -291,18 +483,15 @@ def classify_inbound(node, links):
     """Split a node's inbound links into media/text INPUT ports vs FIELD OVERRIDES.
 
     Declared static ports and dynamic families feed the node's input dict;
-    ANY other inbound link overrides the same-named field (that is how wired
+    A declared field wire overrides the same-named field (that is how wired
     prompt/system/lyrics/q replace typed values). Returns (inputs, overrides)
     as {port_or_field: (from_node, from_port)}.
     """
-    spec = NODE_TYPES.get(node.type, {})
-    static = set(spec.get("static") or [])
-    dynamic = spec.get("dynamic") or []
     inputs, overrides = {}, {}
     for l in links:
         port = l.to_port
-        if port in static or any(rx.match(port) for rx in dynamic):
+        if is_input_port(node, port):
             inputs[port] = (l.from_node, l.from_port)
-        else:
+        elif port in _WIRE_FIELDS.get(node.type, ()):
             overrides[port] = (l.from_node, l.from_port)
     return inputs, overrides

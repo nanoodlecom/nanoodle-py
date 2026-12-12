@@ -5,7 +5,7 @@
 and re-run them here — same graph, same [NanoGPT](https://nano-gpt.com) API,
 your own key.
 
-Zero runtime dependencies (stdlib only). Library + CLI in one install.
+The package installs the library and CLI. Sprite nodes use the Python standard library and Pillow for JPEG, WebP and AVIF image decoding.
 
 Looking for JavaScript / Node? → **[nanoodle-js](https://github.com/nanoodlecom/nanoodle-js)**
 Running graphs in GitHub CI → [run-noodle-action](https://github.com/nanoodlecom/run-noodle-action) · saved graphs as AI-agent tools → [nanoodle-mcp](https://github.com/nanoodlecom/nanoodle-mcp) · Agent Skills → [nanoodle-skill](https://github.com/nanoodlecom/nanoodle-skill) / [noodle-skills](https://github.com/nanoodlecom/noodle-skills)
@@ -23,7 +23,7 @@ agents.
 | | |
 |---|---|
 | **Package** | `nanoodle` on PyPI |
-| **Runtime** | Python ≥ 3.11 · stdlib only · no deps |
+| **Runtime** | Python ≥ 3.11 · Pillow for image codecs |
 | **Sibling** | [JavaScript package](https://github.com/nanoodlecom/nanoodle-js) (same graphs, same semantics) |
 | **Editor** | [nanoodle.com](https://nanoodle.com) — wire nodes, hit 💾, download the graph |
 
@@ -138,8 +138,9 @@ result = wf.run(
 )
 ```
 
-`timeout=` bounds the whole run (`None` waits without a run deadline; `0` starts no work).
-It must be a finite, non-negative number of seconds. Ctrl-C cancels pending work promptly.
+`timeout=` bounds the whole run. `None` leaves the run without an overall deadline, and `0`
+starts no work. A numeric timeout must be finite, non-negative, and at most
+`threading.TIMEOUT_MAX` seconds on the current platform. Ctrl-C cancels pending work promptly.
 When the deadline fires, `run()` returns straight away and the in-flight nodes stop polling within about a second, so the process is
 free to exit. Without `timeout=`, each node still waits out its own limit
 (video has no default limit, audio 300 s, 3D 25 minutes).
@@ -249,13 +250,24 @@ is `0.0`, and the reason is in `errors[0].message`:
  "promptTrims": [], "payments": []}
 ```
 
+When an output cannot be saved, the CLI continues saving the other media.
+`--json` reports the save error and the unsaved output’s URL alongside the run result.
+
 ## Supported nodes
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video/3D `.glb`), choice, join, comment, endpoint‡ |
+| local | text, upload (image/audio/video/3D model), choice, join, comment, endpoint‡, slice-3d, sprite-stack-render |
 | local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
 | NanoGPT | llm (incl. vision + audio input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d, vedit, lipsync, music, remix, tts, transcribe, cleanvoice |
+
+Wire `mupload.model` or Idol Max Turbo’s `model` output to `slice-3d.model`, then connect `slice-3d.sheet` to `sprite-stack-render.sheet`. The slicer accepts self-contained glTF/GLB triangle meshes, including skinned characters, and uncompressed Gaussian PLY. For CLI file inputs, use `--input m.model=@knight.gltf` or `--input m.model=@cloud.ply`, replacing `m` with the model upload node’s ID. A single frame with the clip field empty slices the authored rest pose. Select `preset: "character"` for 128-pixel tiles, 80 layers, source colors and an outline. Explicit fields override individual preset values.
+
+For an animated model, set `frames` to 2–64 and optionally set `clip` to the exact animation name. For example, `{"clip":"Walk","frames":12,"preset":"character"}` samples twelve poses over one walk cycle. A blank clip selects the first animation when multiple poses are requested. All poses share bounds, scale and baseline. The sheet output is a PNG for a single pose and a looping APNG of horizontal layer strips for multiple poses. The layout output contains the world bounds plus the selected clip, duration and sample times for a sequence.
+
+Sprite stack render previews the first pose and automatically produces a fixed-yaw H.264 MP4 from an animated Slice 3D sheet. Enable `turntable` to orbit the stack during playback. A static sheet still produces a single image by default. A shallow pitch can help separate silhouettes on edge-on views.
+
+Python reads PNG, JPEG, GIF, WebP, BMP, ICO, CUR and AVIF images. It projects the layers and encodes the MP4 in-process. glTF materials can select WebP textures with `EXT_texture_webp`. Installing `nanoodle` also installs Pillow.
 
 † `decide` asks a NanoGPT decision model one typed question (`POST /api/v1/decisions`): pick the best of the wired `img1…` images, choose a label, score on a scale, or yes/no. Text-only decisions need nothing extra; wired images are shrunk to the model's limits with ffmpeg. A yes/no gate that answers no is not a failure: that node settles as `gated`, everything downstream is `skipped` unbilled, and the run succeeds (see [Gates](#gates-decide-said-no)).
 
@@ -331,9 +343,10 @@ is named in the node's error message too — including when a `timeout=` abandon
 the node that sent it, and when the paid call itself answered an error. `status`
 records the callback outcome: `sent` means your callback returned, `failed` means it raised,
 and `sending` means it had not returned when the result was captured. A raised callback
-may already have broadcast a deposit; verify the payment ID before paying again. A settled deposit
-always gets its request: the run deadline never cancels the one call the user
-has already paid for. The CLI reports the same list as `payments` in its `--json`
+may already have broadcast a deposit. Verify the payment ID before paying again.
+A settlement-only confirmation authorizes one request with the original payment ID,
+even if the run deadline has passed. If completion is unreadable, the node's error
+keeps the original payment ID and status link for recovery. The CLI reports the same list as `payments` in its `--json`
 output, so an agent caller never has to re-derive a payment id from stderr.
 
 Copy-paste scripts (CLI, print callback, wallet stub):

@@ -7,6 +7,7 @@ is by node TYPE only.
 
 import atexit
 import json
+import os
 import re
 import sys
 import threading
@@ -18,9 +19,9 @@ from .decide import DECIDE_ENDPOINT, DecideGateClosed, decide_image_limits, deci
 from .errors import NanoodleError
 from .graph import (EDIT_IMG_RE, IMG_PORT_RE, REF_PORT_RE, display_name,
                     optional_node)
-from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef,
+from .media import (MEDIA_INLINE_MAX, MODEL_FILE_MIMES, TRANSCRIBE_MAX_BYTES, MediaRef,
                     b64_image_mime, make_data_url, parse_data_url)
-from .transport import HttpResponse, default_http, encode_multipart
+from .transport import HttpBodyReadError, default_http, encode_multipart
 from .x402 import assert_payment_option, looks_like_result, parse_json, parse_nano_invoice
 
 IMG_ENDPOINT = "/v1/images/generations"          # note: NOT /api/v1
@@ -37,6 +38,7 @@ MODEL3D_DEADLINE_S = 25 * 60
 _FUNDS_RE = re.compile(r"insufficient|balance|funds|not enough|payment required", re.I)
 _AUDIO_MIME = {"mp3": "audio/mpeg", "opus": "audio/ogg", "aac": "audio/aac",
                "flac": "audio/flac", "wav": "audio/wav", "pcm": "audio/wav"}
+_GENERIC_BINARY_MIMES = ("application/octet-stream", "binary/octet-stream")
 # Native music endpoints use prompt for musical direction; lyrics remain separate.
 _AUDIO_PROMPT_MODEL_RE = re.compile(
     r"(?:^|/)(?:prompt-to-song|generate-bgm)$|(?:^|/)mureka-ai/[^/]+/generate-song$|^minimax/music-3$",
@@ -79,6 +81,58 @@ def _as_url(value):
 
 class NodeCancelled(NanoodleError):
     pass
+
+
+class _X402CompletionError(NanoodleError):
+    def __init__(self, invoice, response, detail):
+        self.response = response
+        self.payment_id = invoice["paymentId"]
+        self.status_url = invoice.get("statusUrl")
+        recovery = self.status_url or invoice.get("completeUrl") or "the original payment status"
+        super().__init__(f"NanoGPT x402 completion {detail} (HTTP {response.status}). "
+                         f"Payment {self.payment_id} was sent. Check {recovery} before paying again.")
+
+
+def _response_mime(resp):
+    return (resp.header("content-type") or "").split(";", 1)[0].strip().lower()
+
+
+def _is_json_mime(mime):
+    return mime in ("application/json", "text/json") or mime.endswith("+json")
+
+
+def _x402_completion_response(resp, invoice, request_path):
+    """Return the replayed result or allow a retry on a positive receipt only."""
+    mime = _response_mime(resp)
+    try:
+        body = resp.body
+    except HttpBodyReadError as exc:
+        raise _X402CompletionError(invoice, resp, "returned an unreadable response") from exc
+
+    speech = request_path.endswith(AUDIO_ENDPOINT)
+    if speech and (mime.startswith("audio/") or mime in _GENERIC_BINARY_MIMES):
+        if body:
+            return resp
+        raise _X402CompletionError(invoice, resp, "returned empty audio")
+    if not _is_json_mime(mime):
+        raise _X402CompletionError(invoice, resp, "returned an unsupported content type")
+
+    receipt = parse_json(body)
+    if not isinstance(receipt, dict):
+        raise _X402CompletionError(invoice, resp, "returned no readable JSON receipt")
+    if "paymentId" in receipt and receipt["paymentId"] != invoice["paymentId"]:
+        raise _X402CompletionError(invoice, resp, "returned a receipt for a different payment")
+    if receipt.get("error") is None:
+        if looks_like_result(receipt):
+            return resp
+        # Audio and video submissions also accept `id` as their provider job ID.
+        job_id = receipt.get("id")
+        if ((speech or request_path.endswith(VIDEO_SUBMIT)) and "paymentId" not in receipt
+                and isinstance(job_id, str) and job_id and job_id != invoice["paymentId"]):
+            return resp
+        if receipt.get("status") == "completed":
+            return None
+    raise _X402CompletionError(invoice, resp, "returned neither a result nor a confirmed settlement receipt")
 
 
 # ---- money-critical sections -----------------------------------------------
@@ -201,7 +255,7 @@ class Engine(object):
         """
         if self._cancel.is_set():
             return True
-        if self._deadline is not None and time.monotonic() > self._deadline:
+        if self._deadline is not None and time.monotonic() >= self._deadline:
             self._cancel.set()
             return True
         return False
@@ -391,7 +445,7 @@ class Engine(object):
                          timeout=self._http_timeout_now())
         if resp.status != 402 or self._payment is None or self._api_key:
             return resp
-        settled = self._settle_402(resp)
+        settled = self._settle_402(resp, urllib.parse.urlsplit(url).path)
         record = settled.get("record")
         if settled.get("response") is not None:
             self._mark_redeemed(record)
@@ -419,7 +473,7 @@ class Engine(object):
             self._mark_redeemed(record)
         return resp2
 
-    def _settle_402(self, resp):
+    def _settle_402(self, resp, request_path):
         body = parse_json(resp.text())
         invoice = parse_nano_invoice(body, self.base_url) if body else None
         if not invoice or not invoice.get("paymentId") or not invoice.get("completeUrl"):
@@ -464,14 +518,9 @@ class Engine(object):
                            headers={"Content-Type": "application/json", "x-x402": "true"},
                            body="{}", timeout=self._http_timeout_now())
             if 200 <= cr.status < 300:
-                cj = parse_json(cr.text()) if "json" in (cr.header("content-type") or "") else None
-                if looks_like_result(cj):
-                    # re-wrap so call sites keep their HttpResponse contract
-                    replay = HttpResponse(200, cr.headers, json.dumps(cj).encode("utf-8"))
-                    return {"paymentId": invoice["paymentId"], "statusUrl": invoice.get("statusUrl"),
-                            "record": record, "response": replay}
+                replay = _x402_completion_response(cr, invoice, request_path)
                 return {"paymentId": invoice["paymentId"], "statusUrl": invoice.get("statusUrl"),
-                        "record": record}
+                        "record": record, "response": replay}
             if cr.status != 402:
                 self._raise_http(cr)
             if time.time() >= deadline:
@@ -480,10 +529,13 @@ class Engine(object):
             self.sleep(self.poll_x402)   # wakes early on cancel/deadline
 
     def _raise_http(self, resp):
-        body = resp.text()
         if resp.status in (401, 403):
             raise NanoodleError("API key rejected (HTTP %d) — sign in at nano-gpt.com and use a valid key"
                                 % resp.status)
+        try:
+            body = resp.text()
+        except HttpBodyReadError:
+            body = ""
         if resp.status == 402 or _FUNDS_RE.search(body or ""):
             raise NanoodleError("out of balance — this run needs more credit. "
                                 "Top up at nano-gpt.com, then run again.")
@@ -502,32 +554,43 @@ class Engine(object):
             self._raise_http(resp)
         return resp
 
-    def _get(self, path):
-        return self.http("GET", self.base_url + path, headers=self._auth_headers(),
-                         timeout=self._http_timeout_now())
+    def _poll_time_left(self, deadline):
+        remaining = deadline - time.monotonic()
+        self.check_cancel()
+        return remaining
 
-    def _poll_json(self, path):
-        """Retry transport/transient failures; terminate permanent HTTP failures.
-
-        Returning None means retry this status GET, never resubmit the job.
-        HTTP errors must be checked before parsing (even non-JSON 401s), and
-        outside the NanoodleError handler that tolerates connection failures.
-        """
-        try:
-            resp = self._get(path)
-        except NodeCancelled:
-            raise
-        except NanoodleError:
-            return None
-        if not (200 <= resp.status < 300):
-            if 400 <= resp.status < 500 and resp.status not in (408, 409, 425, 429):
-                self._raise_http(resp)
-            return None
-        try:
-            value = json.loads(resp.text())
-        except ValueError:
-            return None
-        return value if isinstance(value, dict) else None
+    def _poll_statuses(self, path, interval, deadline):
+        """Yield status objects until the poll budget is spent or the run is cancelled."""
+        if self._deadline is not None:
+            deadline = min(deadline, self._deadline)
+        url = self.base_url + path
+        while (remaining := self._poll_time_left(deadline)) > 0:
+            self.sleep(min(interval or 0, remaining))
+            remaining = self._poll_time_left(deadline)
+            if remaining <= 0:
+                return
+            timeout = self.http_timeout
+            if deadline != float("inf"):
+                timeout = remaining if timeout is None else min(timeout, remaining)
+            try:
+                resp = self.http("GET", url, headers=self._auth_headers(), timeout=timeout)
+            except NodeCancelled:
+                raise
+            except NanoodleError:
+                continue
+            # A socket timeout can be per read, and custom transports can return late.
+            if self._poll_time_left(deadline) <= 0:
+                return
+            if not (200 <= resp.status < 300):
+                if 400 <= resp.status < 500 and resp.status not in (408, 409, 425, 429):
+                    self._raise_http(resp)
+                continue
+            try:
+                value = json.loads(resp.text())
+            except (ValueError, HttpBodyReadError):
+                continue
+            if isinstance(value, dict) and self._poll_time_left(deadline) > 0:
+                yield value
 
     def fetch_media(self, url, run_bound=False):
         """Download bytes of an https media URL (no auth headers — provider CDNs).
@@ -541,7 +604,7 @@ class Engine(object):
         with the run.
         """
         timeout = self._http_timeout_now() if run_bound else self.http_timeout
-        resp = self.http("GET", url, headers={}, timeout=timeout)
+        resp = self.http("GET", url, headers={"User-Agent": "nanoodle-py"}, timeout=timeout)
         if not (200 <= resp.status < 300):
             raise NanoodleError("could not download media (%d)" % resp.status)
         return resp.body, resp.header("content-type") or ""
@@ -660,6 +723,20 @@ class Engine(object):
             usd = h_usd
         return usd, balance
 
+    def _billed_json(self, resp, on_cost, *, usage_cost=False):
+        """Record a billed response once, even if its JSON cannot be decoded."""
+        pricing = None
+        try:
+            body = json.loads(resp.text())
+            pricing = body
+            if usage_cost and isinstance(body, dict) and isinstance(body.get("usage"), dict):
+                cost = body["usage"].get("cost")
+                if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                    pricing = dict(body, cost=cost)
+            return body
+        finally:
+            on_cost(*self._cost_with_headers(pricing, resp))
+
     # ---- progress ----------------------------------------------------------
 
     def _progress(self, evt):
@@ -683,6 +760,11 @@ class Engine(object):
         self._tls.node_id = node.id
         try:
             return fn(self, node, inp, on_cost)
+        except _X402CompletionError as exc:
+            # A bad 2xx completion can still carry a charge. Keep the amount
+            # when known and leave the deposit traceable as unredeemed.
+            on_cost(*self._cost_from_headers(exc.response))
+            raise
         finally:
             self._tls.node_id = None
 
@@ -973,9 +1055,7 @@ def _run_llm(engine, node, inp, on_cost):
         body["response_format"] = {"type": "json_object"}
     if f.get("reasoningEffort") and f["reasoningEffort"] != "default":
         body["reasoning_effort"] = f["reasoningEffort"]
-    resp = engine._post_json(CHAT_ENDPOINT, body)
-    j = json.loads(resp.text())
-    on_cost(*engine._cost_with_headers(j, resp))
+    j = engine._billed_json(engine._post_json(CHAT_ENDPOINT, body), on_cost)
     show = f.get("showThinking") in (True, "true")
     return {"text": _parse_chat_text(j, show_thinking=show)}
 
@@ -988,9 +1068,7 @@ def _run_vision(engine, node, inp, on_cost):
         {"type": "text", "text": q},
         {"type": "image_url", "image_url": {"url": _as_url(inp["image"])}},
     ]}]
-    resp = engine._post_json(CHAT_ENDPOINT, _chat_body(node, messages))
-    j = json.loads(resp.text())
-    on_cost(*engine._cost_with_headers(j, resp))
+    j = engine._billed_json(engine._post_json(CHAT_ENDPOINT, _chat_body(node, messages)), on_cost)
     return {"text": _parse_chat_text(j)}
 
 
@@ -1018,15 +1096,7 @@ def _run_decide(engine, node, inp, on_cost):
     lim = decide_image_limits(di, bool(di))
 
     def send(body):
-        resp = engine._post_json(DECIDE_ENDPOINT, body)
-        j = json.loads(resp.text())
-        usage = j.get("usage") if isinstance(j, dict) else None
-        c = usage.get("cost") if isinstance(usage, dict) else None
-        if isinstance(c, (int, float)) and not isinstance(c, bool):
-            on_cost(*engine._cost_with_headers(dict(j, cost=c), resp))
-        else:
-            on_cost(*engine._cost_with_headers(j, resp))
-        return j
+        return engine._billed_json(engine._post_json(DECIDE_ENDPOINT, body), on_cost, usage_cost=True)
 
     def fit(url, max_dim, budget):
         from .local_media import fit_image_jpeg
@@ -1133,9 +1203,7 @@ def _gen_image(engine, node, on_cost, prompt, n=1, image_data_url=None, mask_dat
             raise NanoodleError("AIR must look like civitai:MODEL@VERSION, runware:id@rev, "
                                 "or persona:MODEL@VERSION")
         body["customCivitaiAir"] = air
-    resp = engine._post_json(IMG_ENDPOINT, body)
-    j = json.loads(resp.text())
-    on_cost(*engine._cost_with_headers(j, resp))
+    j = engine._billed_json(engine._post_json(IMG_ENDPOINT, body), on_cost)
     pairs = []
     for d in (j.get("data") or []):
         if d.get("b64_json"):
@@ -1249,7 +1317,7 @@ def _asset_kind(a):
     ct = str(a.get("contentType") or "").lower()
     if ct.startswith("image/"):
         return "image"
-    if ct.startswith("video/") or ct == "video/quicktime":
+    if ct.startswith("video/"):
         return "video"
     if ct.startswith("audio/"):
         return "audio"
@@ -1291,15 +1359,19 @@ def _asset_outputs(engine, assets, primary_url, media_kind):
     no spaces), so nothing is dropped; canonical roles surface as media refs."""
     if not assets:
         return {}
-    out = {"assets": json.dumps(assets, separators=(",", ":"))}
+    out = {"assets": json.dumps(assets, separators=(",", ":"), ensure_ascii=False)}
     taken = set()
+
+    def media_ref(a):
+        path = re.split(r"[?#]", a["url"], maxsplit=1)[0]
+        mime = MODEL_FILE_MIMES.get(os.path.splitext(path)[1].lower()) if a["kind"] == "model3d" else None
+        return engine._media_ref(a["url"], mime=mime)
 
     def claim(role, test):
         for a in assets:
             if id(a) not in taken and test(a):
                 taken.add(id(a))
-                mime = "model/gltf-binary" if a["kind"] == "model3d" else None
-                out[role] = engine._media_ref(a["url"], mime=mime)
+                out[role] = media_ref(a)
                 return
 
     def has(a, word):
@@ -1309,17 +1381,19 @@ def _asset_outputs(engine, assets, primary_url, media_kind):
         claim("depth", lambda a: a["kind"] == "image" and has(a, "depth"))
         claim("normals", lambda a: a["kind"] == "image" and has(a, "normal"))
         claim("mask", lambda a: a["kind"] == "image" and has(a, "mask"))
-        claim("points", lambda a: has(a, "point") or re.search(r"\.ply([?#]|$)", a["url"], re.I))
+        claim("points", lambda a: a["kind"] == "model3d" and (
+            has(a, "point") or re.split(r"[?#]", a["url"], maxsplit=1)[0].lower().endswith(".ply")))
         n = 2
         for a in assets:
             if a["kind"] != "model3d" or id(a) in taken or a["url"] == primary_url:
                 continue
             taken.add(id(a))
-            out["model%d" % n] = engine._media_ref(a["url"], mime="model/gltf-binary")
+            out["model%d" % n] = media_ref(a)
             n += 1
     elif media_kind == "video":
         claim("matte", lambda a: a["kind"] == "video" and has(a, "matte"))
-        claim("cutout", lambda a: a["kind"] == "video" and (has(a, "cutout") or has(a, "alpha")))
+        claim("cutout", lambda a: a["kind"] == "video" and a["url"] != primary_url
+              and (has(a, "cutout") or has(a, "alpha")))
     return out
 
 
@@ -1335,17 +1409,16 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None, want_
         # authored LoRAs (play.html: only these runs pass opts.lora to genVideo)
         body.update(_lora_params(node))
     model_opts = node.fields.get("modelOpts") or {}
+    drop_opts = extra_body.pop("_drop_opts", ())
     if isinstance(model_opts, dict):
-        body.update(model_opts)
+        body.update({k: v for k, v in model_opts.items() if k not in drop_opts})
     body.update(dims)  # node-owned dims win over stale modelOpts keys
     body.update(extra_body)  # wired refs LAST — a wired port always wins the key
     if media_kind == "model3d" and len(json.dumps(body)) > MEDIA_INLINE_MAX:
         raise NanoodleError(
             "This 3D photo is a bit large (~4 MB max). nanoodle sends it inline rather "
             "than uploading it, so NanoGPT's edge won't accept it. Use a smaller photo.")
-    resp = engine._post_json(VIDEO_SUBMIT, body)
-    j = json.loads(resp.text())
-    on_cost(*engine._cost_with_headers(j, resp))
+    j = engine._billed_json(engine._post_json(VIDEO_SUBMIT, body), on_cost)
     run_id = j.get("runId") or j.get("id")
     if not run_id:
         raise NanoodleError("no runId returned")
@@ -1355,19 +1428,15 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None, want_
     cap = engine.timeout_video
     if media_kind == "model3d":
         cap = MODEL3D_DEADLINE_S if cap is None else min(cap, MODEL3D_DEADLINE_S)
-    while cap is None or time.monotonic() - t0 < cap:
-        # The run deadline outranks timeout_video. Both checks sit OUTSIDE the
-        # transport helper: cancellation is terminal even during a status GET.
-        engine.check_cancel()
-        engine.sleep(engine.poll_video)   # wakes early on cancel/deadline
-        engine.check_cancel()
-        s = engine._poll_json(VIDEO_STATUS + "?requestId=" + urllib.parse.quote(str(run_id)))
-        if s is None:
-            continue
+    deadline = float("inf") if cap is None else t0 + cap
+    path = VIDEO_STATUS + "?requestId=" + urllib.parse.quote(str(run_id))
+    for s in engine._poll_statuses(path, engine.poll_video, deadline):
         data = s.get("data") if isinstance(s.get("data"), dict) else None
         st = str((data or {}).get("status") or s.get("status") or "").upper()
         engine._progress({"type": "poll", "node_id": node.id, "name": display_name(node),
                           "status": st, "elapsed": time.monotonic() - t0})
+        if engine._poll_time_left(deadline) <= 0:
+            break
         if st in ("COMPLETED", "SUCCEEDED"):
             if media_kind == "model3d":
                 url = _model3d_status_url(s)
@@ -1424,24 +1493,81 @@ def _run_ivideo(engine, node, inp, on_cost):
     return {"video": ref, **assets}
 
 
+def _vedit_takes_keyframes(engine, model_id):
+    """True unless the opt-in catalog shows the model has no `keyframes`
+    array param. Mirror of nanoodle-js vEditTakesKeyframes: no catalog /
+    unknown model sends the wire (it was authored deliberately)."""
+    it = _catalog_item(getattr(engine, "catalog", None), "video", model_id)
+    if it is None:
+        return True
+    sp = it.get("supported_parameters") or {}
+    pp = sp.get("parameters") or sp
+    kf = pp.get("keyframes") or {}
+    return kf.get("type") == "array"
+
+
+def _keyframe_time(node):
+    """The node's keyframe timestamp in seconds (fields.keyframeTime; default 0)."""
+    try:
+        t = float(node.fields.get("keyframeTime") or 0)
+    except (TypeError, ValueError):
+        return 0
+    if t != t or t <= 0:  # NaN / non-positive
+        return 0
+    return int(t) if t == int(t) else t
+
+
 def _run_vedit(engine, node, inp, on_cost):
     if not inp.get("video"):
         raise NanoodleError("no video input")
     prompt = _fstr(node, "prompt").strip()
     src = engine.resolve_content_url(_as_url(inp["video"]))
     sources = {"videoUrl": src} if re.match(r"^https?:", src) else {"videoDataUrl": src}
-    ref, assets = _gen_video(engine, node, on_cost, prompt, {"_sources": sources}, want_assets=True)
+    extra = {"_sources": sources}
+    # Keyframe still (models whose catalog declares a `keyframes` array param —
+    # LTX-2.5 Shot Edit REQUIRES one): the wired still + fields.keyframeTime
+    # ride as keyframes=[{time, image_url}]; _gen_video applies extra_body
+    # after modelOpts, so the wire wins over any stored copy. Catalog-gated
+    # like the JS twin: a stale wire on a model without the param never sends.
+    if inp.get("keyframe") and _vedit_takes_keyframes(engine, _mdl(node)):
+        kf_url = engine.resolve_content_url(_as_url(inp["keyframe"]))
+        extra["keyframes"] = [{"time": _keyframe_time(node), "image_url": kf_url}]
+    elif (_catalog_item(getattr(engine, "catalog", None), "video", _mdl(node)) is not None
+          and not _vedit_takes_keyframes(engine, _mdl(node))):
+        # A model the catalog KNOWS lacks the param never receives one — a
+        # stored modelOpts copy from an earlier keyframes model is dropped
+        # too. Catalog miss: unknowable, the blob rides as authored.
+        extra["_drop_opts"] = ("keyframes",)
+    ref, assets = _gen_video(engine, node, on_cost, prompt, extra, want_assets=True)
     return {"video": ref, **assets}
 
 
+def _lipsync_needs_portrait(engine, model_id):
+    """Portrait required unless the opt-in catalog marks the model
+    image_to_video:false — preset-only avatars (HeyGen Avatar V) and
+    song→video generators (PixVerse VibeMV) run from audio alone.
+    Mirror of nanoodle-js avatarNeedsPortrait: no catalog / unknown model
+    keeps the long-standing portrait requirement."""
+    it = _catalog_item(getattr(engine, "catalog", None), "video", model_id)
+    if it is None:
+        return True
+    caps = it.get("capabilities") or {}
+    return bool(caps.get("image_to_video") or it.get("i2v"))
+
+
 def _run_lipsync(engine, node, inp, on_cost):
-    if not inp.get("image"):
+    needs_portrait = _lipsync_needs_portrait(engine, _mdl(node))
+    if needs_portrait and not inp.get("image"):
         raise NanoodleError("no image input")
     if not inp.get("audio"):
         raise NanoodleError("no audio input")
     prompt = _fstr(node, "prompt").strip()
     aud = _as_url(inp["audio"])
-    sources = {"imageDataUrl": _as_url(inp["image"])}
+    sources = {}
+    if needs_portrait and inp.get("image"):
+        # A wired image is NOT forwarded for audio-only models (JS twin):
+        # their submit takes the track alone.
+        sources["imageDataUrl"] = _as_url(inp["image"])
     sources.update({"audioUrl": aud} if re.match(r"^https?:", aud) else {"audioDataUrl": aud})
     return {"video": _gen_video(engine, node, on_cost, prompt, {"_sources": sources})}
 
@@ -1508,18 +1634,14 @@ def _poll_audio(engine, node, model, submit_json):
         qs["isApiRequest"] = "true" if v is True else ("false" if v is False else str(v))
     query = urllib.parse.urlencode(qs)
     t0 = time.monotonic()
-    while time.monotonic() - t0 < engine.timeout_audio:
-        # The run deadline outranks timeout_audio, including during a status GET.
-        engine.check_cancel()
-        engine.sleep(engine.poll_audio)   # wakes early on cancel/deadline
-        engine.check_cancel()
-        s = engine._poll_json(AUDIO_STATUS + "?" + query)
-        if s is None:
-            continue
+    deadline = t0 + engine.timeout_audio
+    for s in engine._poll_statuses(AUDIO_STATUS + "?" + query, engine.poll_audio, deadline):
         st = str(s.get("status") or "").lower()
         engine._progress({"type": "poll", "node_id": node.id, "name": display_name(node),
                           "status": st, "queue": s.get("queuePosition"),
                           "elapsed": time.monotonic() - t0})
+        if engine._poll_time_left(deadline) <= 0:
+            break
         if st in ("completed", "succeeded"):
             data = s.get("data") if isinstance(s.get("data"), dict) else {}
             url = s.get("audioUrl") or s.get("url") or data.get("audioUrl") or data.get("url")
@@ -1539,10 +1661,9 @@ def _gen_audio(engine, node, on_cost, text, extra):
             body["prompt"] = text
         body.pop("input", None)
     resp = engine._post_json(AUDIO_ENDPOINT, body)
-    ctype = (resp.header("content-type") or "").lower()
-    if "application/json" in ctype:
-        j = json.loads(resp.text())
-        on_cost(*engine._cost_with_headers(j, resp))
+    mime = _response_mime(resp)
+    if _is_json_mime(mime):
+        j = engine._billed_json(resp, on_cost)
         data = j.get("data") if isinstance(j.get("data"), dict) else {}
         url = j.get("url") or j.get("audioUrl") or data.get("url") or data.get("audioUrl")
         if not url and (j.get("runId") or j.get("id")):
@@ -1553,8 +1674,7 @@ def _gen_audio(engine, node, on_cost, text, extra):
     # binary body: the audio bytes; pin the mime from the requested format when
     # the response type is missing or generic
     on_cost(*engine._cost_from_headers(resp))
-    mime = ctype.split(";")[0].strip()
-    if not mime or mime in ("application/octet-stream", "binary/octet-stream"):
+    if not mime or mime in _GENERIC_BINARY_MIMES:
         fmt = str(extra.get("response_format") or "mp3")
         mime = _AUDIO_MIME.get(fmt, "audio/mpeg")
     return MediaRef(make_data_url(resp.body, mime), mime=mime, fetcher=engine.fetch_media)
@@ -1612,8 +1732,7 @@ def _run_transcribe(engine, node, inp, on_cost):
     resp = engine._paid_send("POST", engine.base_url + TRANSCRIBE_ENDPOINT, headers, body)
     if not (200 <= resp.status < 300):
         engine._raise_http(resp)
-    j = json.loads(resp.text())
-    on_cost(*engine._cost_with_headers(j, resp))
+    j = engine._billed_json(resp, on_cost)
     data_obj = j.get("data") if isinstance(j.get("data"), dict) else {}
     txt = j.get("transcription")
     if txt is None:
@@ -1671,6 +1790,11 @@ def _media_url(v):
     return v
 
 
+def _run_sprite(engine, node, inp, on_cost):
+    from .sprite_stack import run_sprite
+    return run_sprite(engine, node, inp, on_cost)
+
+
 def _run_resize(engine, node, inp, on_cost):
     from .local_media import resize_crop_image
     engine.check_cancel()
@@ -1690,8 +1814,8 @@ def _run_vframes(engine, node, inp, on_cost):
     vid = inp.get("video")
     if not vid:
         raise NanoodleError("no video input")
-    # fields.frames is already raised to wired_frames_floor by Workflow.run;
-    # re-clamp here so a direct engine.run_node call stays safe too.
+    # The workflow raises the effective count after resolving wires.
+    # Keep direct engine calls within the supported range too.
     try:
         count = max(1, min(MAX_FRAMES, int(node.fields.get("frames") or 1)))
     except (TypeError, ValueError):
@@ -1699,8 +1823,11 @@ def _run_vframes(engine, node, inp, on_cost):
     frames = extract_video_frames(
         _media_url(vid),
         count=count,
-        gap=node.fields.get("gap") if node.fields.get("gap") is not None else 0.5,
+        gap=node.fields.get("gap", 0.5),
         dir=node.fields.get("dir") or "end",
+        stride=node.fields.get("stride"),
+        start_sec=node.fields.get("startSec"),
+        end_sec=node.fields.get("endSec"),
         **engine._local_opts())
     return {k: engine._media_ref(v) for k, v in frames.items()}
 
@@ -1786,12 +1913,12 @@ def _run_mupload(engine, node, inp, on_cost):
     if not v:
         if optional_node(node):
             return {"model": ""}
-        raise NanoodleError("no 3D file — drop a .glb first")
-    if isinstance(v, MediaRef):
-        if not v.mime:
-            v.mime = "model/gltf-binary"
-        return {"model": v}
-    return {"model": engine._media_ref(_as_url(v), mime="model/gltf-binary")}
+        raise NanoodleError("no 3D file — supply a .glb, self-contained .gltf or Gaussian .ply")
+    ref = v if isinstance(v, MediaRef) else engine._media_ref(_as_url(v))
+    if not ref.mime:
+        path = urllib.parse.urlsplit(ref.url).path
+        ref.mime = MODEL_FILE_MIMES.get(os.path.splitext(path)[1].lower(), "model/gltf-binary")
+    return {"model": ref}
 
 
 def _run_model3d(engine, node, inp, on_cost):
@@ -1879,6 +2006,8 @@ _EXECUTORS = {
     "mupload": _run_mupload,
     "choice": _run_choice,
     "join": _run_join,
+    "slice-3d": _run_sprite,
+    "sprite-stack-render": _run_sprite,
     "resize": _run_resize,
     "vframes": _run_vframes,
     "combine": _run_combine,

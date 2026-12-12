@@ -5,7 +5,7 @@ from dataclasses import dataclass, field as dc_field
 from typing import Any, List, Optional
 
 from .errors import NanoodleError
-from .graph import (MAX_FRAMES, NODE_TYPES, display_name, optional_node,
+from .graph import (MAX_FRAMES, NODE_TYPES, display_name, locked_node, optional_node,
                     topo_order, wired_frames_floor)
 
 
@@ -132,12 +132,25 @@ SETTING_SPECS = {
                 ("size", "Image size", "select", "1024x1024", _SIZES),
                 ("seed", "Seed", "number", None, None)],
     # local media knobs (play.html SETTING_SPECS) — shape-affecting for vframes
+    "slice-3d": [("preset", "Preset", "select", "default", ["default", "character"]),
+                 ("clip", "Animation clip", "text", "", None), ("frames", "Pose frames", "number", "1", None),
+                 ("slices", "Slices", "number", "48", None), ("resolution", "Tile resolution", "number", "48", None),
+                 ("palette", "Palette colors", "number", "16", None), ("outline", "Outline", "boolean", True, None),
+                 ("upAxis", "Up axis", "select", "auto", ["auto", "x", "y", "z"])],
+    "sprite-stack-render": [("yaw", "Yaw (degrees)", "number", "35", None), ("pitch", "Pitch (degrees)", "number", "30", None),
+                            ("spacing", "Layer spacing", "number", "1", None), ("scale", "Pixel scale", "number", "3", None),
+                            ("turntable", "Record turntable", "boolean", False, None), ("duration", "Duration (s)", "number", "3", None),
+                            ("fps", "Frames per second", "number", "24", None), ("yawStart", "Start yaw", "number", "0", None),
+                            ("yawEnd", "End yaw", "number", "360", None)],
     "resize": [("mode", "Mode", "select", "fit", ["fit", "fill", "exact"]),
                ("width", "Width", "number", None, None),
                ("height", "Height", "number", None, None)],
     "vframes": [("dir", "Start from", "select", "end", ["end", "start"]),
                 ("frames", "Frames", "number", "1", None),
-                ("gap", "Gap (s)", "number", "0.5", None)],
+                ("gap", "Gap (s)", "number", "0.5", None),
+                ("stride", "Stride (every Nth frame)", "number", "1", None),
+                ("startSec", "Range start (s)", "number", None, None),
+                ("endSec", "Range end (s)", "number", None, None)],
     "combine": [("dedup", "Trim duplicate seam frame", "boolean", True, None)],
     "soundtrack": [("loop", "Loop audio to fill video", "boolean", False, None)],
     "trim": [("start", "Start (s)", "number", "0", None),
@@ -163,6 +176,8 @@ def derive_inputs(graph, catalog=None):
     """
     out = []
     for node in graph.nodes.values():
+        if locked_node(node):
+            continue
         fed = lambda port: graph.port_is_fed(node.id, port)  # noqa: E731
         name = (str(node.name).strip() or None) if node.name else None
         author_optional = optional_node(node)
@@ -175,14 +190,16 @@ def derive_inputs(graph, catalog=None):
             if not img_fed:
                 out.append(InputSpec("", node.id, "image", "image",
                                      "Image" if mask_fed else "Image — brush the area to repaint",
-                                     optional=author_optional, node_name=name))
+                                     optional=author_optional,
+                                     default=_field_default(node, "image", None), node_name=name))
             if not mask_fed:
                 # derived whenever the mask port is unwired — including the
                 # neither-wired case (play.html's combined upload+brush control
                 # writes BOTH fields.image and fields.mask); a baked fields.mask
                 # satisfies the required-input check.
                 out.append(InputSpec("", node.id, "mask", "image", "Mask (white = repaint)",
-                                     optional=author_optional, node_name=name))
+                                     optional=author_optional,
+                                     default=_field_default(node, "mask", None), node_name=name))
             continue
         if node.type == "choice":
             opts = [s.strip() for s in str(node.fields.get("options") or "").split("\n") if s.strip()]
@@ -240,7 +257,13 @@ def _assign_input_keys(inputs):
     per_node = {}
     for spec in inputs:
         per_node.setdefault(spec.node_id, []).append(spec)
-    used = {}
+    reserved = {}
+    for spec in inputs:
+        owner = (spec.node_id, spec.field)
+        _reserve_key(reserved, f"{spec.node_id}.{spec.field}", owner)
+        if len(per_node[spec.node_id]) == 1:
+            _reserve_key(reserved, spec.node_id, owner)
+    used = set()
     for spec in inputs:
         node_inputs = per_node[spec.node_id]
         required = [s for s in node_inputs if not s.optional]
@@ -250,10 +273,26 @@ def _assign_input_keys(inputs):
             cand = spec.node_name
         else:
             cand = spec.label
-        low = cand.strip().lower()
-        count = used.get(low, 0) + 1
-        used[low] = count
-        spec.key = cand if count == 1 else "%s %d" % (cand, count)
+        spec.key = _unique_key(cand, used, reserved, (spec.node_id, spec.field))
+
+
+def _reserve_key(reserved, key, owner):
+    key = _norm(key)
+    # If multiple canonical addresses fold to the same key, no friendly
+    # alias should claim it. The exact canonical spellings remain useful.
+    reserved[key] = owner if reserved.get(key, owner) == owner else None
+
+
+def _unique_key(base, used, reserved, owner):
+    key = base
+    normalized = _norm(key)
+    suffix = 2
+    while normalized in used or reserved.get(normalized, owner) != owner:
+        key = f"{base} {suffix}"
+        normalized = _norm(key)
+        suffix += 1
+    used.add(normalized)
+    return key
 
 
 def derive_outputs(graph):
@@ -269,12 +308,13 @@ def derive_outputs(graph):
         if graph.outbound(nid):
             continue
         sinks.append(node)
-    used = {}
+    reserved = {}
+    for node in sinks:
+        _reserve_key(reserved, node.id, node.id)
+    used = set()
     out = []
     for node in sinks:
-        base = display_name(node)
-        used[base] = used.get(base, 0) + 1
-        key = base if used[base] == 1 else "%s %d" % (base, used[base])
+        key = _unique_key(display_name(node), used, reserved, node.id)
         ports = [p for (p, _kind) in NODE_TYPES.get(node.type, {}).get("outputs", [])]
         if node.type == "endpoint":
             from .endpoint import endpoint_out_port
@@ -304,6 +344,15 @@ def derive_settings(graph):
             if node.type == "vframes" and field == "frames":
                 smin = max(1, wired_frames_floor(graph, node.id))
                 smax = MAX_FRAMES
+            if node.type == "vframes" and field == "stride":
+                smin = 1
+            if node.type == "slice-3d":
+                if field == "frames":
+                    smin, smax = 1, 64
+                if node.fields.get("preset") == "character":
+                    from .sprite_geometry import preset_fields
+                    value = preset_fields(node.fields).get(field, default)
+                    default = str(value) if kind == "number" else value
             out.append(SettingSpec("%s.%s" % (node.id, field), node.id, field, kind, label,
                                    default=_field_default(node, field, default),
                                    options=options, node_name=name,
@@ -322,8 +371,8 @@ def _norm(s):
 def resolve_input_key(inputs, key, graph):
     """Resolution order (case-insensitive, trimmed):
     1. the input's assigned key (the very name wf.inputs advertises)
-    2. exact node custom name (node has exactly one derived input -> it; else ambiguous)
-    3. "nodeId.field", and bare nodeId when the node has a single input
+    2. "nodeId.field", and bare nodeId when the node has a single input
+    3. exact node custom name (node has exactly one derived input -> it; else ambiguous)
     4. the input's label / field name when unique across inputs
     """
     k = _norm(key)
@@ -333,40 +382,35 @@ def resolve_input_key(inputs, key, graph):
     by_key = [s for s in inputs if _norm(s.key) == k]
     if len(by_key) == 1:
         return by_key[0]
-    # 2. custom node name
+    # 2. A friendly label cannot shadow a canonical address. Match the whole
+    # qualified address so node IDs containing a dot work as well.
+    spelling = str(key).strip()
+    for address in (lambda s: f"{s.node_id}.{s.field}", lambda s: s.node_id):
+        hits = [s for s in inputs if _norm(address(s)) == k]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            exact = [s for s in hits if address(s) == spelling]
+            if len(exact) == 1:
+                return exact[0]
+            raise NanoodleError(
+                "input name %r is ambiguous — use one of: %s"
+                % (key, ", ".join("%s.%s" % (s.node_id, s.field) for s in hits)))
+    # 3. custom node name
     named = [s for s in inputs if s.node_name and _norm(s.node_name) == k]
     if named:
         if len(named) == 1:
             return named[0]
-        # Several inputs share the node name (e.g. llm prompt + optional system).
-        # Prefer the input whose ASSIGNED key is exactly this name (the PR #138
-        # flat-label input), then the node's single required input, before
-        # declaring ambiguity — otherwise the very key wf.inputs advertises
-        # would be unresolvable.
-        exact = [s for s in named if _norm(s.key) == k]
-        if len(exact) == 1:
-            return exact[0]
+        # Several inputs can share a node name (e.g. a prompt and an optional
+        # system message). Its sole required input is still a useful fallback.
         required = [s for s in named if not s.optional]
         if len(required) == 1:
             return required[0]
         raise NanoodleError(
             "input name %r is ambiguous — use one of: %s"
             % (key, ", ".join("%s.%s" % (s.node_id, s.field) for s in named)))
-    # 3. nodeId.field / bare nodeId
-    if "." in k:
-        nid, _, fld = k.partition(".")
-        hit = [s for s in inputs if _norm(s.node_id) == nid and _norm(s.field) == fld]
-        if len(hit) == 1:
-            return hit[0]
-    by_node = [s for s in inputs if _norm(s.node_id) == k]
-    if len(by_node) == 1:
-        return by_node[0]
-    if len(by_node) > 1:
-        raise NanoodleError(
-            "input name %r is ambiguous — use one of: %s"
-            % (key, ", ".join("%s.%s" % (s.node_id, s.field) for s in by_node)))
-    # 4. key / label / field name when unique
-    for attr in ("key", "label", "field"):
+    # 4. label / field name when unique
+    for attr in ("label", "field"):
         hit = [s for s in inputs if _norm(getattr(s, attr)) == k]
         if len(hit) == 1:
             return hit[0]
@@ -380,16 +424,36 @@ def resolve_input_key(inputs, key, graph):
 
 
 def resolve_setting_key(settings, key, graph):
-    k = _norm(key)
-    if "." in k:
-        # the dot-form head matches node id, custom name AND display name
-        # ("Writer.model" / "Speech.voice"), mirroring JS resolveSettingKey
-        nid, _, fld = k.partition(".")
-        nodes = [n for n in graph.nodes.values()
-                 if _norm(n.id) == nid
-                 or (n.name and _norm(n.name) == nid)
-                 or _norm(display_name(n)) == nid]
-        node_ids = set(n.id for n in nodes)
+    """Resolve canonical node settings before friendly names and bare fields."""
+    spelling = str(key).strip()
+    k = spelling.lower()
+    head, dot, field = spelling.rpartition(".")
+    if dot and head:
+        nid, fld = head.lower(), field.lower()
+        wired = dict.fromkeys(l.to_node for l in graph.links if _norm(l.to_port) == fld)
+        canonical = {s.node_id: s for s in settings if _norm(s.key) == k}
+        for node_id in wired:
+            if _norm(f"{node_id}.{fld}") == k:
+                canonical[node_id] = None
+        # Exact ID spelling disambiguates case variants. A wired canonical
+        # address still owns its key, even though it isn't advertised.
+        exact = [(node_id, spec) for node_id, spec in canonical.items() if str(node_id) == head]
+        addressed = exact or list(canonical.items())
+        if len(addressed) == 1:
+            _, spec = addressed[0]
+            if spec is None:
+                raise NanoodleError(
+                    "setting %r is wired — a link decides it upstream, it cannot be overridden" % key)
+            return spec
+        if addressed:
+            candidates = [spec.key if spec is not None else f"{node_id}.{fld} (wired)"
+                          for node_id, spec in addressed]
+            raise NanoodleError(
+                "setting name %r is ambiguous — use one of: %s" % (key, ", ".join(candidates)))
+
+        # Friendly dotted names remain valid when no canonical address owns
+        # this field ("Writer.model" / "Speech.voice").
+        node_ids = {n.id for n in graph.nodes.values() if _norm(display_name(n)) == nid}
         hit = [s for s in settings if s.node_id in node_ids and _norm(s.field) == fld]
         if len(hit) == 1:
             return hit[0]
@@ -397,13 +461,11 @@ def resolve_setting_key(settings, key, graph):
             raise NanoodleError(
                 "setting name %r is ambiguous — use one of: %s"
                 % (key, ", ".join(s.key for s in hit)))
-        # a real node.field that is wired gets a dedicated refusal
-        for node in nodes:
-            if any(l.to_node == node.id and _norm(l.to_port) == fld for l in graph.links):
-                raise NanoodleError(
-                    "setting %r is wired — a link decides it upstream, it cannot be overridden" % key)
+        if node_ids.intersection(wired):
+            raise NanoodleError(
+                "setting %r is wired — a link decides it upstream, it cannot be overridden" % key)
     named = [s for s in settings
-             if (s.node_name and _norm(s.node_name) == k) or _norm(s.key) == k]
+             if s.node_name and _norm(s.node_name) == k]
     if len(named) == 1:
         return named[0]
     if len(named) > 1:

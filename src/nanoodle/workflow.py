@@ -13,9 +13,12 @@ from concurrent.futures import FIRST_COMPLETED, Future, wait
 from .engine import Engine, disclose as _disclose
 from .branches import plan_branches
 from .decide import DecideGateClosed
+from .endpoint import endpoint_out_port
 from .errors import GatedOutputError, NanoodleError, RunError, UnsupportedNodeError
-from .graph import (NODE_TYPES, Node, classify_inbound, display_name,
-                    materialize, topo_order, wired_frames_floor)
+from .graph import (NODE_TYPES, Node, classify_inbound, competing_input_issues,
+                    display_name, locked_node, materialize, parse_graph_json,
+                    topo_order, unconditional_competing_input_issues,
+                    wire_issue, wired_frames_floor)
 from .iodef import (derive_inputs, derive_outputs, derive_settings,
                     resolve_input_key, resolve_setting_key)
 from .media import MEDIA_INLINE_MAX, MediaRef, make_data_url
@@ -178,15 +181,16 @@ class RunResult(object):
     def __getitem__(self, key):
         if key in self.outputs:
             return self.outputs[key]
+        normalized = str(key).strip().lower()
         for k in self.outputs:
-            if k.strip().lower() == str(key).strip().lower():
+            if str(k).strip().lower() == normalized:
                 return self.outputs[k]
-        gate = self._gated_outputs.get(str(key).strip().lower())
+        gate = self._gated_outputs.get(normalized)
         if gate is not None:
             raise GatedOutputError(
                 "output %r was skipped — the gate %r answered no, so it never ran "
                 "(see result.gated)" % (key, gate))
-        raise KeyError("no output %r — available: %s" % (key, ", ".join(sorted(self.outputs))))
+        raise KeyError("no output %r — available: %s" % (key, ", ".join(sorted(map(str, self.outputs)))))
 
     def get(self, key, default=None):
         try:
@@ -199,7 +203,7 @@ class RunResult(object):
 
     def __repr__(self):
         return "RunResult(outputs=%r, cost_usd=%r, errors=%d)" % (
-            sorted(self.outputs), self.cost_usd, len(self.errors))
+            sorted(self.outputs, key=str), self.cost_usd, len(self.errors))
 
 
 _MISSING = object()
@@ -268,13 +272,17 @@ class Workflow(object):
                     "for a pristine version"))
             return wf
         with open(src, "r", encoding="utf-8") as f:
-            return cls(json.load(f), **opts)
+            try:
+                data = f.read()
+            except UnicodeDecodeError as error:
+                raise NanoodleError("workflow file must be UTF-8 — invalid bytes at offset %d" % error.start) from error
+        return cls(parse_graph_json(data), **opts)
 
     @classmethod
     def from_dict(cls, data, **opts):
         """Accepts a parsed dict or a JSON string."""
         if isinstance(data, str):
-            data = json.loads(data)
+            data = parse_graph_json(data)
         return cls(data, **opts)
 
     # ---- public interface ---------------------------------------------------
@@ -317,11 +325,26 @@ class Workflow(object):
     # ---- run ----------------------------------------------------------------
 
     def run(self, inputs=None, settings=None, timeout=None, on_progress=None):
-        if timeout is not None and (isinstance(timeout, bool)
-                or not isinstance(timeout, (int, float))
-                or not math.isfinite(timeout) or timeout < 0):
-            raise NanoodleError("timeout must be a finite non-negative number of seconds or None")
+        if timeout is not None:
+            if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                    or not 0 <= timeout < math.inf):
+                raise NanoodleError("timeout must be a finite non-negative number of seconds or None")
+            if timeout > threading.TIMEOUT_MAX:
+                raise NanoodleError("timeout cannot exceed %s seconds on this platform"
+                                    % threading.TIMEOUT_MAX)
         graph = self._copy_graph()
+
+        # Reject invalid graphs before resolving inputs or starting any node.
+        for node in graph.nodes.values():
+            if node.type not in NODE_TYPES:
+                raise UnsupportedNodeError(
+                    node.id, node.type,
+                    "unknown node type '%s' (node %s '%s') — this workflow needs a newer "
+                    "library or the nanoodle browser app" % (node.type, node.id, display_name(node)))
+        for link in graph.links:
+            issue = wire_issue(graph, link)
+            if issue:
+                raise NanoodleError(issue)
 
         # Network nodes force the ~4 MB MEDIA_INLINE_MAX guard on user media
         # inputs (NanoGPT has no upload endpoint). Local-only graphs (resize /
@@ -340,7 +363,15 @@ class Workflow(object):
             explicit.add(id(spec))
         for key, value in (settings or {}).items():
             sspec = resolve_setting_key(self.settings, key, graph)
-            graph.node(sspec.node_id).fields[sspec.field] = value
+            target = graph.node(sspec.node_id)
+            if locked_node(target):
+                raise NanoodleError("setting %r targets locked node %s (%s)"
+                                    % (key, target.id, display_name(target)))
+            target.fields[sspec.field] = value
+
+        issues = unconditional_competing_input_issues(graph)
+        if issues:
+            raise NanoodleError(issues[0])
 
         # 2. backfill spec defaults into empty fields (play.html run() applies
         #    it.def — e.g. the llm default system prompt), then error on missing
@@ -364,32 +395,11 @@ class Workflow(object):
             raise NanoodleError("missing required input%s: %s"
                                 % ("s" if len(missing) > 1 else "", ", ".join(missing)))
 
-        # 3. fail fast BEFORE spending: unknown node types, API key
-        for node in graph.nodes.values():
-            tspec = NODE_TYPES.get(node.type)
-            if tspec is None:
-                raise UnsupportedNodeError(
-                    node.id, node.type,
-                    "unknown node type '%s' (node %s '%s') — this workflow needs a newer "
-                    "library or the nanoodle browser app" % (node.type, node.id, display_name(node)))
+        # 3. Require credentials before any paid request.
         if has_network and not self._api_key and self._payment is None:
             raise NanoodleError("no API key — pass api_key=, set the NANOGPT_API_KEY "
                                 "environment variable, or pass payment= for accountless "
                                 "x402 runs (this workflow calls NanoGPT)")
-
-        # 4. vframes: clamp fields.frames up to the highest wired frameK port
-        #    (wired_frames_floor). Persisted apps may still carry frames=1 with
-        #    frame3 wired — without this the frame3 consumer starves mid-run.
-        for node in graph.nodes.values():
-            if node.type != "vframes":
-                continue
-            floor = wired_frames_floor(graph, node.id)
-            try:
-                cur = int(node.fields.get("frames") or 1)
-            except (TypeError, ValueError):
-                cur = 1
-            if floor > cur:
-                node.fields["frames"] = floor
 
         order = topo_order(graph)  # raises on cycles, naming the cyclic nodes
         return self._execute(graph, order, timeout, on_progress)
@@ -481,7 +491,17 @@ class Workflow(object):
                 except Exception:
                     pass
 
-        engine = self._make_engine(progress)
+        def worker_progress(evt):
+            if not on_progress:
+                return
+            with lock:
+                if reports_closed or engine.cancelled():
+                    return
+            # An admitted callback can block. Never hold the reporting lock
+            # while it runs, so the scheduler can still time out and return.
+            progress(evt)
+
+        engine = self._make_engine(worker_progress)
         engine.catalog = self.catalog
         engine.set_run_deadline(deadline, timeout)
         gated = []   # closed ⚖️ Decide gates: [{node_id, name, message, yes, skipped}]
@@ -522,9 +542,16 @@ class Workflow(object):
         def exec_node(nid, inbound):
             # Honour deadline before starting (local media especially can be long).
             engine.check_cancel()
+            # A selected branch or source mode may leave a declared output absent.
+            inbound = [link for link in inbound
+                       if (runs[link.from_node].out or {}).get(link.from_port) is not None]
+            issues = competing_input_issues(inbound)
+            if issues:
+                raise NanoodleError(issues[0])
             node = graph.node(nid)
             name = display_name(node)
-            progress({"type": "node-start", "node_id": nid, "name": name})
+            worker_progress({"type": "node-start", "node_id": nid, "name": name})
+            engine.check_cancel()
             t0 = time.monotonic()
             inputs, overrides = classify_inbound(node, inbound)
             inp = {}
@@ -534,13 +561,18 @@ class Workflow(object):
             if overrides:
                 node = copy.deepcopy(node)
                 for port, (src, sport) in overrides.items():
-                    if node.type == "decide" and port == "branch":
-                        continue  # routing is authored in the graph
                     v = (runs[src].out or {}).get(sport)
-                    if v is None:
-                        continue  # play.html: if(v!=null) — a null upstream value
-                                  # leaves the typed field value in effect
                     node.fields[port] = v.url if isinstance(v, MediaRef) else v
+            if node.type == "vframes":
+                # The effective count can come from a wire. Apply the floor
+                # after overrides so a wired frame stays reachable.
+                floor = wired_frames_floor(graph, nid)
+                try:
+                    count = int(node.fields.get("frames") or 1)
+                except (TypeError, ValueError):
+                    count = 1
+                if count < floor:
+                    node = Node(node.id, node.type, {**node.fields, "frames": floor}, node.name)
             # Prompt length caps (see prompt_caps.py). Many image/video models reject an
             # over-long prompt at the route, and in a graph the prompt is WRITTEN by an
             # upstream LLM — so the caller has nothing to shorten. Trim it to fit rather
@@ -554,15 +586,20 @@ class Workflow(object):
                 record = {"node_id": nid, "name": name, "from": trimmed["from"],
                           "to": trimmed["to"], "cap": trimmed["cap"]}
                 with lock:
+                    engine.check_cancel()
                     if not reports_closed:
                         prompt_trims.append(record)
-                progress(dict(record, type="prompt-trimmed"))
+                worker_progress(dict(record, type="prompt-trimmed"))
+                engine.check_cancel()
                 _disclose(
                     "node %s: prompt trimmed %d -> %d characters — %s rejects prompts over %d"
                     % (nid, trimmed["from"], trimmed["to"],
                        node.fields.get("model"), trimmed["cap"]))
             try:
                 out = engine.run_node(node, inp, make_on_cost(nid))
+            except DecideGateClosed:
+                engine.check_cancel()
+                raise
             except NanoodleError as e:
                 # A prompt-length rejection is free (nothing was generated) and, once
                 # banked, preventable: the next run fits the prompt before sending. Say
@@ -573,6 +610,10 @@ class Workflow(object):
                         "%s — noted: nanoodle keeps this model's prompt inside that limit "
                         "from now on, so running again should succeed" % e) from e
                 raise
+            # Billing has already been recorded. A response that arrives after
+            # the deadline must not become a successful output because the
+            # scheduler was busy when the worker finished.
+            engine.check_cancel()
             return out, time.monotonic() - t0
 
         pool = _DaemonPool(max_workers=max(1, min(8, len(order))),
@@ -642,7 +683,8 @@ class Workflow(object):
                     continue
                 remaining = None
                 if deadline is not None:
-                    remaining = max(0.0, deadline - time.monotonic())
+                    # Absolute deadline arithmetic can round the initial wait up.
+                    remaining = min(timeout, max(0.0, deadline - time.monotonic()))
                 done, _ = wait(list(pending.keys()), timeout=remaining,
                                return_when=FIRST_COMPLETED)
                 if not done:
@@ -740,11 +782,14 @@ class Workflow(object):
                 gated_outputs[str(ospec.node_id).strip().lower()] = gname
                 continue   # a gate said no: not a failure, just no value
             if run is not None and (run.status == "done" or (run.status == "gated" and run.out)):
-                # ports[0] is the primary. Endpoint's port follows its mode
-                # (text / image / video / audio); vframes' first port is frame1.
+                # ports[0] is normally the primary. A Custom Endpoint can
+                # resolve another mode from its inputs after the run starts.
                 primary = (ospec.ports[0] if ospec.ports
                            else NODE_TYPES[ospec.type]["outputs"][0][0])
-                value = (run.out or {}).get(primary)
+                out = run.out or {}
+                if ospec.type == "endpoint":
+                    primary = endpoint_out_port(graph.node(ospec.node_id), emitted=out)[0]
+                value = out.get(primary)
                 outputs[ospec.key] = value
                 outputs[ospec.node_id] = value
             else:

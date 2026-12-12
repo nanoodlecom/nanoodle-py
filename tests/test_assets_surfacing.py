@@ -84,6 +84,18 @@ class ParseTest(unittest.TestCase):
         # assets JSON matches the JS stringify shape (no spaces)
         self.assertNotIn('": ', out["assets"])
 
+    def test_numbered_meshes_do_not_include_point_cloud_previews(self):
+        assets = _parse_status_assets({"output": {"model3d_assets": [
+            {"url": GLB}, {"url": DEPTH, "label": "point cloud preview"},
+            {"url": "https://cdn.example/second.gltf", "label": "Maillage détaillé"},
+            {"url": "https://cdn.example/third.glb"},
+        ]}})
+        out = _asset_outputs(_FakeEngine(), assets, GLB, "model3d")
+        self.assertEqual(out["model2"], assets[2]["url"])
+        self.assertEqual(out["model3"], assets[3]["url"])
+        self.assertNotIn("points", out)
+        self.assertIn("Maillage détaillé", out["assets"])
+
     def test_role_outputs_alphagen(self):
         out = _asset_outputs(_FakeEngine(), _parse_status_assets({"data": {"output": ALPHAGEN_OUT}}), PROXY, "video")
         self.assertEqual(out["matte"], MATTE)
@@ -112,6 +124,7 @@ class WorkflowTest(MockedTest):
         self.assertEqual(out["normals"].url, NORMALS)
         self.assertEqual(out["mask"].url, MASK)
         self.assertEqual(out["points"].url, PLY)
+        self.assertEqual(out["points"].suggested_extension(), "ply")
         self.assertEqual(len(json.loads(out["assets"])), 5)
 
     def test_vedit_alphagen_surfaces_matte_cutout(self):

@@ -21,8 +21,9 @@ Verified against /home/ntc/dev/nanoodlecom/nanoodle/index.html (editor). The �
 
 ## Loader semantics (applyGraphData, index.html:8815-8860) — REPLICATE THESE
 - Type alias: `audio` → `tts` (legacy).
-- Unknown node type → node silently skipped (library: keep node but error only if it must run — see DESIGN; simplest faithful behavior: drop unknown-type nodes AND their links, but surface a warning).
-- Links kept only if BOTH endpoints exist after node filtering.
+- Python requires each node record to be an object with a non-empty string or finite number ID and a non-empty string type. A malformed record stops loading with its position in the node list.
+- Python retains well-formed unknown node types for inspection and refuses to execute a graph containing them.
+- Python retains malformed wires for inspection and rejects a run if a wire names a missing endpoint node or an undeclared port.
 - Migration: links into a `music`/`tts` node with `to.port === "text"` are rewritten to `"prompt"`.
 - Media fields are `data:` URLs inline in `fields` (image/audio/video/mask). Share links may have them blanked to "".
 
@@ -52,7 +53,7 @@ field-port overrides the typed field value at run time.
 | ivideo | Image→Video | image:image | endframe:image | video:video | model, prompt, duration, aspect, resolution, modelOpts |
 | model3d | 3D model | image:image | — | model:model3d | model, prompt (image and/or text, from the model's modalities) |
 | vedit | Video edit | video:video | — | video:video | model, prompt, resolution, modelOpts |
-| vframes | Video→frames | video:video | — | frame1..frameN:image (dynamic, fields.frames) | frames(1-12), gap, dir(end\|start) (LOCAL) |
+| vframes | Video→frames | video:video | — | frame1..frameN:image (dynamic, fields.frames) | frames(1-48), gap, dir(end\|start) (LOCAL) |
 | combine | Combine videos | — | clip1..:video | video:video | dedup (LOCAL) |
 | soundtrack | Soundtrack | video:video, audio:audio | — | video:video | loop (LOCAL) |
 | lipsync | Avatar/lipsync | image:image, audio:audio | — | video:video | model, prompt, resolution, modelOpts |
