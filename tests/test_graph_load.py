@@ -211,6 +211,8 @@ class SourceWireTest(unittest.TestCase):
             "slice-3d": ("sheet", "layout", "image"),
             "sprite-stack-render": ("video",),
             "vframes": ("frame1", "frame48"),
+            "model3d": ("model", "model2", "model10", "points", "depth", "assets"),
+            "vedit": ("matte", "cutout", "assets"),
         }
         for node_type, ports in possible_ports.items():
             for port in ports:

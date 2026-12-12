@@ -72,14 +72,14 @@ NODE_TYPES = {
     "decide":     {"title": "Decide",           "outputs": [("text", "text"), ("image", "image")],
                    "extra_source_ports": ("decision", "yes", "no"),
                    "static": ["text"], "dynamic": [IMG_PORT_RE], "network": True},
-    "tvideo":     {"title": "Text→Video",       "outputs": [("video", "video")],
+    "tvideo":     {"title": "Text→Video",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
                    "dynamic": [REF_PORT_RE], "network": True},
-    "ivideo":     {"title": "Image→Video",      "outputs": [("video", "video")],
+    "ivideo":     {"title": "Image→Video",      "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
                    "static": ["image", "endframe"], "network": True},
     # 🧊 3D: image + model ports are static; prompt is a field override. Output is a GLB.
-    "model3d":    {"title": "3D model",         "outputs": [("model", "model3d")],
+    "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("assets", "text")],
                    "static": ["image", "model"], "network": True},
-    "vedit":      {"title": "Video edit",       "outputs": [("video", "video")],
+    "vedit":      {"title": "Video edit",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
                    "static": ["video", "keyframe"], "network": True},
     "vframes":    {"title": "Video → frames",   "outputs": [("frame1", "image")],
                    "static": ["video"]},
@@ -259,6 +259,8 @@ def source_wire_issue(source, link):
     port = link.from_port
     if (any(name == port for name, _ in spec["outputs"])
             or port in spec.get("extra_source_ports", ())
+            or (source.type == "model3d" and isinstance(port, str)
+                and re.fullmatch(r"model(?:[2-9]|[1-9][0-9]+)", port))
             or (source.type == "vframes" and isinstance(port, str) and port in _FRAME_PORT_INDEX)):
         return None
     return ('%s uses undeclared source port "%s" on %s'
@@ -321,6 +323,10 @@ def unconditional_competing_input_issues(graph):
 
     def guaranteed(link):
         source_type = graph.node(link.from_node).type
+        if source_type == "model3d" and link.from_port != "model":
+            return False
+        if source_type in ("tvideo", "ivideo", "vedit") and link.from_port != "video":
+            return False
         # Endpoint output follows its route; indexed extraction can yield fewer frames.
         return (link.to_node not in maybe_skipped and source_type not in ("endpoint", "vframes")
                 and link.from_port not in _OPTIONAL_OUTPUTS.get(source_type, ()))
