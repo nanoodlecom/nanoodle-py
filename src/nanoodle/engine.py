@@ -624,8 +624,10 @@ class Engine(object):
                                 timeout=timeout)
 
     def _media_ref(self, url, mime=None):
+        # An injected HTTP transport must also own saves. Only the default
+        # transport can stream directly through urllib.
         return MediaRef(url, mime=mime, fetcher=self.fetch_media,
-                        downloader=self.download_media)
+                        downloader=self.download_media if self.http is default_http else None)
 
     def resolve_content_url(self, url):
         """Resolve NanoGPT content paths before chaining video, without CDN auth.

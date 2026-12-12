@@ -101,13 +101,29 @@ def _content_length(resp):
     raw = resp.getheader("Content-Length")
     if raw is None:
         return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return None
+    if not re.fullmatch(r"[0-9]+", raw.strip()):
+        raise HttpBodyReadError("could not read HTTP response body (bad Content-Length)")
+    return int(raw)
 
 
-def _stream_body(resp, out):
+def _resume_span(resp, received, expected_total, validator):
+    """Validate a 206 before appending, even if the edge omitted a length."""
+    match = _CONTENT_RANGE_RE.fullmatch(resp.getheader("Content-Range") or "")
+    if not received or not match:
+        raise HttpBodyReadError("could not read HTTP response body (bad Content-Range)")
+    start, end = int(match[1]), int(match[2])
+    total = expected_total if match[3] == "*" else int(match[3])
+    size = end - start + 1
+    if (start != received or size <= 0 or total is None or end >= total
+            or (expected_total is not None and total != expected_total)
+            or _content_length(resp) not in (None, size)):
+        raise HttpBodyReadError("could not read HTTP response body (inconsistent Content-Range)")
+    if validator and resp.getheader(validator[0]) not in (None, validator[1]):
+        raise HttpBodyReadError("could not resume download (media changed)")
+    return size, total
+
+
+def _stream_body(resp, out, expected):
     """Copy a response body to the file object `out` in chunks.
 
     Returns (bytes_written, error): error is None when the body arrived
@@ -119,7 +135,6 @@ def _stream_body(resp, out):
     stream that ends early raises IncompleteRead from read(); its partial
     payload is banked before returning.
     """
-    expected = _content_length(resp)
     total = 0
     while True:
         try:
@@ -135,6 +150,8 @@ def _stream_body(resp, out):
             return total, err
         if not chunk:
             break
+        if expected is not None and total + len(chunk) > expected:
+            raise HttpBodyReadError("could not read HTTP response body (excess data)")
         out.write(chunk)
         total += len(chunk)
     if expected is not None and total != expected:
@@ -162,6 +179,8 @@ def download_to_file(url, path, headers=None, timeout=None,
     a partial one. Returns the response Content-Type ("" if absent).
     Error text never carries the URL's query string (it may hold tokens).
     """
+    if attempts < 1:
+        raise ValueError("attempts must be positive")
     if sleep is None:
         sleep = time.sleep
     dest_dir = os.path.dirname(os.path.abspath(path))
@@ -171,54 +190,19 @@ def download_to_file(url, path, headers=None, timeout=None,
     received = 0          # bytes banked in tmp_path
     expected_total = None  # full body size, once any response declares it
     ctype = ""
+    validator = None
     last_error = None
     stalled = 0
     try:
         for attempt in range(1, attempts + 1):
             before = received
-            gained = False
+            req = urllib.request.Request(url, method="GET", headers=headers or {})
+            if received:
+                req.add_header("Range", "bytes=%d-" % received)
+                if validator:
+                    req.add_header("If-Range", validator[1])
             try:
-                req = urllib.request.Request(url, method="GET")
-                for k, v in (headers or {}).items():
-                    req.add_header(k, v)
-                if received:
-                    req.add_header("Range", "bytes=%d-" % received)
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    if not ctype:
-                        ctype = resp.headers.get("Content-Type") or ""
-                    base = received
-                    mode = "ab"
-                    if received and resp.status == 206:
-                        m = _CONTENT_RANGE_RE.match(
-                            resp.headers.get("Content-Range") or "")
-                        if m is None or int(m.group(1)) != received:
-                            # A slice we cannot place: unusable body.
-                            last_error = HttpBodyReadError(
-                                "could not read HTTP response body "
-                                "(bad Content-Range)")
-                            base = None
-                        elif m.group(3) != "*":
-                            expected_total = int(m.group(3))
-                    elif received:
-                        # Range ignored (or a redirect lost it): this body
-                        # restarts the file — take it from byte zero.
-                        base = 0
-                        mode = "wb"
-                        expected_total = _content_length(resp)
-                    else:
-                        expected_total = _content_length(resp)
-                    if base is not None:
-                        with open(tmp_path, mode) as out:
-                            written, err = _stream_body(resp, out)
-                        received = base + written
-                        gained = received > before
-                        if err is None and (expected_total is None
-                                            or received >= expected_total):
-                            os.replace(tmp_path, path)
-                            tmp_path = None
-                            return ctype
-                        last_error = err or HttpBodyReadError(
-                            "could not read HTTP response body")
+                response = urllib.request.urlopen(req, timeout=timeout)
             except urllib.error.HTTPError as e:
                 status = e.code
                 e.close()
@@ -232,7 +216,36 @@ def download_to_file(url, path, headers=None, timeout=None,
                 reason = getattr(e, "reason", e)
                 last_error = NanoodleError("could not reach %s (%s)"
                                            % (url.split("?")[0], reason))
-            if gained:
+            else:
+                # Keep disk errors outside the network retry handler.
+                with response as resp:
+                    if resp.status == 206:
+                        span, expected_total = _resume_span(
+                            resp, received, expected_total, validator)
+                    elif resp.status == 200:
+                        # A server ignoring Range or replacing a changed
+                        # object sends a fresh full representation.
+                        received = 0
+                        span = expected_total = _content_length(resp)
+                        ctype = resp.getheader("Content-Type") or ""
+                        etag = resp.getheader("ETag")
+                        modified = resp.getheader("Last-Modified")
+                        validator = None
+                        if etag and etag.startswith('"'):
+                            validator = ("ETag", etag)
+                        elif modified:
+                            validator = ("Last-Modified", modified)
+                    else:
+                        raise NanoodleError("could not download media (%s)" % resp.status)
+                    with open(tmp_path, "ab" if received else "wb") as out:
+                        written, err = _stream_body(resp, out, span)
+                    received += written
+                    if err is None and (expected_total is None or received == expected_total):
+                        os.replace(tmp_path, path)
+                        tmp_path = None
+                        return ctype
+                    last_error = err or HttpBodyReadError("could not read HTTP response body")
+            if received > before:
                 stalled = 0
             else:
                 stalled += 1

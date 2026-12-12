@@ -6,16 +6,19 @@ HttpBodyReadError from the CDN. A paid generation's output must survive a
 flaky download.
 """
 
+import io
 import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tests._util import MockedTest
 
 from nanoodle import MediaRef, NanoodleError
-from nanoodle.transport import HttpBodyReadError, download_to_file
+from nanoodle.engine import Engine
+from nanoodle.transport import HttpBodyReadError, HttpResponse, download_to_file
 
 PAYLOAD = (b"\x00\x00\x00\x18ftypmp42" + bytes(range(256)) * 3000)  # ~768 KB
 
@@ -107,7 +110,58 @@ def _leftovers(directory):
     return [n for n in os.listdir(directory) if n.endswith(".part")]
 
 
+class _Response(io.BytesIO):
+    def __init__(self, body, status=200, **headers):
+        super().__init__(body)
+        self.status = status
+        self.headers = headers
+
+    def getheader(self, name):
+        return self.headers.get(name)
+
+
 class DownloadToFileTest(unittest.TestCase):
+    def test_bad_range_never_replaces_existing_file(self):
+        # A partial response must describe exactly the bytes being appended.
+        for headers in [
+            {"Content-Range": "bytes 2-4/5"},             # total changed
+            {"Content-Range": "bytes 2-4/6"},             # wrong span
+            {"Content-Range": "bytes 2-5/6 trailing"},    # malformed
+            {"Content-Range": "bytes 2-5/6", "ETag": '"new"'},
+        ]:
+            first = _Response(b"ab", **{"Content-Length": "6", "ETag": '"old"'})
+            last = _Response(b"cdef", 206, **{"Content-Length": "4", **headers})
+            with self.subTest(headers=headers), tempfile.TemporaryDirectory() as d, \
+                    patch("urllib.request.urlopen", side_effect=[first, last]):
+                dest = os.path.join(d, "existing")
+                with open(dest, "wb") as f:
+                    f.write(b"old")
+                with self.assertRaises(HttpBodyReadError):
+                    download_to_file("https://cdn.example/x", dest, attempts=2, backoff=0)
+                with open(dest, "rb") as f:
+                    self.assertEqual(f.read(), b"old")
+                self.assertEqual(_leftovers(d), [])
+
+    def test_range_restart_uses_new_type_and_if_range(self):
+        first = _Response(b"ab", **{"Content-Length": "6", "Content-Type": "video/mp4", "ETag": '"old"'})
+        replacement = _Response(b"new", **{"Content-Length": "3", "Content-Type": "video/webm", "ETag": '"new"'})
+        with tempfile.TemporaryDirectory() as d, \
+                patch("urllib.request.urlopen", side_effect=[first, replacement]) as request:
+            dest = os.path.join(d, "result")
+            self.assertEqual(download_to_file("https://cdn.example/x", dest, backoff=0), "video/webm")
+            self.assertEqual(request.call_args.args[0].get_header("If-range"), '"old"')
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"new")
+
+    def test_unsolicited_partial_response_cannot_land(self):
+        partial = _Response(b"cdef", 206, **{"Content-Length": "4", "Content-Range": "bytes 2-5/6"})
+        with tempfile.TemporaryDirectory() as d, patch("urllib.request.urlopen", return_value=partial):
+            dest = os.path.join(d, "result")
+            with self.assertRaises(HttpBodyReadError):
+                download_to_file("https://cdn.example/x", dest, attempts=1)
+            self.assertFalse(os.path.exists(dest))
+            self.assertEqual(_leftovers(d), [])
+
     def test_mid_body_drop_resumes_and_lands_whole(self):
         # Each of the first two responses delivers only 150 KB before the
         # connection drops; the download must RESUME from the banked offset
@@ -159,6 +213,21 @@ class DownloadToFileTest(unittest.TestCase):
 
 
 class MediaRefSaveTest(unittest.TestCase):
+    def test_engine_save_respects_injected_http(self):
+        def http(method, url, **kwargs):
+            self.assertEqual(method, "GET")
+            self.assertEqual(url, "https://cdn.example/x")
+            return HttpResponse(200, {"Content-Type": "video/mp4"}, b"custom")
+
+        engine = Engine("test", "https://example.test", http=http)
+        ref = engine._media_ref("https://cdn.example/x")
+        with tempfile.TemporaryDirectory() as d, \
+                patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network")):
+            dest = ref.save(os.path.join(d, "result"))
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"custom")
+        self.assertEqual(ref.mime, "video/mp4")
+
     def test_save_prefers_downloader_and_fills_mime(self):
         calls = []
 
