@@ -1,7 +1,7 @@
 """Optional local renderer. The scene and Three.js assets match nanoodle-js.
 
-The scene gets the model and its code through an intercepted browser context.
-There is no web server, CDN or provider request from the renderer.
+Only bundled scene code loads through the intercepted browser context. Chromium
+reads the model as a local file. No web server, CDN or provider is involved.
 """
 import base64
 import json
@@ -106,6 +106,15 @@ def _check_model(data):
         raise NanoodleError("Render 3D needs a GLB or self-contained glTF model") from error
 
 
+def _serve_asset(route):
+    path = route.request.url.removeprefix(_ORIGIN)
+    if route.request.method == "GET" and path in _FILES:
+        mime = "text/html" if path == "scene.html" else "text/javascript"
+        route.fulfill(path=_ASSETS / path, content_type=mime)
+    else:
+        route.abort()
+
+
 def render(url, fields, *, fetcher, cancel_check, deadline):
     scene, fps, duration, frames = _plan(fields)
     limit = time.monotonic() + 120
@@ -122,26 +131,22 @@ def render(url, fields, *, fetcher, cancel_check, deadline):
     data = _url_bytes(url, fetcher)
     _check_model(data)
 
-    def serve(route):
-        path = route.request.url.removeprefix(_ORIGIN)
-        if route.request.method == "GET" and path == "model.glb":
-            route.fulfill(body=data, content_type="model/gltf-binary")
-        elif route.request.method == "GET" and path in _FILES:
-            mime = "text/html" if path == "scene.html" else "text/javascript"
-            route.fulfill(path=_ASSETS / path, content_type=mime)
-        else:
-            route.abort()
-
     with _playwright() as pw, tempfile.TemporaryDirectory(prefix="nanoodle-render-") as tmp:
+        # Playwright encodes even path-based route responses as base64. Sending
+        # a 25 MB GLB that way can use the entire render deadline before frame 1.
+        model = Path(tmp) / "model.glb"
+        model.write_bytes(data)
+        del data
         from playwright.sync_api import Error as BrowserError
         try:
             browser = pw.chromium.launch(executable_path=_browser(pw), headless=True,
                                          args=["--enable-unsafe-swiftshader"], timeout=remaining_ms())
             try:
                 context = browser.new_context(service_workers="block")
-                context.route("**/*", serve)
+                context.route("**/*", _serve_asset)
                 page = context.new_page()
-                page.goto(_ORIGIN + "scene.html", timeout=remaining_ms())
+                page.goto(_ORIGIN + "scene.html#local-file", timeout=remaining_ms())
+                page.locator("#model-file").set_input_files(model, timeout=remaining_ms())
                 page.wait_for_function("() => window.__render3d?.ready || window.__render3d?.error",
                                        timeout=remaining_ms())
                 if page.evaluate("window.__render3d.error"):
