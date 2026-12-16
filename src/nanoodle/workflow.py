@@ -125,6 +125,20 @@ class _DaemonPool(object):
                 t.join()
 
 
+def _spent_usd(usd):
+    """True when a reported cost is money spent: a finite, non-negative number.
+
+    A run can only spend, so a negative, NaN or infinite figure is unknown
+    rather than a refund that would lower the run total.
+    """
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)):
+        return False
+    try:
+        return math.isfinite(usd) and usd >= 0
+    except OverflowError:   # an int too large for a float is no figure a provider sends
+        return False
+
+
 def _note_payment(run, payment):
     """Name an unredeemed x402 deposit in a node's error message.
 
@@ -254,15 +268,18 @@ class Workflow(object):
         fragment links decode offline; only fragment-less short links touch the
         network (redirect-header reads, no credentials attached).
 
-        Share options ``opener`` (injectable redirect hook) and ``max_hops``
-        are consumed here and never reach the constructor.
+        Share options ``opener`` (injectable redirect hook), ``max_hops``,
+        ``follow_short_links`` and ``salvage`` (see ``decode_share_url``) are
+        consumed here and never reach the constructor.
         """
         if is_share_ref(src):
+            # follow_short_links and salvage are taken here too: passed on to
+            # the constructor, they were refused only after a short link had
+            # been fetched.
             share_opts = {}
-            if "opener" in opts:
-                share_opts["opener"] = opts.pop("opener")
-            if "max_hops" in opts:
-                share_opts["max_hops"] = opts.pop("max_hops")
+            for name in ("opener", "max_hops", "follow_short_links", "salvage"):
+                if name in opts:
+                    share_opts[name] = opts.pop(name)
             decoded = decode_share_url(src, **share_opts)
             wf = cls(decoded["graph"], **opts)
             if decoded.get("recovered"):
@@ -305,15 +322,20 @@ class Workflow(object):
             self._settings = derive_settings(self.graph)
         return self._settings
 
-    def estimate(self, catalogs=None):
+    def estimate(self, catalogs=None, strict=False):
         """USD forecast for one run, from a caller-supplied catalog. Nothing is fetched.
 
-        ``catalogs`` defaults to the catalog passed at construction. Image prices
-        are exact; chat, video, audio and 3D are estimates. Local nodes are free.
-        An untouched video audio switch is priced at the catalog default.
+        ``catalogs`` defaults to the catalog passed at construction. Each billable
+        node is in ``items`` with the basis of its price: "catalog" when the
+        catalog prices exactly what the run requests, "guess" (with
+        ``guesses`` saying why) when the estimate had to assume something.
+        ``strict=True`` counts guessed nodes as unpriced instead, for a server
+        that charges strangers. Local nodes are free. An untouched video audio
+        switch is priced at the catalog default.
         """
         from .estimate import estimate_graph_cost
-        return estimate_graph_cost(self.graph, self.catalog if catalogs is None else catalogs)
+        return estimate_graph_cost(self.graph, self.catalog if catalogs is None else catalogs,
+                                   strict=strict)
 
     def check_balance(self):
         """Optional helper: POST /api/check-balance -> usd balance (float)."""
@@ -534,12 +556,14 @@ class Workflow(object):
                     if reports_closed:
                         return
                     cost["any"] = True
-                    if usd is None:
-                        cost["exact"] = False
-                    else:
+                    # A host can report costs through its own hooks, so the total
+                    # checks them too: only a finite, non-negative figure is money spent.
+                    if _spent_usd(usd):
                         cost["total"] += usd
                         run = runs[nid]
                         run.cost_usd = (run.cost_usd or 0.0) + usd
+                    else:
+                        cost["exact"] = False
                     if balance is not None:
                         cost["balance"] = balance
             return on_cost

@@ -26,8 +26,11 @@ import zlib
 from urllib.parse import urljoin
 
 from .errors import NanoodleError
+from .unset import js_trim
 
-_URL_RE = re.compile(r"^https?://", re.I)
+# ASCII only when ignoring case, as in JavaScript: without re.ASCII the long s
+# ("ſ") matches "s", so "httpſ://…" passed for a link and a short link was fetched.
+_URL_RE = re.compile(r"^https?://", re.I | re.ASCII)
 _FRAG_RE = re.compile(r"^#?(ga|[gja])=")
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -55,7 +58,10 @@ def _parse_json(text, what):
     import json
     try:
         return json.loads(text)
-    except ValueError:
+    # Python's parser recurses once per nesting level, so a link nested a few
+    # thousand levels deep raises RecursionError. No graph is that deep: it is
+    # refused like any other text that is not a graph's JSON.
+    except (ValueError, RecursionError):
         raise NanoodleError(
             "share link: %s payload decoded but is not valid JSON — the link may be truncated"
             % what)
@@ -128,31 +134,83 @@ def _gunzip_lax(buf):
     return data or None
 
 
-def _match_bracket(text, i):
+# The next character that can change the scan's state, outside a string and inside one.
+_SCAN_OUT_RE = re.compile(r'[\[\]{}"]')
+_SCAN_IN_RE = re.compile(r'["\\]')
+_SCAN_OUT_STOPS = frozenset('[]{}"')
+_SPACES_RE = re.compile(r"\s*")
+
+
+def _match_bracket(text, i, budget):
     """Index of the bracket closing text[i] (a "[" or "{"), string-aware; -1
-    when unbalanced."""
-    if i >= len(text) or text[i] not in "[{":
+    when unbalanced, -2 when the scan budget ran out first. Every character
+    scanned is taken from ``budget[0]``, except one escaped by a backslash.
+
+    A run of characters that cannot change the scan (spaces, string content)
+    is jumped with a regex rather than stepped through in Python, which would
+    make a link that inflates to megabytes of spaces cost seconds. The budget
+    is charged with the characters jumped, so it runs out exactly where a
+    step-by-step scan's would. It is settled where the scan stops, since only
+    there can the outcome change; the pass that runs out finishes first, so
+    the work is at most one pass more than the budget, still linear."""
+    n = len(text)
+    if i >= n or text[i] not in "[{":
         return -1
+    left = budget[0]
+    escaped = 0
     depth = 0
     in_str = False
     j = i
-    while j < len(text):
+    while j < n:
         c = text[j]
         if in_str:
             if c == "\\":
-                j += 1
+                if j + 1 < n:
+                    escaped += 1
+                j += 2
             elif c == '"':
                 in_str = False
-        elif c == '"':
+                j += 1
+            else:
+                # One ordinary character is cheaper to step over than to search past.
+                j += 1
+                if j < n and text[j] != '"' and text[j] != "\\":
+                    m = _SCAN_IN_RE.search(text, j)
+                    j = n if m is None else m.start()
+            continue
+        if c == '"':
             in_str = True
-        elif c in "[{":
+        elif c == "[" or c == "{":
             depth += 1
-        elif c in "]}":
+        elif c == "]" or c == "}":
             depth -= 1
             if not depth:
-                return j
+                return _settle_scan(budget, left, j - i + 1 - escaped, j)
+        else:
+            j += 1
+            if j < n and text[j] not in _SCAN_OUT_STOPS:
+                m = _SCAN_OUT_RE.search(text, j)
+                j = n if m is None else m.start()
+            continue
         j += 1
-    return -1
+    return _settle_scan(budget, left, n - i - escaped, -1)
+
+
+def _settle_scan(budget, left, scanned, result):
+    """Charge ``scanned`` characters to the budget; -2 when it had fewer left."""
+    if scanned > left:
+        budget[0] = min(left, 0) - 1
+        return -2
+    budget[0] = left - scanned
+    return result
+
+
+# Each occurrence of the key is tried in turn, and a damaged one can scan to
+# the end of the text. A link that repeats the key thousands of times would
+# then cost the square of its length (a 600-character link stalled a server
+# for seconds), so all attempts together may scan only this many times the
+# text. An honest damaged link needs one or two scans.
+SALVAGE_SCANS = 4
 
 
 def _extract_json_value(text, key):
@@ -160,27 +218,27 @@ def _extract_json_value(text, key):
     when no occurrence parses."""
     import json
     needle = '"%s"' % key
+    budget = [SALVAGE_SCANS * len(text) + 1024]
     frm = 0
     while True:
         at = text.find(needle, frm)
         if at == -1:
             return None
         frm = at + 1
-        j = at + len(needle)
-        while j < len(text) and text[j].isspace():
-            j += 1
+        # \s is the str.isspace() set; matched in one call, not a character at a time.
+        j = _SPACES_RE.match(text, at + len(needle)).end()
         if j >= len(text) or text[j] != ":":
             continue
-        j += 1
-        while j < len(text) and text[j].isspace():
-            j += 1
-        end = _match_bracket(text, j)
+        j = _SPACES_RE.match(text, j + 1).end()
+        end = _match_bracket(text, j, budget)
+        if end == -2:
+            return None
         if end == -1:
             continue
         try:
             return json.loads(text[j:end + 1])
-        except ValueError:
-            continue  # damaged here — try the next occurrence
+        except (ValueError, RecursionError):
+            continue  # damaged (or nested too deep to parse) here — try the next occurrence
 
 
 def _salvage_graph(text):
@@ -198,7 +256,7 @@ def _lax_text(data):
     return data.decode("utf-8", errors="replace") if data else None
 
 
-def decode_share_fragment(fragment):
+def decode_share_fragment(fragment, salvage=True):
     """Decode a share fragment ("#g=…", "g=…", "#a=…", …) to its graph.
 
     Returns a dict ``{"graph": dict, "kind": "g"|"j"|"a", "app": dict|None}``.
@@ -207,7 +265,15 @@ def decode_share_fragment(fragment):
     apps). A damaged link whose graph was salvaged best-effort additionally
     carries ``"recovered": True`` (nodes + links only — cosmetic editor state
     is dropped); warn the user and suggest re-copying the link.
+
+    ``salvage=False`` decodes strictly: a payload that is not valid gzip and
+    JSON is refused instead of salvaged. A server that reads links from
+    strangers should pass it; damaged links are a feature for people pasting
+    their own links, not for anonymous input.
     """
+    # Only True, or leaving the option out, salvages: a "false" or 0 read from
+    # a server's configuration must not quietly turn salvage back on.
+    salvage = salvage is True
     f = str(fragment)
     if f.startswith("#"):
         f = f[1:]
@@ -224,6 +290,8 @@ def decode_share_fragment(fragment):
             return {"graph": _parse_json(text, "#g="), "kind": "g", "app": None}
         except NanoodleError as e:
             strict_err = e
+        if not salvage:
+            raise strict_err
         if text is None:
             text = _lax_text(_gunzip_lax(buf))
         graph = _salvage_graph(text)
@@ -235,6 +303,8 @@ def decode_share_fragment(fragment):
         try:
             return {"graph": _parse_json(text, "#j="), "kind": "j", "app": None}
         except NanoodleError as e:
+            if not salvage:
+                raise e
             graph = _salvage_graph(text)
             if not graph:
                 raise e
@@ -242,6 +312,7 @@ def decode_share_fragment(fragment):
     if f.startswith("a="):
         tag = f[2:]
         strict_err = None
+        json_text = None
         if tag[:1] == "u":
             json_text = _b64url_to_bytes(tag[1:], "#a=u").decode("utf-8", errors="replace")
         else:
@@ -250,7 +321,8 @@ def decode_share_fragment(fragment):
                 json_text = _gunzip_text(buf, "#a=")
             except NanoodleError as e:
                 strict_err = e
-                json_text = _lax_text(_gunzip_lax(buf))
+                if salvage:
+                    json_text = _lax_text(_gunzip_lax(buf))
         if strict_err is None:
             try:
                 payload = _parse_json(json_text, "#a=")
@@ -268,6 +340,10 @@ def decode_share_fragment(fragment):
                 if isinstance(lang, str) and lang:
                     app["lang"] = lang
                 return {"graph": payload["graph"], "kind": "a", "app": app}
+        # A payload that parsed to null has no graph; there is no parse error to report.
+        no_graph = strict_err or NanoodleError("share link: #a= app payload has no graph in it")
+        if not salvage:
+            raise no_graph
         # salvage: the app payload nests its graph — prefer the intact "graph"
         # object, else its nodes/links
         nested = _extract_json_value(json_text, "graph") if json_text else None
@@ -276,7 +352,7 @@ def decode_share_fragment(fragment):
         else:
             graph = _salvage_graph(json_text)
         if not graph:
-            raise strict_err
+            raise no_graph
         return {"graph": graph, "kind": "a", "app": {"has_files": False}, "recovered": True}
     raise NanoodleError(
         'share link: no #g=/#j=/#a= fragment found in "%s"' % fragment)
@@ -285,6 +361,28 @@ def decode_share_fragment(fragment):
 def _fragment_of(url):
     i = url.find("#")
     return None if i == -1 else url[i:]
+
+
+def share_fragment_of(ref):
+    """The share fragment ``decode_share_url`` reads from ``ref`` without any
+    network request, or None when it would resolve ``ref`` as a short link.
+
+    This is the one fragment rule; a caller that must never fetch should test
+    with it (or pass ``follow_short_links=False``) rather than with its own
+    pattern. A bare #g=/#j=/#a= fragment counts, and so does an http(s) URL
+    whose FIRST "#" starts one: "…/x##g=…" and "…/x#y#g=…" are short links,
+    not share links.
+    """
+    if ref is None:
+        return None
+    # Trimmed as JavaScript trims, so both libraries read the same fragment
+    # from the same text: str.strip() also drops \x1c-\x1f and \x85 but keeps
+    # a leading byte order mark.
+    s = js_trim(str(ref))
+    if not _URL_RE.match(s):
+        return s if _FRAG_RE.match(s) else None
+    frag = _fragment_of(s)
+    return frag if frag and _FRAG_RE.match(frag) else None
 
 
 def _default_opener(url):
@@ -310,7 +408,7 @@ def _default_opener(url):
         raise NanoodleError("share link: could not resolve %s: %s" % (url, e))
 
 
-def decode_share_url(ref, opener=None, max_hops=5):
+def decode_share_url(ref, opener=None, max_hops=5, follow_short_links=True, salvage=True):
     """Decode any nanoodle share reference — a full URL, a bare fragment, or a
     shortener link (da.gd/TinyURL/…) whose redirect target carries the fragment.
 
@@ -318,22 +416,38 @@ def decode_share_url(ref, opener=None, max_hops=5):
     http(s) URLs trigger reads, and those are redirect-header reads with no
     credentials attached (the codec never sees an API key by construction).
 
+    A server decoding links from strangers should pass
+    ``follow_short_links=False``. Resolving a short link makes the caller's
+    process request whatever URL the link names, and then follow its
+    redirects, so the link is refused (``code`` "short-link") before any
+    request. ``salvage=False`` is passed on to ``decode_share_fragment``.
+
     ``opener`` is an injectable hook ``opener(url) -> (status, location)`` used
     for the redirect reads (tests stub it; production uses urllib). Returns a
     dict ``{"graph", "kind", "app", "url"}``.
     """
-    s = str(ref).strip()
+    # Trimmed as share_fragment_of trims, so a link it calls a short link is
+    # the one fetched here.
+    s = js_trim(str(ref))
     if not _URL_RE.match(s):
-        result = decode_share_fragment(s)
+        result = decode_share_fragment(s, salvage=salvage)
         result["url"] = s
         return result
 
     url = s
-    frag = _fragment_of(url)
-    if frag and _FRAG_RE.match(frag):
-        result = decode_share_fragment(frag)
+    frag = share_fragment_of(url)
+    if frag:
+        result = decode_share_fragment(frag, salvage=salvage)
         result["url"] = url
         return result
+
+    # Only True, or leaving the option out, follows short links (as for salvage).
+    if follow_short_links is not True:
+        err = NanoodleError(
+            'share link: this link has no #g=, #j= or #a= fragment right after its first "#", '
+            "and short links are not followed here; pass the full share link instead")
+        err.code = "short-link"
+        raise err
 
     # No fragment on the URL itself → treat it as a short link and follow
     # redirects by hand: fragments ride in the Location header, which automatic
@@ -348,9 +462,9 @@ def decode_share_url(ref, opener=None, max_hops=5):
                 "open it in a browser and share the long nanoodle.com URL instead"
                 % (url, status))
         url = urljoin(url, loc)
-        hop_frag = _fragment_of(url)
-        if hop_frag and _FRAG_RE.match(hop_frag):
-            result = decode_share_fragment(hop_frag)
+        hop_frag = share_fragment_of(url)
+        if hop_frag:
+            result = decode_share_fragment(hop_frag, salvage=salvage)
             result["url"] = url
             return result
     raise NanoodleError(

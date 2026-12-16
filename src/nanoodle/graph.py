@@ -468,15 +468,20 @@ def topo_order(graph):
             down[l.from_node].append(l.to_node)
     queue = [nid for nid in ids if indeg[nid] == 0]
     order = []
-    while queue:
-        nid = queue.pop(0)
+    # Read the queue by index: pop(0) and a list membership test made large
+    # graphs quadratic.
+    head = 0
+    while head < len(queue):
+        nid = queue[head]
+        head += 1
         order.append(nid)
         for d in down[nid]:
             indeg[d] -= 1
             if indeg[d] == 0:
                 queue.append(d)
     if len(order) != len(ids):
-        cyclic = sorted(nid for nid in ids if nid not in order)
+        sorted_ids = set(order)
+        cyclic = sorted(nid for nid in ids if nid not in sorted_ids)
         names = ", ".join("%s (%s)" % (nid, display_name(graph.node(nid))) for nid in cyclic)
         raise NanoodleError("workflow has a cycle involving: %s" % names)
     return order

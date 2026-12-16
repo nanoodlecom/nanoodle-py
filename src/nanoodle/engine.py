@@ -7,6 +7,7 @@ is by node TYPE only.
 
 import atexit
 import json
+import math
 import os
 import re
 import sys
@@ -23,6 +24,7 @@ from .media import (MEDIA_INLINE_MAX, MODEL_FILE_MIMES, TRANSCRIBE_MAX_BYTES, Me
                     b64_image_mime, make_data_url, parse_data_url)
 from .transport import (HttpBodyReadError, default_http, download_to_file,
                         encode_multipart)
+from .unset import is_unset, js_number, js_trim
 from .x402 import assert_payment_option, looks_like_result, parse_json, parse_nano_invoice
 
 IMG_ENDPOINT = "/v1/images/generations"          # note: NOT /api/v1
@@ -44,9 +46,12 @@ _GENERIC_BINARY_MIMES = ("application/octet-stream", "binary/octet-stream")
 _AUDIO_PROMPT_MODEL_RE = re.compile(
     r"(?:^|/)(?:prompt-to-song|generate-bgm)$|(?:^|/)mureka-ai/[^/]+/generate-song$|^minimax/music-3$",
     re.I)
+# Read as JavaScript reads them: ASCII only when ignoring case (without re.ASCII
+# the long s "ſ" matches "s"), and \Z rather than $, which also matches before
+# a final newline. Otherwise a key the JavaScript runner sends was dropped here.
 _SONG_COUNT_RE = re.compile(
-    r"^(number_of_songs|n|num_songs|song_count|generation_count|generation_count_parameter)$", re.I)
-_SONG_COUNT_LOOSE_RE = re.compile(r"generation_count|num_?songs|song_?count", re.I)
+    r"^(number_of_songs|n|num_songs|song_count|generation_count|generation_count_parameter)\Z", re.I | re.ASCII)
+_SONG_COUNT_LOOSE_RE = re.compile(r"generation_count|num_?songs|song_?count", re.I | re.ASCII)
 
 
 def disclose(msg):
@@ -693,26 +698,30 @@ class Engine(object):
 
     @staticmethod
     def _cost_from_json(j):
+        """USD priority: j.cost (>0), x_nanogpt_pricing.(costUsd|cost|amount),
+        metadata.cost, then j.cost even when 0. Present-but-zero = known-free
+        (kept); absent = unknown. A figure that is not a cost (see
+        _reported_usd) counts as absent, so the next source is read."""
         if not isinstance(j, dict):
             return None, None
-        usd = None
         p = j.get("x_nanogpt_pricing") or None
         p_usd = None
         if isinstance(p, dict):
             for k in ("costUsd", "cost", "amount"):
-                if p.get(k) is not None:
-                    p_usd = p[k]
+                p_usd = _reported_usd(p.get(k))
+                if p_usd is not None:
                     break
-        m_usd = (j.get("metadata") or {}).get("cost") if isinstance(j.get("metadata"), dict) else None
+        m_usd = _reported_usd(j["metadata"].get("cost")) if isinstance(j.get("metadata"), dict) else None
         jc = j.get("cost")
-        if isinstance(jc, (int, float)) and not isinstance(jc, bool) and jc > 0:
-            usd = float(jc)
-        elif p_usd is not None and _is_num(p_usd):
-            usd = float(p_usd)
-        elif m_usd is not None and _is_num(m_usd):
-            usd = float(m_usd)
-        elif isinstance(jc, (int, float)) and not isinstance(jc, bool):
-            usd = float(jc)  # present-but-zero = known-free, keep 0
+        j_usd = _reported_usd(jc) if isinstance(jc, (int, float)) and not isinstance(jc, bool) else None
+        if j_usd is not None and j_usd > 0:
+            usd = j_usd
+        elif p_usd is not None:
+            usd = p_usd
+        elif m_usd is not None:
+            usd = m_usd
+        else:
+            usd = j_usd  # present-but-zero = known-free, keep 0
         balance = None
         if isinstance(j.get("remainingBalance"), (int, float)) and not isinstance(j.get("remainingBalance"), bool):
             balance = float(j["remainingBalance"])
@@ -722,14 +731,18 @@ class Engine(object):
 
     @staticmethod
     def _cost_from_headers(resp):
+        """An x-cost that is not a cost counts as absent, so x-nano-cost is read,
+        as in _cost_from_json."""
         def num(name):
             v = resp.header(name)
             try:
                 return float(v) if v not in (None, "") else None
             except ValueError:
                 return None
-        return (num("x-cost") if num("x-cost") is not None else num("x-nano-cost"),
-                num("x-remaining-balance"))
+        usd = _reported_usd(resp.header("x-cost"))
+        if usd is None:
+            usd = _reported_usd(resp.header("x-nano-cost"))
+        return usd, num("x-remaining-balance")
 
     def _cost_with_headers(self, j, resp):
         usd, balance = self._cost_from_json(j)
@@ -792,6 +805,33 @@ def _is_num(v):
         return True
     except (TypeError, ValueError):
         return False
+
+
+# A reported cost: plain decimal text or a number. The pattern has one way to
+# match each digit (the point is not optional between two digit runs), so a
+# long string that fails is rejected in linear time.
+_COST_RE = re.compile(r"\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def _reported_usd(v):
+    """A reported cost as money, or None when it is not one.
+
+    A run can only spend, so a negative, NaN or infinite figure is unknown
+    rather than a refund: added to the run total it would lower what a paid
+    server charges while the total still looked exact. Blank text and values
+    that are not numbers (True, [0.1]) are not figures either, and neither is
+    text that is not a plain decimal number ("0x10", "12abc", "1_000"), of
+    which float() would read a figure the provider never wrote.
+    """
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        n = js_number(v)
+    elif isinstance(v, str) and _COST_RE.fullmatch(js_trim(v)):
+        n = float(js_trim(v))
+    else:
+        return None
+    return n if math.isfinite(n) and n >= 0 else None
 
 
 def _mdl(node):
@@ -1065,9 +1105,10 @@ def _run_llm(engine, node, inp, on_cost):
         messages.append({"role": "system", "content": _fstr(node, "system").strip()})
     messages.append(_build_user_message(prompt, imgs, audio_part))
     body = _chat_body(node, messages)
-    if f.get("maxTokens") and _is_num(f["maxTokens"]):
-        # non-numeric degrades gracefully (play.html: +maxTokens -> NaN -> null)
-        body["max_tokens"] = int(float(f["maxTokens"]))
+    # A blank or zero cap (" ", "0") is no cap, as the estimate prices it
+    # (is_unset); non-numeric degrades gracefully (play.html: +maxTokens -> NaN -> null)
+    if not is_unset(f.get("maxTokens")) and math.isfinite(js_number(f["maxTokens"])):
+        body["max_tokens"] = int(js_number(f["maxTokens"]))
     if f.get("format") == "JSON":
         body["response_format"] = {"type": "json_object"}
     if f.get("reasoningEffort") and f["reasoningEffort"] != "default":
@@ -1197,7 +1238,9 @@ def _image_model_opts(opts):
 
 def _gen_image(engine, node, on_cost, prompt, n=1, image_data_url=None, mask_data_url=None, items=False):
     f = node.fields
-    body = {"model": _mdl(node), "size": f.get("size") or "1024x1024",
+    # A blank or zero size (is_unset: " ", "0") is no size: the default goes
+    # out, as the estimate prices it.
+    body = {"model": _mdl(node), "size": "1024x1024" if is_unset(f.get("size")) else f["size"],
             "n": n, "response_format": "b64_json"}
     if prompt:
         body["prompt"] = prompt  # omit when blank — upscalers run with no instruction
@@ -1244,7 +1287,7 @@ def _run_image(engine, node, inp, on_cost):
     prompt = _prompt_of(node)
     try:
         want = max(1, int(float(node.fields.get("variations") or 1)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # "inf" asks for no count
         want = 1
     urls = _gen_image(engine, node, on_cost, prompt, n=want)
     return {"image": urls[_sel_index(node, len(urls))], "images": urls}
@@ -1283,6 +1326,23 @@ def _run_inpaint(engine, node, inp, on_cost):
 
 # ---- video family (submit + poll) ------------------------------------------
 
+def _js_truthy(v):
+    """Whether JavaScript reads a catalog value as true: None, False, 0, NaN
+    and blank are false; anything else, an empty dict or list too, is true."""
+    if v is None or v is False or v == "":
+        return False
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v == v and v != 0
+    return True
+
+
+def _lists_param(params, key):
+    """Whether the catalog lists a parameter, tested as JavaScript does: an
+    entry that is None, False, 0 or blank lists nothing (an empty dict does).
+    The estimate reads the catalog the same way, so it prices what goes out."""
+    return _js_truthy(params.get(key))
+
+
 def _video_dims(node, catalog=None):
     out = {}
     f = node.fields
@@ -1291,25 +1351,28 @@ def _video_dims(node, catalog=None):
     model = _catalog_item(catalog, "video", _mdl(node)) or {}
     spec = model.get("supported_parameters")
     params = spec.get("parameters") if isinstance(spec, dict) else None
+    # An empty, False or zero dim (is_unset: 0, "0", " ", ...) is no setting:
+    # it backfills the catalog default like a blank one, and never goes out.
+    # The estimate prices it the same way.
     if isinstance(params, dict) and node.type in ("tvideo", "ivideo", "vedit", "lipsync"):
         soft = node.type in ("tvideo", "ivideo")
-        if "resolution" in params and f.get("resolution") not in (None, ""):
+        if _lists_param(params, "resolution") and not is_unset(f.get("resolution")):
             out["resolution"] = f["resolution"]
         for field, keys in (("aspect", ("aspect_ratio", "orientation", "resolution_ratio")),
                             ("duration", ("duration", "seconds"))):
-            key = next((key for key in keys if key in params), keys[0])
+            key = next((key for key in keys if _lists_param(params, key)), keys[0])
             param = params.get(key)
             value = f.get(field)
-            if value in (None, "") and isinstance(param, dict):
+            if is_unset(value) and isinstance(param, dict) and not is_unset(param.get("default")):
                 value = param.get("default")
-            if (soft or key in params) and value not in (None, ""):
+            if (soft or _lists_param(params, key)) and not is_unset(value):
                 out[key] = value
         return out
-    if f.get("resolution"):
+    if not is_unset(f.get("resolution")):
         out["resolution"] = f["resolution"]
-    if f.get("aspect"):
+    if not is_unset(f.get("aspect")):
         out["aspect_ratio"] = f["aspect"]
-    if f.get("duration"):
+    if not is_unset(f.get("duration")):
         out["duration"] = f["duration"]
     return out
 
@@ -1680,7 +1743,31 @@ _AUDIO_PARAMS = {
 }
 
 
-def _collect_audio_params(node):
+def _sends_audio_length(node, catalog):
+    """Whether a Music or Remix length may go out, decided from the catalog as
+    the JavaScript runner decides it.
+
+    A model the catalog lists with parameters gets a length only when its entry
+    gives a duration range (min_duration and max_duration), and a Remix model
+    only when it also bills per second. Any other such model makes its own
+    default length, so the length is left out and the estimate prices that
+    default. With no catalog, a model it does not list, or an entry with no
+    parameters, the length goes out as set.
+    """
+    model = node.fields.get("model")
+    item = _catalog_item(catalog, "audio", model) if model else None
+    sp = item.get("supported_parameters") if item else None
+    if not _js_truthy(sp):
+        return True
+    if not (isinstance(sp, dict) and sp.get("min_duration") is not None and sp.get("max_duration") is not None):
+        return False
+    if node.type != "remix":
+        return True
+    pricing = item.get("pricing")
+    return js_number(pricing.get("per_second") if isinstance(pricing, dict) else None) > 0
+
+
+def _collect_audio_params(node, catalog=None):
     body = {}
     for (fid, ftype, default) in _AUDIO_PARAMS.get(node.type, []):
         v = node.fields.get(fid)
@@ -1689,6 +1776,20 @@ def _collect_audio_params(node):
                 body[fid] = True
             continue
         if v is None or v == "":
+            continue
+        if fid == "duration":
+            # A zero or False length (is_unset) is no length: left out, as the
+            # estimate prices it. A length is read the way the estimate reads it,
+            # so "0x10" is 16 s, and goes out only where the catalog takes it
+            # (_sends_audio_length). Written as JavaScript writes it: text past
+            # the largest number ("1e400") goes out as null, and a whole number
+            # from 1e21 up in exponent form.
+            num = math.nan if is_unset(v) else js_number(v)
+            if num == num and _sends_audio_length(node, catalog):
+                if not math.isfinite(num):
+                    body[fid] = None
+                else:
+                    body[fid] = int(num) if num == int(num) and abs(num) < 1e21 else num
             continue
         if ftype == "number":
             if not _is_num(v):
@@ -1778,7 +1879,8 @@ def _run_music(engine, node, inp, on_cost):
     text = _fstr(node, "prompt").strip()
     if not text:
         raise NanoodleError("no text")
-    return {"audio": _gen_audio(engine, node, on_cost, text, _collect_audio_params(node))}
+    params = _collect_audio_params(node, getattr(engine, "catalog", None))
+    return {"audio": _gen_audio(engine, node, on_cost, text, params)}
 
 
 def _run_tts(engine, node, inp, on_cost):
@@ -1794,7 +1896,7 @@ def _run_remix(engine, node, inp, on_cost):
     text = _fstr(node, "prompt").strip()
     if not text:
         raise NanoodleError("no prompt — describe the cover / extension first")
-    extra = _collect_audio_params(node)
+    extra = _collect_audio_params(node, getattr(engine, "catalog", None))
     src = _as_url(inp["audio"])
     # Match the editor. MiniMax Cover takes a hosted source in audio_url.
     # A source saved in advanced parameters wins over the connected track.

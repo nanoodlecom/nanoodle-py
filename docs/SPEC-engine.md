@@ -118,7 +118,7 @@ payload without the data URL prefix, paired with its format. A wire to
 
 | Workflow setting | Chat request |
 | --- | --- |
-| `maxTokens` | `max_tokens` when set |
+| `maxTokens` | `max_tokens` when set; a cap that is blank, zero, or not text or a number sends none |
 | `format` of `JSON` | `response_format.type` is `json_object` |
 | `reasoningEffort` | `reasoning_effort` when explicitly selected. Check model support first. |
 
@@ -135,7 +135,7 @@ exactly one route. An invalid answer cannot select either route.
 ### Images, edits and masks
 
 The image request contains `model`, `size`, `n` and `response_format`
-(`b64_json`). The Image step's `variations` controls `n`. The runner
+(`b64_json`). A `size` that is blank, zero, or not text or a number sends `1024x1024`. The Image step's `variations` controls `n`. The runner
 can supply `prompt`, a numeric `seed` and model-specific options.
 Some upscalers accept a source image without an instruction. For a
 complete conversion that needs only a source image, see
@@ -160,6 +160,12 @@ roles or parameter names. For example, a model can name its aspect
 setting `orientation` or its duration setting `seconds`. A catalog can
 also distinguish an audio-driven preset avatar from a model that needs
 a portrait. [See the catalog example](../README.md).
+
+A duration, aspect or resolution that is blank, `False` or zero (`0`,
+`"0"`), or that is not text or a number (a list such as `[0]`, a dict,
+`True`), is not set. The runner sends the catalog default for a duration or
+aspect, or leaves it out. A catalog parameter whose entry is `null`, `false`,
+`0` or `""` counts as not listed.
 
 | Workflow input | Request behavior |
 | --- | --- |
@@ -188,7 +194,7 @@ also transcribes both takes and compares the words.
 - Music and Speech take the text in `prompt`. The request usually
   carries it as `input`. Some song models, including `minimax/music-3`,
   expect `prompt`. Music can include lyrics, a duration, a seed,
-  `instrumental` or a negative prompt. Speech can include a voice,
+  `instrumental` or a negative prompt. A duration of zero, or one that is not text or a number, is not sent. Speech can include a voice,
   speed and instructions.
 - Remix needs an audio input and a direction. For `minimax/music-cover`,
   a hosted source uses `audio_url`. A saved `audio_url` in `extraJson`
@@ -228,6 +234,13 @@ When reading a model response, the runner checks these sources in order.
 3. `metadata.cost`.
 4. A numeric `cost`, including zero.
 5. The `x-cost` or `x-nano-cost` response header.
+
+Only a finite figure of zero or more counts as a cost. A negative, NaN,
+infinite or blank figure, or text that is not a plain decimal number
+(`0x10`, `12abc`), is treated as missing, so the next source is read. That
+includes the headers: a bad `x-cost` falls through to `x-nano-cost`. If none
+is usable, the step's price is unknown and `cost_exact` is `False`. A
+negative figure is never subtracted from the total.
 
 For the remaining balance, `x-remaining-balance` takes precedence over
 `remainingBalance` in the JSON. A balance and the cost of a single step
