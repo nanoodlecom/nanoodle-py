@@ -261,7 +261,10 @@ class UnsetSettingsTest(unittest.TestCase):
         base = {"id": "v", "type": "tvideo", "fields": {"model": "test/seconds-no-default", "prompt": "x"}}
         absent = priced(base)
         for v in EMPTY + [INF, -INF]:
-            self.assertEqual(priced(with_opts(base, seconds=v)), absent, "modelOpts.seconds=" + label(v))
+            p = priced(with_opts(base, seconds=v))
+            self.assertEqual(p["loose"], absent["loose"], "modelOpts.seconds=" + label(v))
+            # Strict mode prices no step that sends modelOpts.
+            self.assertIsNone(p["strict"]["usd"], "modelOpts.seconds=" + label(v))
         # modelOpts goes out as written, so a list, an object or True there is
         # still sent. The catalog cannot say what the provider bills for it: a
         # guess, never the catalog's price, and unpriced in strict mode. (Where
@@ -336,7 +339,10 @@ class UnsetSettingsTest(unittest.TestCase):
         opts = priced(with_opts(base, seconds="8s"))
         self.assertIsNone(opts["strict"]["usd"])
         self.assertTrue(any(reason in g for g in opts["loose"]["guesses"]), "; ".join(opts["loose"]["guesses"]))
-        self.assertEqual(priced(with_opts(base, seconds="8"))["strict"]["basis"], "catalog")
+        eight = priced(with_opts(base, seconds="8"))
+        self.assertEqual(eight["loose"]["basis"], "catalog")
+        self.assertTrue(close(eight["loose"]["usd"], 0.8), eight["loose"]["usd"])
+        self.assertIsNone(eight["strict"]["usd"])   # strict mode prices no step that sends modelOpts
         # A Music length goes out as a number; a negative one is not a length the catalog prices.
         for v, wire in (("-5", -5), (-5, -5), ("-0.5", -0.5)):
             node = {"id": "a", "type": "music", "fields": {"model": "test/music-per-second", "prompt": "x", "duration": v}}
@@ -680,15 +686,17 @@ class UnsetSettingsTest(unittest.TestCase):
                           ({"wıthout_audio": True}, 2.0), ({"without_audio": True}, 0.5),
                           ({"ſound": True}, 0.5), ({"sound": True}, 2.0), ({"SOUND": True}, 2.0)):
             p = priced({"id": "v", "type": "tvideo", "fields": {"model": "test/audio-off", "prompt": "x", "modelOpts": opts}}, cats)
-            self.assertTrue(close(p["strict"]["usd"], usd), "%s: %r" % (json.dumps(opts), p["strict"]["usd"]))
-            self.assertEqual(p["strict"]["basis"], "catalog", json.dumps(opts))
+            self.assertTrue(close(p["loose"]["usd"], usd), "%s: %r" % (json.dumps(opts), p["loose"]["usd"]))
+            self.assertEqual(p["loose"]["basis"], "catalog", json.dumps(opts))
+            # Strict mode prices no step that sends modelOpts.
+            self.assertEqual(p["strict"]["usd"] is None, bool(opts), json.dumps(opts))
         # A web search price applies only when modelOpts mentions search.
         for opts, guessed in (({}, False), ({"web_search": True}, True), ({"SEARCH": True}, True),
                               ({"web_ſearch": True}, False), ({"ſearch": True}, False)):
             p = priced({"id": "i", "type": "image", "fields": {"model": "test/search-priced", "prompt": "x",
                                                                "modelOpts": opts}}, cats)
             self.assertTrue(close(p["loose"]["usd"], 0.04), json.dumps(opts))
-            self.assertEqual(p["strict"]["usd"] is None, guessed, json.dumps(opts))
+            self.assertEqual(p["loose"]["basis"] == "guess", guessed, json.dumps(opts))
         # The runner drops the song-count keys it knows and sends the rest; a key
         # spelt with "ſ", or with a final newline, is not one of them.
         for ntype, inp in (("music", None), ("remix", {"audio": WAV_DATA_URL})):
@@ -700,9 +708,12 @@ class UnsetSettingsTest(unittest.TestCase):
             self.assertNotIn("song_count", body, ntype)
             self.assertNotIn("N", body, ntype)
             p = priced(node, cats)
-            self.assertTrue(close(p["strict"]["usd"], 0.60 * 3), "%s: %r" % (ntype, p["strict"]["usd"]))
+            self.assertTrue(close(p["loose"]["usd"], 0.60 * 3), "%s: %r" % (ntype, p["loose"]["usd"]))
             counted = priced(with_field(node, "extraJson", json.dumps({"song_count": 3})), cats)
-            self.assertTrue(close(counted["strict"]["usd"], 0.60), "%s: %r" % (ntype, counted["strict"]["usd"]))
+            self.assertTrue(close(counted["loose"]["usd"], 0.60), "%s: %r" % (ntype, counted["loose"]["usd"]))
+            # Strict mode prices no step that sends extraJson.
+            self.assertIsNone(p["strict"]["usd"], ntype)
+            self.assertIsNone(counted["strict"]["usd"], ntype)
 
 
 if __name__ == "__main__":

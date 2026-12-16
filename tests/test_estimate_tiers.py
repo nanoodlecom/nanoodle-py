@@ -612,10 +612,13 @@ class TiersTest(unittest.TestCase):
         # estimate refuses both.
         for ntype, usd in (("tvideo", 0.16), ("ivideo", 0.18)):
             for text in ("", " [ ] ", "\ufeff", "[\ufeff]"):
-                r = one(ntype, "minimax/h3-hyper", {"prompt": "x", "duration": "6",
-                                                     "modelOpts": {"reference_images": text}}, strict=True)
+                fields = {"prompt": "x", "duration": "6", "modelOpts": {"reference_images": text}}
+                r = one(ntype, "minimax/h3-hyper", fields)
                 self.near(r.usd, usd, "%s %r" % (ntype, text))
                 self.assertEqual(r.item["basis"], "catalog", "%s %r" % (ntype, text))
+                # Strict mode prices no step that sends modelOpts.
+                r = one(ntype, "minimax/h3-hyper", fields, strict=True)
+                self.assertEqual((r.priced, r.unpriced), (0, 1), "%s %r" % (ntype, text))
             for text in ("\x1c", "\x1f", "\x85", "[\x85]"):
                 for strict in (False, True):
                     r = one(ntype, "minimax/h3-hyper", {"prompt": "x", "duration": "6",

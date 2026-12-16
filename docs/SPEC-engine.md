@@ -203,6 +203,13 @@ also transcribes both takes and compares the words.
   source requirements before using a local file.
 - Advanced audio settings in `extraJson` must parse as JSON. Music and
   Remix remove song-count overrides because each step keeps one track.
+  Every other key goes out as written and replaces the step's own
+  setting of the same name, `model` and `duration` included, with
+  two exceptions. Remix sends the wired source as `audio` in place
+  of an `extraJson` one, and on `minimax/music-cover` with an
+  `audio_url` (see above) no `audio` goes out. A model that expects
+  `prompt` gets no `input`, and an `extraJson` `prompt` wins over the
+  step's text.
 - Clean voice needs a **hosted** audio or video file that the provider
   can fetch. An inline upload cannot serve as that public link.
 - A response can contain audio bytes, a URL or a queued job ID. For
@@ -241,6 +248,20 @@ infinite or blank figure, or text that is not a plain decimal number
 includes the headers: a bad `x-cost` falls through to `x-nano-cost`. If none
 is usable, the step's price is unknown and `cost_exact` is `False`. A
 negative figure is never subtracted from the total.
+
+The up-front estimate (`estimate_graph_cost`, `wf.estimate`) prices the
+request the run sends where it can read it; where it cannot, the item
+is a guess. `modelOpts` and `extraJson` keys go out as written, and the
+estimate reads only some of them, under the names its price rules read.
+Without `strict`, a key it does not read leaves the catalog's price
+standing. With `strict=True`, a step of any node type whose `modelOpts`
+or `extraJson` is not empty is a guess and is left unpriced, whatever
+the keys. A field is empty when it is absent, `None`, `False`, `""`, a
+dict with no key or a list with no item; `extraJson` text is also empty
+when it is blank or `{}`. A Video Edit or Avatar step that sends no
+length is priced at the catalog's default length, although the provider
+may bill the input's length. The [README](../README.md) lists what the
+estimate reads.
 
 For the remaining balance, `x-remaining-balance` takes precedence over
 `remainingBalance` in the JSON. A balance and the cost of a single step
