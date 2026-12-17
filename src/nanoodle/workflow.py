@@ -277,15 +277,23 @@ def _coerce_setting(spec, value, node_type):
             raise NanoodleError("setting %r must be at most %s — got %r"
                                 % (spec.key, _plain_number(spec.max), value))
         return value
-    if (spec.kind == "select" and spec.options and spec.field not in _MODEL_DEPENDENT_SELECTS
-            and (node_type, spec.field) not in _OPEN_SELECTS):
+    options = fixed_setting_options(spec, node_type)
+    if options:
         text = str(value).strip()
-        for option in spec.options:
+        for option in options:
             if text.lower() == option.lower():
                 return option
         raise NanoodleError("invalid choice %r for setting %s — options: %s"
-                            % (value, spec.key, ", ".join(spec.options)))
+                            % (value, spec.key, ", ".join(options)))
     return value
+
+
+def fixed_setting_options(spec, node_type):
+    """The listed options when they are the only values a setting accepts, else None."""
+    if (spec.kind == "select" and spec.options and spec.field not in _MODEL_DEPENDENT_SELECTS
+            and (node_type, spec.field) not in _OPEN_SELECTS):
+        return list(spec.options)
+    return None
 
 
 def _plain_number(n):

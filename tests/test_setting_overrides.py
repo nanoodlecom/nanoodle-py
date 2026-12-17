@@ -104,6 +104,21 @@ class SettingOverridesTest(MockedTest):
         self.assert_refused_before_any_request(WRITER_THEN_IMAGE, {"i.size": ["2k"]},
                                                "setting 'i.size' expects a single value")
 
+    def test_inspect_lists_the_values_a_fixed_choice_or_switch_accepts(self):
+        import json
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "g.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(gate_graph(), f)
+            code, out, _ = run_cli(["inspect", path])
+        self.assertEqual(code, 0)
+        lines = {line.split()[0]: line for line in out.splitlines() if line.startswith("  g.")}
+        self.assertIn("options=pick|choose|score|yesno", lines["g.mode"])
+        self.assertIn("options=true|false", lines["g.gate"])
+        self.assertNotIn("options=", lines["g.model"])
+
     def test_cli_set_typo_exits_before_any_request(self):
         import json
         import os
