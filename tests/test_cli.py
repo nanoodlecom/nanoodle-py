@@ -122,13 +122,15 @@ class SpriteFilesTest(unittest.TestCase):
             self.assertEqual(video, {"url": None, "mime": "video/mp4", "file": str(Path(d) / "Walk_video.mp4")})
             self.assertEqual(Path(video["file"]).read_bytes(), movie)
 
+            # Later runs into the same folder keep the earlier files (Walk_2.png).
             code, out, err = run_cli(args + ["--out", d])
             self.assertEqual(code, 0, err)
-            self.assertIn("render.video: " + video["file"], out)
+            self.assertIn("render.video: " + str(Path(d) / "Walk_video_2.mp4"), out)
+            self.assertEqual(Path(video["file"]).read_bytes(), movie)
             code, out, err = run_cli(["run", str(path), "--input", "source.image=@" + str(still),
                                       "--out", d, "--json"])
             self.assertEqual(code, 0, err)
-            self.assertEqual(json.loads(out)["outputs"]["Walk"]["file"], poster)
+            self.assertEqual(json.loads(out)["outputs"]["Walk"]["file"], str(Path(d) / "Walk_3.png"))
             self.assertNotIn("extraOutputs", json.loads(out))
 
     def test_at_file_slices_gltf_and_binary_ply_and_preserves_upload_extension(self):
@@ -300,6 +302,14 @@ class EnvFileTest(MockedTest):
 
 
 class RunCliTest(MockedTest):
+    def setUp(self):
+        super().setUp()
+        # A plain run saves media under ./noodle-out. Keep that out of the checkout.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder.name)
+
     def _script_ok(self):
         self.mock.script("POST", "/api/v1/chat/completions", chat_response("a vivid prompt"))
         self.mock.script("POST", "/v1/images/generations", image_response(b64_list=[PNG_B64]))
@@ -803,7 +813,9 @@ class OutputSaveFailureTest(MockedTest):
         self.assertEqual(len(self.mock.requests_to("/v1/images/generations")), 1)
         self.assertEqual(len(self.mock.requests_to("/missing.png")), 1)
 
-    def test_bad_output_directory_still_returns_completed_result(self):
+    def test_bad_output_directory_is_refused_before_anything_runs(self):
+        # Checked before the run, as --save-step's folder is: a folder that cannot
+        # be written must not be found only after the models have been paid for.
         inline = "data:image/png;base64," + PNG_B64
         graph = {"nodes": [{"id": "image", "type": "upload", "fields": {"image": inline}}]}
         with tempfile.TemporaryDirectory() as d:
@@ -815,12 +827,12 @@ class OutputSaveFailureTest(MockedTest):
             code, out, err = run_cli(["run", str(graph_path), "--out", str(occupied), "--json"])
             self.assertEqual(occupied.read_text(encoding="utf-8"), "original")
         self.assertEqual(code, 1)
-        self.assertIn("could not create output directory", err)
+        self.assertIn("cannot save outputs under %r" % str(occupied), err)
         payload = json.loads(out)
-        self.assertEqual(payload["nodes"]["image"]["status"], "done")
+        self.assertEqual(payload["nodes"], {})
         self.assertEqual(payload["costUsd"], 0.0)
-        self.assertEqual(payload["outputs"]["Image input"], {"file": None, "mime": "image/png", "url": inline})
-        self.assertIn("could not create output directory", payload["errors"][0]["message"])
+        self.assertEqual(payload["outputs"], {})
+        self.assertIn("cannot save outputs under", payload["errors"][0]["message"])
         self.assertEqual(self.mock.requests, [])
 
 

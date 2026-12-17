@@ -54,26 +54,39 @@ def _save_step(out_dir, label, value, used):
                 text.write(str(value).encode("utf-8"))
             ext = "txt"
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", label)
-        index = 1
-        while True:
-            filename = (safe if index == 1 else f"{safe}_{index}") + "." + ext
-            index += 1
-            if filename.lower() in used:
-                continue
-            path = os.path.join(out_dir, filename)
-            try:
-                # Reserve the name exclusively, preserving earlier runs.
-                with open(path, "xb"):
-                    pass
-            except FileExistsError:
-                continue
-            try:
-                os.replace(part, path)
-            except OSError:
-                os.unlink(path)
-                raise
-            used.add(filename.lower())
-            return path
+        return place_file(part, out_dir, safe, ext, used)
+
+
+def place_file(part, out_dir, stem, ext, used, avoid=()):
+    """Move the finished download ``part`` into ``out_dir`` as ``stem.ext``.
+
+    Never replaces a file: an earlier run's output may have been paid for. A
+    taken name gets the next number (``Image_2.png``, ``Image_3.png``), as the
+    JavaScript CLI does. Names in ``used`` (this run's, compared without case)
+    are skipped, and so are the numbered names in ``avoid`` (other outputs'
+    preferred names). Each name is claimed with an exclusive create, so two
+    runs saving into one folder at once cannot take the same file.
+    """
+    index = 1
+    while True:
+        filename = (stem if index == 1 else f"{stem}_{index}") + "." + ext
+        numbered = index > 1
+        index += 1
+        if filename.lower() in used or (numbered and filename.lower() in avoid):
+            continue
+        path = os.path.join(out_dir, filename)
+        try:
+            with open(path, "xb"):
+                pass
+        except FileExistsError:
+            continue
+        try:
+            os.replace(part, path)
+        except OSError:
+            os.unlink(path)
+            raise
+        used.add(filename.lower())
+        return path
 
 
 def save_steps(steps, result, outputs, out_dir, saved, frames, errors):
