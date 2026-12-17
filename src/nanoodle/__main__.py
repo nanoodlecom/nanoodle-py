@@ -276,14 +276,6 @@ def _print_prerun_failure_json(wf, exc):
     return 1
 
 
-def _print_job_notes(result):
-    """Name the NanoGPT job of every async step that stopped after its paid submit."""
-    for node_id, record in result.nodes.items():
-        if record.status == "error" and getattr(record, "run_id", None) is not None:
-            print("note: step %s started NanoGPT job %s before it stopped — the job may still "
-                  "finish and bill" % (node_id, record.run_id), file=sys.stderr)
-
-
 def _node_json(r):
     d = {"status": r.status, "error": r.error, "costUsd": r.cost_usd, "ms": r.ms}
     if r.gate is not None:
@@ -293,6 +285,14 @@ def _node_json(r):
     if getattr(r, "run_id", None) is not None:
         d["runId"] = r.run_id   # the provider's async job id, as nanoodle-js reports it
     return d
+
+
+def _print_job_notes(result):
+    """Name the NanoGPT job of every async step that stopped after its paid submit."""
+    for node_id, record in result.nodes.items():
+        if record.status == "error" and getattr(record, "run_id", None) is not None:
+            print("note: step %s started NanoGPT job %s before it stopped — the job may still "
+                  "finish and bill" % (node_id, record.run_id), file=sys.stderr)
 
 
 def cmd_run(args):
