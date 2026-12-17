@@ -230,6 +230,11 @@ class Engine(object):
         # worker's exception.
         self._payments = []
         self._payments_lock = threading.Lock()
+        # node id -> the provider's job id for an async video, 3D or audio
+        # step. The submit is the charge: once it returns, the job runs and
+        # bills on NanoGPT's side whatever happens here, so a timed-out or
+        # abandoned step must still say which job it started.
+        self._run_ids = {}
         # Which node the calling thread is executing, for the payment record.
         self._tls = threading.local()
         # opt-in raw model catalogs (Workflow(catalog=...)) — data only, never fetched.
@@ -354,6 +359,18 @@ class Engine(object):
         """
         with self._payments_lock:
             return [dict(p) for p in self._payments]
+
+    def note_run_id(self, node, run_id):
+        """Record and announce the job id a paid async submit returned."""
+        with self._payments_lock:
+            self._run_ids[node.id] = str(run_id)
+        self._progress({"type": "node-run-id", "node_id": node.id,
+                        "name": display_name(node), "run_id": str(run_id)})
+
+    def run_ids(self):
+        """node id -> job id of every async job this engine submitted."""
+        with self._payments_lock:
+            return dict(self._run_ids)
 
     def unredeemed_payments(self):
         """Deposits whose request never returned a result — any send status.
@@ -1521,6 +1538,7 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None, want_
     run_id = j.get("runId") or j.get("id")
     if not run_id:
         raise NanoodleError("no runId returned")
+    engine.note_run_id(node, run_id)
     t0 = time.monotonic()
     # None = wait forever (default). Finite seconds = headless/CI cap. Run deadline
     # still outranks via check_cancel/sleep. 3D always stops at 25 minutes.
@@ -1560,7 +1578,7 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None, want_
             if want_assets:
                 return ref, _asset_outputs(engine, _parse_status_assets(s), url, "video")
             return ref
-        if st in ("FAILED", "ERROR", "CANCELED", "CANCELLED"):
+        if st in ("FAILED", "ERROR", "CANCELED", "CANCELLED", "CONTENT_POLICY_VIOLATION"):
             prefix = "3D failed: " if media_kind == "model3d" else "video failed: "
             raise NanoodleError(prefix + str((data or {}).get("error") or st))
     if (media_kind == "model3d" and cap >= MODEL3D_DEADLINE_S
@@ -1819,6 +1837,7 @@ def _collect_audio_params(node, catalog=None):
 
 def _poll_audio(engine, node, model, submit_json):
     run_id = submit_json.get("runId") or submit_json.get("id")
+    engine.note_run_id(node, run_id)
     qs = {"runId": str(run_id), "model": model}
     if submit_json.get("cost") is not None:
         qs["cost"] = str(submit_json["cost"])

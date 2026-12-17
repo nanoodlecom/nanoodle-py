@@ -37,7 +37,8 @@ class NodeRun(object):
     ran, never billed. (Comment nodes are 'skipped' with gated_by None.)
     """
 
-    __slots__ = ("status", "out", "error", "cost_usd", "ms", "gate", "gated_by", "skip_reason")
+    __slots__ = ("status", "out", "error", "cost_usd", "ms", "gate", "gated_by", "skip_reason",
+                 "run_id")
 
     def __init__(self):
         self.status = "pending"
@@ -48,6 +49,10 @@ class NodeRun(object):
         self.gate = None
         self.gated_by = None
         self.skip_reason = None
+        # The provider's job id for an async video, 3D or audio step, once the
+        # paid submit returned it. A step that timed out or was abandoned keeps
+        # it, so the job that may still finish (and bill) can be found.
+        self.run_id = None
 
     def __repr__(self):
         extra = ""
@@ -793,6 +798,9 @@ class Workflow(object):
             pool.shutdown(wait=not abandoned)
 
         # ---- assemble result -------------------------------------------------
+        for nid, run_id in engine.run_ids().items():
+            if nid in runs:
+                runs[nid].run_id = run_id
         # Catch any deposit that settled after the abandonment pass above, so no
         # sent XNO is left without a payment id in the result.
         for p in engine.unredeemed_payments():

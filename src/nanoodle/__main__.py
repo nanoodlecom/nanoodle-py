@@ -276,12 +276,22 @@ def _print_prerun_failure_json(wf, exc):
     return 1
 
 
+def _print_job_notes(result):
+    """Name the NanoGPT job of every async step that stopped after its paid submit."""
+    for node_id, record in result.nodes.items():
+        if record.status == "error" and getattr(record, "run_id", None) is not None:
+            print("note: step %s started NanoGPT job %s before it stopped — the job may still "
+                  "finish and bill" % (node_id, record.run_id), file=sys.stderr)
+
+
 def _node_json(r):
     d = {"status": r.status, "error": r.error, "costUsd": r.cost_usd, "ms": r.ms}
     if r.gate is not None:
         d["gate"] = r.gate
     if r.gated_by is not None:
         d["gatedBy"] = r.gated_by
+    if getattr(r, "run_id", None) is not None:
+        d["runId"] = r.run_id   # the provider's async job id, as nanoodle-js reports it
     return d
 
 
@@ -344,6 +354,7 @@ def cmd_run(args):
         # outputs that DID complete, and the cost already spent. With --json an agent
         # reads the failure detail from stdout, so print the same payload and exit 1.
         if not args.json and not steps:
+            _print_job_notes(e.result)
             raise
         failure = e
         result = e.result
@@ -423,6 +434,7 @@ def cmd_run(args):
         print(cost_line, file=sys.stderr)
     if failure is not None:
         print("run failed: %s" % failure, file=sys.stderr)
+    _print_job_notes(result)
     for error in save_errors:
         print("error: %s" % error["message"], file=sys.stderr)
     return 1 if failure is not None or save_errors else 0
