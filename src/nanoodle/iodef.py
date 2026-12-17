@@ -1,6 +1,7 @@
 """Workflow public interface: derive inputs / outputs / settings and resolve
 user-supplied keys. Mirrors play.html deriveInputs / deriveOutputs / deriveSettings."""
 
+import re
 from dataclasses import dataclass, field as dc_field
 from typing import Any, List, Optional
 
@@ -192,10 +193,11 @@ def derive_inputs(graph, catalog=None):
     ``catalog`` shapes the 3D node's image/prompt inputs from the model's modalities.
     """
     out = []
+    wires = _WireIndex(graph)
     for node in graph.nodes.values():
         if locked_node(node):
             continue
-        fed = lambda port: graph.port_is_fed(node.id, port)  # noqa: E731
+        fed = lambda port: wires.fed(node.id, port)  # noqa: E731
         name = (str(node.name).strip() or None) if node.name else None
         author_optional = optional_node(node)
         if node.type == "inpaint":
@@ -280,7 +282,7 @@ def _assign_input_keys(inputs):
         _reserve_key(reserved, f"{spec.node_id}.{spec.field}", owner)
         if len(per_node[spec.node_id]) == 1:
             _reserve_key(reserved, spec.node_id, owner)
-    used = set()
+    allocate = _key_allocator(reserved)
     for spec in inputs:
         node_inputs = per_node[spec.node_id]
         required = [s for s in node_inputs if not s.optional]
@@ -290,7 +292,7 @@ def _assign_input_keys(inputs):
             cand = spec.node_name
         else:
             cand = spec.label
-        spec.key = _unique_key(cand, used, reserved, (spec.node_id, spec.field))
+        spec.key = allocate(cand, (spec.node_id, spec.field))
 
 
 def _reserve_key(reserved, key, owner):
@@ -300,38 +302,104 @@ def _reserve_key(reserved, key, owner):
     reserved[key] = owner if reserved.get(key, owner) == owner else None
 
 
-def _unique_key(base, used, reserved, owner):
-    key = base
-    normalized = _norm(key)
-    suffix = 2
-    while normalized in used or reserved.get(normalized, owner) != owner:
-        key = f"{base} {suffix}"
-        normalized = _norm(key)
-        suffix += 1
-    used.add(normalized)
-    return key
+def _key_allocator(reserved):
+    """Allocate the final key, not just a count of the unsuffixed name: an
+    authored "Out 2" can otherwise collide with the suffix generated for a
+    second "Out".
+
+    Each key is the first of "Base", "Base 2", "Base 3", … that is not used yet
+    and not reserved for another owner. ``reserved`` maps a normalized key to
+    the owner allowed to take it, or to None when nobody may. Trying the
+    suffixes one by one for every entry made a graph that repeats one name
+    thousands of times quadratic to load, so the allocator remembers, per
+    name, the first suffix that is neither used nor reserved at all. Keys
+    reserved for this owner are checked separately: there are at most a
+    couple per owner.
+    """
+    used = set()
+    next_suffix = {}
+    owned = {}
+    for key, owner in reserved.items():
+        if owner is not None:
+            owned.setdefault(owner, []).append(key)
+
+    def allocate(base, owner):
+        def candidate(n):
+            return base if n == 1 else f"{base} {n}"
+        # Names that normalize alike for every suffix share one memo.
+        family = (_norm(base), _norm(candidate(2)))
+        suffix = next_suffix.get(family, 1)
+        while True:
+            norm = _norm(candidate(suffix))
+            if norm not in used and norm not in reserved:
+                break
+            suffix += 1
+        next_suffix[family] = suffix
+        prefix = family[1][:-1]        # the normalized name followed by its space
+        for key in owned.get(owner, ()):
+            if key in used:
+                continue
+            n = None
+            if key == family[0]:
+                n = 1
+            elif key.startswith(prefix):
+                tail = key[len(prefix):]
+                # A suffix longer than the current one is never smaller.
+                if (len(tail) <= len(str(suffix)) and re.fullmatch(r"[1-9][0-9]*", tail)
+                        and int(tail) >= 2):
+                    n = int(tail)
+            if n is not None and n < suffix and _norm(candidate(n)) == key:
+                suffix = n
+        key = candidate(suffix)
+        used.add(_norm(key))
+        return key
+
+    return allocate
+
+
+class _WireIndex(object):
+    """Lookups for the wires of a graph, so per-node questions do not rescan
+    every link. Only wires that count for inspection are indexed, as in
+    Graph.port_is_fed and Graph.outbound."""
+
+    __slots__ = ("_into", "_from")
+
+    def __init__(self, graph):
+        self._into = {}
+        self._from = {}
+        for link in graph.valid_links():
+            self._into.setdefault(link.to_node, []).append(link.to_port)
+            self._from.setdefault(link.from_node, []).append(link)
+
+    def fed(self, node_id, port):
+        return any(p == port for p in self._into.get(node_id, ()))
+
+    def outbound(self, node_id):
+        """The wires leaving ``node_id``; also lets wired_frames_floor read this index."""
+        return self._from.get(node_id, [])
 
 
 def derive_outputs(graph):
     """Sinks (non-empty outputs, no outgoing link) keyed by display name;
     duplicates suffixed ' 2', ' 3' in topo order; primary port first."""
     order = topo_order(graph)
+    wires = _WireIndex(graph)
     sinks = []
     for nid in order:
         node = graph.node(nid)
         spec = node.spec()
         if not spec.get("outputs"):
             continue
-        if graph.outbound(nid):
+        if wires.outbound(nid):
             continue
         sinks.append(node)
     reserved = {}
     for node in sinks:
         _reserve_key(reserved, node.id, node.id)
-    used = set()
+    allocate = _key_allocator(reserved)
     out = []
     for node in sinks:
-        key = _unique_key(display_name(node), used, reserved, node.id)
+        key = allocate(display_name(node), node.id)
         ports = [p for (p, _kind) in NODE_TYPES.get(node.type, {}).get("outputs", [])]
         if node.type == "endpoint":
             from .endpoint import endpoint_out_port
@@ -344,7 +412,7 @@ def derive_outputs(graph):
                 authored = max(1, min(MAX_FRAMES, int(node.fields.get("frames") or 1)))
             except (TypeError, ValueError):
                 authored = 1
-            count = max(authored, wired_frames_floor(graph, node.id))
+            count = max(authored, wired_frames_floor(wires, node.id))
             ports = ["frame%d" % i for i in range(1, count + 1)]
         out.append(OutputSpec(key, node.id, node.type, ports))
     return out
@@ -352,16 +420,17 @@ def derive_outputs(graph):
 
 def derive_settings(graph):
     out = []
+    wires = _WireIndex(graph)
     for node in graph.nodes.values():
         name = (str(node.name).strip() or None) if node.name else None
         for (field, label, kind, default, options) in SETTING_SPECS.get(node.type, []):
-            if graph.port_is_fed(node.id, field):
+            if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream
             # vframes frames is shape-affecting — never offer a floor below the
             # highest wired frameK port (mirrors play.html wiredFramesFloor)
             smin = smax = None
             if node.type == "vframes" and field == "frames":
-                smin = max(1, wired_frames_floor(graph, node.id))
+                smin = max(1, wired_frames_floor(wires, node.id))
                 smax = MAX_FRAMES
             if node.type == "vframes" and field == "stride":
                 smin = 1

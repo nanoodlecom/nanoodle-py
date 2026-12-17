@@ -16,6 +16,7 @@ import re
 import shutil
 
 from .errors import NanoodleError
+from .unset import is_unset, js_parse_float
 
 CLEANVOICE_DEFAULT_MODEL = "elevenlabs/audio-isolation"
 CLEANVOICE_FALLBACK_SECS = 60
@@ -77,11 +78,17 @@ def clean_voice_extra(url, secs):
 
 
 def clean_voice_est_seconds(src_fields):
-    """Seconds the run-cost forecast assumes: the wired node's duration, else 30."""
-    try:
-        d = float((src_fields or {}).get("duration"))
-    except (TypeError, ValueError):
+    """Seconds the run-cost forecast assumes: the wired node's duration, else 30.
+
+    A duration the source's runner does not send (is_unset: a list, True, 0)
+    counts as none.
+    """
+    knob = (src_fields or {}).get("duration")
+    if is_unset(knob):
         return float(CLEANVOICE_EST_SECONDS)
+    # The leading number of the text, as the JavaScript estimate reads it:
+    # "720p" is 720 s, "1_000" is 1 s and full-width digits are no number.
+    d = js_parse_float(knob)
     return d if math.isfinite(d) and d > 0 else float(CLEANVOICE_EST_SECONDS)
 
 
