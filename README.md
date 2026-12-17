@@ -320,6 +320,10 @@ is `0.0`, and the reason is in `errors[0].message`:
  "promptTrims": [], "payments": []}
 ```
 
+Ctrl-C stops the run and exits 130. With `--json`, stdout still gets the same
+payload: the steps that finished with their cost, the step that was running, and
+`costExact: false`, because a step already sent may still be billed.
+
 When an output cannot be saved, the CLI continues saving the other media.
 `--json` reports the save error and the unsaved output’s URL alongside the run result.
 
