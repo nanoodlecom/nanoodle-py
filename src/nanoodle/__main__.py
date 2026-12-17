@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 
 from . import (MediaRef, NanoodleError, RunError, Workflow, __version__,
                media_from_file)
@@ -36,11 +37,18 @@ def _parse_kv(pairs, what):
         key, _, value = item.partition("=")
         if value.startswith("@"):
             path = value[1:]
-            if os.path.splitext(path)[1].lower() in MODEL_FILE_MIMES or _MEDIA_EXT.search(path):
-                out[key] = media_from_file(path)
-            else:
-                with open(path, "r", encoding="utf-8") as f:
-                    out[key] = f.read()
+            try:
+                if os.path.splitext(path)[1].lower() in MODEL_FILE_MIMES or _MEDIA_EXT.search(path):
+                    out[key] = media_from_file(path)
+                else:
+                    with open(path, "r", encoding="utf-8") as f:
+                        out[key] = f.read()
+            except OSError as e:
+                raise NanoodleError("cannot read --%s file %r: %s" % (what, path, e.strerror or e)) from None
+            except UnicodeDecodeError as e:
+                raise NanoodleError(
+                    "--%s file %r is not UTF-8 text (invalid bytes at offset %d). Media files "
+                    "need a media extension such as .png, .mp3 or .mp4" % (what, path, e.start)) from None
         else:
             out[key] = value
     return out
@@ -282,6 +290,34 @@ def _print_prerun_failure_json(wf, exc):
     return 1
 
 
+def _report_interrupted(wf, finished, as_json):
+    """Ctrl-C stopped the run. Say so plainly, with what the finished steps cost.
+
+    wf.run() raises KeyboardInterrupt with no RunResult, so the report comes
+    from the progress events. A step still in flight may have been charged
+    already and may still finish on the provider's side, so the total is a floor.
+    """
+    known = [n["costUsd"] for n in finished.values() if isinstance(n.get("costUsd"), (int, float))]
+    usd = float(sum(known))
+    message = ("interrupted (Ctrl-C) — steps already sent may still be billed and "
+               "may still finish on NanoGPT's side")
+    if as_json:
+        try:
+            outputs = dict.fromkeys(o.key for o in wf.outputs)
+        except NanoodleError:
+            outputs = {}
+        payload = {"outputs": outputs, "costUsd": usd, "costExact": False,
+                   "remainingBalance": None, "nodes": finished,
+                   "errors": [{"node_id": None, "name": None, "message": message}],
+                   "gated": [], "promptTrims": [], "payments": []}
+        print(json.dumps(payload, indent=2))
+    print("error: %s" % message, file=sys.stderr)
+    print("cost of finished steps: at least $%s" % (("%.4f" % usd) if (usd == 0 or usd >= 0.0001)
+                                                     else ("%.8f" % usd).rstrip("0")),
+          file=sys.stderr)
+    return 130
+
+
 def _node_json(r):
     d = {"status": r.status, "error": r.error, "costUsd": r.cost_usd, "ms": r.ms}
     if r.gate is not None:
@@ -320,27 +356,56 @@ def cmd_run(args):
             raise
         return _print_prerun_failure_json(None, e)
 
+    # Steps run on worker threads. Write each progress line whole, so two
+    # steps finishing together cannot splice their lines.
+    say_lock = threading.Lock()
+
+    def say(line):
+        with say_lock:
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+
+    # What finished, for a run stopped with Ctrl-C: wf.run() then returns no result.
+    finished = {}
+
     def progress(evt):
+        kind = evt["type"]
+        if kind == "node-start":
+            finished.setdefault(evt["node_id"], {
+                "status": "error", "error": "interrupted (Ctrl-C) while this step was running",
+                "costUsd": None, "ms": None})
+        elif kind in ("node-done", "node-error", "node-gated", "node-skipped"):
+            status = {"node-done": "done", "node-error": "error",
+                      "node-gated": "gated", "node-skipped": "skipped"}[kind]
+            finished[evt["node_id"]] = {"status": status, "error": evt.get("error"),
+                                        "costUsd": evt.get("cost_usd"), "ms": evt.get("ms")}
         if args.json:
             return
-        if evt["type"] == "node-start":
-            print("▶ %s (%s)" % (evt["name"], evt["node_id"]), file=sys.stderr)
-        elif evt["type"] == "node-done":
-            print("✓ %s — %d ms" % (evt["name"], evt.get("ms") or 0), file=sys.stderr)
-        elif evt["type"] == "node-error":
-            print("✗ %s — %s" % (evt["name"], evt.get("error")), file=sys.stderr)
-        elif evt["type"] == "node-gated":
-            print("⛔ %s (%s) gated: %s" % (evt["name"], evt["node_id"], evt["message"]),
-                  file=sys.stderr)
-        elif evt["type"] == "node-skipped":
-            print("⤼ %s (%s) skipped — gate %s said no" % (evt["name"], evt["node_id"],
-                                                         evt["gated_by"]), file=sys.stderr)
-        elif evt["type"] == "node-note":
+        if kind == "node-start":
+            say("▶ %s (%s)" % (evt["name"], evt["node_id"]))
+        elif kind == "node-done":
+            say("✓ %s — %d ms" % (evt["name"], evt.get("ms") or 0))
+        elif kind == "node-error":
+            say("✗ %s — %s" % (evt["name"], evt.get("error")))
+        elif kind == "node-gated":
+            say("⛔ %s (%s) gated: %s" % (evt["name"], evt["node_id"], evt["message"]))
+        elif kind == "node-skipped" and evt.get("gated_by") is not None:
+            say("⤼ %s (%s) skipped — gate %s said no" % (evt["name"], evt["node_id"],
+                                                       evt["gated_by"]))
+        elif kind == "node-skipped" and evt.get("reason") == "branch":
+            say("⤼ %s (%s) skipped — its branch was not chosen" % (evt["name"], evt["node_id"]))
+        elif kind == "node-note":
             # e.g. a fixed-batch model billed for 4 images and the node keeps 1
-            print("⚠ %s — %s" % (evt["name"], evt["message"]), file=sys.stderr)
-        elif evt["type"] == "prompt-trimmed":
-            print("✂ %s — prompt trimmed %d → %d characters (cap %d)"
-                  % (evt["name"], evt["from"], evt["to"], evt["cap"]), file=sys.stderr)
+            say("⚠ %s — %s" % (evt["name"], evt["message"]))
+        elif kind == "prompt-trimmed":
+            say("✂ %s — prompt trimmed %d → %d characters (cap %d)"
+                % (evt["name"], evt["from"], evt["to"], evt["cap"]))
+
+    # A graph recovered from a damaged link, a media path that could not be
+    # used, or a wire that was dropped changes what the run sends. inspect
+    # showed these; run said nothing.
+    for w in wf.warnings:
+        print("warning: %s" % w, file=sys.stderr)
 
     failure = None
     try:
@@ -360,6 +425,8 @@ def cmd_run(args):
         if not args.json:
             raise
         return _print_prerun_failure_json(wf, e)
+    except KeyboardInterrupt:
+        return _report_interrupted(wf, finished, args.json)
 
     friendly = [o.key for o in wf.outputs]
     videos = _sprite_videos(result, wf.outputs)
@@ -498,6 +565,16 @@ get the JSON file. Inspect each workflow before running paid model steps.""",
     except NanoodleError as e:
         print("error: %s" % e, file=sys.stderr)
         return 1
+    except OSError as e:
+        # e.g. a workflow path that does not exist or is a directory
+        if e.filename is not None:
+            print("error: cannot read %r: %s" % (e.filename, e.strerror or e), file=sys.stderr)
+        else:
+            print("error: %s" % e, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("error: interrupted (Ctrl-C)", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":
