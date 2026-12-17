@@ -22,6 +22,7 @@ from . import (MediaRef, NanoodleError, RunError, Workflow, __version__,
                media_from_file)
 from .media import MODEL_FILE_MIMES
 from ._step_files import save_steps, select_steps
+from .workflow import fixed_setting_options
 
 _MEDIA_EXT = re.compile(
     r"\.(png|apng|jpe?g|gif|webp|bmp|avif|ico|cur|mp3|wav|ogg|oga|opus|flac|aac|m4a|mp4|webm|mov)$", re.I)
@@ -133,6 +134,11 @@ def cmd_inspect(args):
         line = "  %-24s kind=%s" % (s.key, s.kind)
         if s.default not in (None, ""):
             line += "  current=%r" % _fmt_default(s.default)
+        options = fixed_setting_options(s, wf.graph.node(s.node_id).type)
+        if options:
+            line += "  options=%s" % "|".join(options)
+        elif s.kind == "boolean":
+            line += "  options=true|false"
         print(line)
     if not wf.settings:
         print("  (none)")
