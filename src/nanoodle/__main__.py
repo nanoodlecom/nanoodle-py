@@ -236,6 +236,18 @@ def _save_outputs(result, outputs, out_dir, videos):
     return saved, frame_files, errors
 
 
+DEFAULT_OUT = "noodle-out"
+
+
+def _check_out_dir(out_dir, what):
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        if not os.access(out_dir, os.W_OK | os.X_OK):
+            raise PermissionError("no write access")
+    except (OSError, ValueError) as error:
+        raise NanoodleError("cannot save %s under %r — %s" % (what, out_dir, error)) from error
+
+
 def _pay_printer(inv):
     # accountless x402: print the Nano invoice on stderr and let the engine wait
     # for the deposit. The send happens in the user's own wallet — never here.
@@ -299,13 +311,12 @@ def cmd_run(args):
         settings = _parse_kv(args.set, "set") or None
         steps = select_steps(wf.graph, getattr(args, "save_step", None))
         if steps:
-            args.out = args.out or "noodle-out"
-            try:
-                os.makedirs(args.out, exist_ok=True)
-                if not os.access(args.out, os.W_OK | os.X_OK):
-                    raise PermissionError("no write access")
-            except (OSError, ValueError) as error:
-                raise NanoodleError("cannot save steps under %r — %s" % (args.out, error)) from error
+            args.out = args.out or DEFAULT_OUT
+            _check_out_dir(args.out, "steps")
+        elif args.out:
+            # Check before the run: a folder that cannot be written is found
+            # now, not after the models have been paid for.
+            _check_out_dir(args.out, "outputs")
     except (NanoodleError, OSError) as e:
         # the graph would not even load (bad path, unreadable file, malformed save), or an
         # --input/--set argument is malformed. The human path keeps raising exactly as
@@ -357,6 +368,15 @@ def cmd_run(args):
 
     friendly = [o.key for o in wf.outputs]
     videos = _sprite_videos(result, wf.outputs)
+    if (not args.out and not args.json
+            and (videos or any(isinstance(result.outputs.get(k), MediaRef) for k in friendly))):
+        # Without --out the text output can only show a link, and an inline
+        # picture has none: printing its first characters lost a paid image.
+        # Save media where --save-step and the JavaScript CLI do. --json keeps
+        # returning the full URL in the payload instead.
+        args.out = DEFAULT_OUT
+        print("saving media under ./%s (choose another folder with --out DIR)" % DEFAULT_OUT,
+              file=sys.stderr)
     saved, frame_files, save_errors = _save_outputs(result, wf.outputs, args.out, videos) if args.out else ({}, {}, [])
     step_files = save_steps(steps, result, wf.outputs, args.out, saved, frame_files, save_errors) if steps else {}
     if args.json:
@@ -394,7 +414,13 @@ def cmd_run(args):
         for key in friendly:
             value = result.outputs.get(key)
             if isinstance(value, MediaRef):
-                print("%s: %s" % (key, saved.get(key) or value.url[:96]))
+                if saved.get(key):
+                    shown = saved[key]
+                elif value.url.startswith("data:"):
+                    shown = "(not saved — inline %s)" % (value.mime or "media")
+                else:
+                    shown = value.url   # whole: a cut link cannot be opened
+                print("%s: %s" % (key, shown))
                 for i, path in enumerate(frame_files.get(key, [])[1:], 2):
                     if path:
                         print("%s_frame%d: %s" % (key, i, path))
@@ -453,7 +479,8 @@ get the JSON file. Inspect each workflow before running paid model steps.""",
                        help="input value; @file reads a file (repeatable)")
     p_run.add_argument("--set", action="append", metavar="NODE.FIELD=VALUE",
                        help="setting override (repeatable)")
-    p_run.add_argument("--out", metavar="DIR", help="save media outputs, sprite videos and all extracted frames into DIR")
+    p_run.add_argument("--out", metavar="DIR", help="save media outputs, sprite videos and all extracted frames into DIR "
+                            "(default ./noodle-out; with --json, media URLs are returned instead)")
     p_run.add_argument("--save-step", action="append", metavar="ID",
                        help="keep this step's result under --out (default ./noodle-out), even if another "
                             "step uses it. Repeat for more steps. Find IDs under Nodes in inspect")
