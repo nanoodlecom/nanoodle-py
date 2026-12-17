@@ -67,7 +67,12 @@ available, the step's output ports in `out`.
 A closed gate alone lets the run finish normally. Looking up an output the
 gate suppressed raises `GatedOutputError`.
 If a final step fails, catch `RunError` and inspect its `result` for partial
-outputs and charges. Invalid inputs or wiring can fail before a run even
+outputs and charges.
+
+A video, 3D or music step records the provider's job ID in `run_id` as soon as
+the paid submit returns it (the progress callback also gets a `node-run-id`
+event, and the CLI's `--json` shows it as `runId`). A step that timed out keeps
+it: the job may still finish, and bill, on NanoGPT's side. Invalid inputs or wiring can fail before a run even
 starts. See [execution order](SPEC-engine.md#execution-order).
 
 ## Services and tests

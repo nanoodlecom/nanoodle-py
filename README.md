@@ -194,6 +194,13 @@ lanes no output depends on only appear in `result.errors`. Unknown/unsupported
 node types, missing required inputs, bad keys, and a missing API key all fail
 **before** anything is spent.
 
+Settings are checked before the first request too. A switch takes `true` or
+`false` (`True`, `yes`, `1`, `on`, `no`, `0` and `off` also work). A number must be a
+finite number within the setting's range. A fixed choice such as an LLM's
+`format` or a Decide `mode` must be one of the listed options, in any case.
+Model-dependent choices (image size, video aspect, length and resolution,
+reasoning effort) and text pass through as typed.
+
 ### Gates (Decide said no)
 
 A ⚖️ `decide` node in yes/no mode with **gate** on stops its branch when the
@@ -319,6 +326,10 @@ is `0.0`, and the reason is in `errors[0].message`:
                           "message": "missing required input: Answer"}],
  "promptTrims": [], "payments": []}
 ```
+
+Ctrl-C stops the run and exits 130. With `--json`, stdout still gets the same
+payload: the steps that finished with their cost, the step that was running, and
+`costExact: false`, because a step already sent may still be billed.
 
 When an output cannot be saved, the CLI continues saving the other media.
 `--json` reports the save error and the unsaved output’s URL alongside the run result.

@@ -37,7 +37,8 @@ class NodeRun(object):
     ran, never billed. (Comment nodes are 'skipped' with gated_by None.)
     """
 
-    __slots__ = ("status", "out", "error", "cost_usd", "ms", "gate", "gated_by", "skip_reason")
+    __slots__ = ("status", "out", "error", "cost_usd", "ms", "gate", "gated_by", "skip_reason",
+                 "run_id")
 
     def __init__(self):
         self.status = "pending"
@@ -48,6 +49,10 @@ class NodeRun(object):
         self.gate = None
         self.gated_by = None
         self.skip_reason = None
+        # The provider's job id for an async video, 3D or audio step, once the
+        # paid submit returned it. A step that timed out or was abandoned keeps
+        # it, so the job that may still finish (and bill) can be found.
+        self.run_id = None
 
     def __repr__(self):
         extra = ""
@@ -222,6 +227,83 @@ class RunResult(object):
 
 _MISSING = object()
 
+# Select settings whose choices depend on the chosen model (an image size, a
+# video length) or on the server (an endpoint route, a reasoning level). Their
+# listed options are the editor's defaults, not every valid value, so an
+# override passes through as typed.
+_MODEL_DEPENDENT_SELECTS = {"size", "aspect", "duration", "resolution", "reasoningEffort"}
+_OPEN_SELECTS = {("endpoint", "mode")}
+_TRUE_WORDS = ("true", "1", "yes", "on")
+_FALSE_WORDS = ("false", "0", "no", "off")
+
+
+def _coerce_setting(spec, value, node_type):
+    """Check one setting override before anything runs.
+
+    Each runner reads a setting its own way: a switch is on only for True or
+    "true", a mode it does not know falls back to the first mode, and a number
+    it cannot read is dropped or fails when that step starts. A typo therefore
+    became a different run, or failed after the steps before it had already
+    been paid for. Normalize what is clearly meant (True, "yes", "JSON" in any
+    case) and refuse the rest before the first request.
+    """
+    if value is None:
+        return value
+    if isinstance(value, (dict, list, tuple, set)):
+        raise NanoodleError("setting %r expects a single value — got %s"
+                            % (spec.key, type(value).__name__))
+    if spec.kind == "boolean":
+        if isinstance(value, bool):
+            return value
+        word = str(value).strip().lower()
+        if word == "":
+            return value
+        if word in _TRUE_WORDS:
+            return "true"
+        if word in _FALSE_WORDS:
+            return "false"
+        raise NanoodleError("setting %r is a switch — use true or false, got %r" % (spec.key, value))
+    if spec.kind == "number":
+        if isinstance(value, bool):
+            raise NanoodleError("setting %r expects a number — got %r" % (spec.key, value))
+        text = str(value).strip()
+        if text == "":
+            return value
+        try:
+            number = float(text)
+        except (TypeError, ValueError, OverflowError):
+            number = math.nan
+        if not math.isfinite(number):
+            raise NanoodleError("setting %r expects a number — got %r" % (spec.key, value))
+        if spec.min is not None and number < spec.min:
+            raise NanoodleError("setting %r must be at least %s — got %r"
+                                % (spec.key, _plain_number(spec.min), value))
+        if spec.max is not None and number > spec.max:
+            raise NanoodleError("setting %r must be at most %s — got %r"
+                                % (spec.key, _plain_number(spec.max), value))
+        return value
+    options = fixed_setting_options(spec, node_type)
+    if options:
+        text = str(value).strip()
+        for option in options:
+            if text.lower() == option.lower():
+                return option
+        raise NanoodleError("invalid choice %r for setting %s — options: %s"
+                            % (value, spec.key, ", ".join(options)))
+    return value
+
+
+def fixed_setting_options(spec, node_type):
+    """The listed options when they are the only values a setting accepts, else None."""
+    if (spec.kind == "select" and spec.options and spec.field not in _MODEL_DEPENDENT_SELECTS
+            and (node_type, spec.field) not in _OPEN_SELECTS):
+        return list(spec.options)
+    return None
+
+
+def _plain_number(n):
+    return "%d" % n if float(n).is_integer() else "%s" % n
+
 
 class Workflow(object):
     """A loaded nanoodle workflow (the downloadable noodle-graph.json save).
@@ -389,7 +471,7 @@ class Workflow(object):
             if locked_node(target):
                 raise NanoodleError("setting %r targets locked node %s (%s)"
                                     % (key, target.id, display_name(target)))
-            target.fields[sspec.field] = value
+            target.fields[sspec.field] = _coerce_setting(sspec, value, target.type)
 
         issues = unconditional_competing_input_issues(graph)
         if issues:
@@ -793,6 +875,9 @@ class Workflow(object):
             pool.shutdown(wait=not abandoned)
 
         # ---- assemble result -------------------------------------------------
+        for nid, run_id in engine.run_ids().items():
+            if nid in runs:
+                runs[nid].run_id = run_id
         # Catch any deposit that settled after the abandonment pass above, so no
         # sent XNO is left without a payment id in the result.
         for p in engine.unredeemed_payments():
