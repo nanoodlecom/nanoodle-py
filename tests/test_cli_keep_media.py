@@ -67,3 +67,36 @@ class KeepMediaTest(MockedTest):
         self.assertEqual(code, 1)
         self.assertIn("Image: %s\n" % asset, out)
         self.assertIn("could not download media (404)", err)
+
+    def test_a_second_run_keeps_the_first_runs_picture(self):
+        # A plain run, a run into --out, and a final step kept with --save-step:
+        # none may replace a picture an earlier run paid for.
+        earlier = b"an earlier run's paid picture"
+        for extra, folder in (((), "noodle-out"), (("--out", "mine"), "mine"),
+                              (("--out", "steps", "--save-step", "n3"), "steps")):
+            with self.subTest(extra=extra):
+                (self.folder / folder).mkdir(exist_ok=True)
+                (self.folder / folder / "Image.png").write_bytes(earlier)
+                (self.folder / folder / "image.PNG.keep").write_bytes(b"other")
+                for second in ("Image_2.png", "Image_3.png"):
+                    code, out, err = run_cli(self.argv(*extra))
+                    self.assertEqual(code, 0, err)
+                    saved = Path(folder) / second
+                    self.assertIn("Image: %s" % saved, out)
+                    self.assertEqual((self.folder / saved).read_bytes(), base64.b64decode(PNG_B64))
+                self.assertEqual((self.folder / folder / "Image.png").read_bytes(), earlier)
+                self.assertEqual(sorted(p.name for p in (self.folder / folder).iterdir()),
+                                 ["Image.png", "Image_2.png", "Image_3.png", "image.PNG.keep"])
+
+    def test_place_file_claims_a_free_name_and_never_replaces_one(self):
+        from nanoodle._step_files import place_file
+        (self.folder / "Image.png").write_bytes(b"first")
+        part = self.folder / "part"
+        part.write_bytes(b"second")
+        used = {"image_2.png"}   # taken earlier in this run
+        path = place_file(str(part), str(self.folder), "Image", "png", used, avoid={"image_3.png"})
+        self.assertEqual(os.path.basename(path), "Image_4.png")
+        self.assertEqual((self.folder / "Image.png").read_bytes(), b"first")
+        self.assertEqual(Path(path).read_bytes(), b"second")
+        self.assertFalse(part.exists())
+        self.assertIn("image_4.png", used)

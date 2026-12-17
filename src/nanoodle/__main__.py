@@ -21,7 +21,7 @@ import tempfile
 from . import (MediaRef, NanoodleError, RunError, Workflow, __version__,
                media_from_file)
 from .media import MODEL_FILE_MIMES
-from ._step_files import save_steps, select_steps
+from ._step_files import place_file, save_steps, select_steps
 
 _MEDIA_EXT = re.compile(
     r"\.(png|apng|jpe?g|gif|webp|bmp|avif|ico|cur|mp3|wav|ogg|oga|opus|flac|aac|m4a|mp4|webm|mov)$", re.I)
@@ -197,32 +197,19 @@ def _save_outputs(result, outputs, out_dir, videos):
     reserved = {f"{stem}.{ext}".lower() for _, _, stem, ext, _ in media}
     used = set()
 
-    def output_path(stem, ext):
-        filename = f"{stem}.{ext}"
-        if filename.lower() in used:
-            suffix = 2
-            filename = f"{stem}_{suffix}.{ext}"
-            while filename.lower() in reserved:
-                suffix += 1
-                filename = f"{stem}_{suffix}.{ext}"
-        reserved.add(filename.lower())
-        used.add(filename.lower())
-        return os.path.join(out_dir, filename)
-
     saved = {}
     for output, value, stem, ext, frame in media:
         try:
-            if ext == "bin" and not value.mime:
-                # A hosted video may first reveal its type in the response.
-                # Stream it once, then choose a name alongside the other results.
-                with tempfile.TemporaryDirectory(dir=out_dir) as temp:
-                    part = os.path.join(temp, "download")
-                    value.save(part)
-                    path = output_path(stem, value.suggested_extension())
-                    os.replace(part, path)
-            else:
-                path = output_path(stem, ext)
-                value.save(path)
+            # Download first, then name the file: a hosted video may reveal its
+            # type only in the response. place_file never replaces a file, so
+            # a second run keeps the first run's paid media (Image_2.png).
+            late_type = ext == "bin" and not value.mime
+            with tempfile.TemporaryDirectory(dir=out_dir) as temp:
+                part = os.path.join(temp, "download")
+                value.save(part)
+                if late_type:
+                    ext = value.suggested_extension()
+                path = place_file(part, out_dir, stem, ext, used, reserved)
         except (NanoodleError, OSError, ValueError) as error:
             errors.append(_output_save_error(output, error))
             path = None

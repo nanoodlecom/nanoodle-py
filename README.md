@@ -298,7 +298,7 @@ python -m nanoodle inspect poster.noodle-graph.json
 python -m nanoodle run poster.noodle-graph.json --input "Idea=A ramen shop on a rainy night, warm inside and blue outside" --out ./renders
 ```
 
-- `--out DIR` — save media outputs to files. The folder is checked before the run starts. Without `--out`, a plain run saves media under `./noodle-out`, and `--json` returns each media URL in the payload instead of saving it. When a Video to frames node is a final output, the CLI saves every extracted frame in order. With `--json`, `outputs` keeps the first image. For multiple frames, `frameFiles` lists their paths by output name.
+- `--out DIR` — save media outputs to files. The folder is checked before the run starts. Without `--out`, a plain run saves media under `./noodle-out`, and `--json` returns each media URL in the payload instead of saving it. A file never replaces an earlier one: if `Image.png` exists, the run saves `Image_2.png`, then `Image_3.png`, and prints the name it used. When a Video to frames node is a final output, the CLI saves every extracted frame in order. With `--json`, `outputs` keeps the first image. For multiple frames, `frameFiles` lists their paths by output name.
 - `--json` — machine-readable result
 - `--env-file PATH` — load `.env`-style `KEY=VALUE` lines (existing env vars win)
 

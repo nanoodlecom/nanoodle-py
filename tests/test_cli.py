@@ -122,13 +122,15 @@ class SpriteFilesTest(unittest.TestCase):
             self.assertEqual(video, {"url": None, "mime": "video/mp4", "file": str(Path(d) / "Walk_video.mp4")})
             self.assertEqual(Path(video["file"]).read_bytes(), movie)
 
+            # Later runs into the same folder keep the earlier files (Walk_2.png).
             code, out, err = run_cli(args + ["--out", d])
             self.assertEqual(code, 0, err)
-            self.assertIn("render.video: " + video["file"], out)
+            self.assertIn("render.video: " + str(Path(d) / "Walk_video_2.mp4"), out)
+            self.assertEqual(Path(video["file"]).read_bytes(), movie)
             code, out, err = run_cli(["run", str(path), "--input", "source.image=@" + str(still),
                                       "--out", d, "--json"])
             self.assertEqual(code, 0, err)
-            self.assertEqual(json.loads(out)["outputs"]["Walk"]["file"], poster)
+            self.assertEqual(json.loads(out)["outputs"]["Walk"]["file"], str(Path(d) / "Walk_3.png"))
             self.assertNotIn("extraOutputs", json.loads(out))
 
     def test_at_file_slices_gltf_and_binary_ply_and_preserves_upload_extension(self):
