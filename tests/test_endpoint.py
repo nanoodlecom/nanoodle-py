@@ -8,7 +8,7 @@ from unittest import mock
 from tests._util import FAST, MockedTest
 from tests.harness import binary_response, chat_response
 
-from nanoodle import MediaRef, NanoodleError, RunError
+from nanoodle import MediaRef, RunError
 from nanoodle.endpoint import endpoint_resolve_target, endpoint_url_ok
 from nanoodle.graph import Node
 
@@ -94,7 +94,17 @@ class EndpointRunTest(MockedTest):
                            ("chat", "<html>"), ("chat", "")):
             with self.subTest(mode=mode, body=body), self.assertRaises(RunError) as ctx:
                 self.reply(mode, {"status": 200, "body": body, "headers": {"Content-Type": "application/json"}})
-            self.assertEqual(ctx.exception.result.nodes["n"].code, "http")
+            self.assertEqual(ctx.exception.result.nodes["n"].code, "empty-result")
+
+    def test_the_submit_limit_covers_endpoints_and_the_cost_is_about_nanogpt_only(self):
+        self.mock.script("POST", "/x", dict(chat_response("late"), delay=1))
+        wf = self.wf_dict({"nodes": [{"id": "n", "type": "endpoint", "fields": {
+            "url": self.mock.base_url + "/x", "mode": "chat", "prompt": "p"}}]}, timeouts={"submit": 0.1})
+        with self.assertRaises(RunError) as ctx:
+            wf.run()
+        self.assertEqual(ctx.exception.result.nodes["n"].code, "timeout")
+        self.assertTrue(ctx.exception.result.cost_exact)
+        self.assertEqual(len(self.mock.requests), 1)
 
     def test_chat_does_not_send_the_nanogpt_key(self):
         self.mock.script("POST", "/v1/chat/completions", chat_response("pong", cost_usd=9))

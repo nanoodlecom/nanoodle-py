@@ -209,7 +209,8 @@ def _media(v):
     return url if isinstance(url, str) else v
 
 
-def endpoint_request_body(mode, node, inp):
+def endpoint_request_body(mode, node, inp, audio_input):
+    """``audio_input(sound)`` makes the chat part of a wired sound."""
     inp = inp or {}
     fields = getattr(node, "fields", None) or {}
     model = _model(node)
@@ -221,11 +222,7 @@ def endpoint_request_body(mode, node, inp):
             messages.append({"role": "system", "content": sys})
         image = _media(inp.get("image"))
         imgs = image if isinstance(image, list) else ([image] if image else [])
-        aud = None
-        audio = _media(inp.get("audio"))
-        if audio:
-            data = re.sub(r"^data:[^,]*,", "", str(audio))
-            aud = {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}
+        aud = audio_input(inp["audio"]) if inp.get("audio") else None
         if imgs or aud:
             parts = [{"type": "text", "text": prompt or ""}]
             for url in imgs:
@@ -338,7 +335,7 @@ def _not_json(mode, ct, raw):
 
 
 def _unusable(message):
-    return NanoodleError(message, code="http")
+    return NanoodleError(message, code="empty-result")
 
 
 def _parse_chat(j, _media):

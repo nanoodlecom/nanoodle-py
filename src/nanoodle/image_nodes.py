@@ -60,7 +60,7 @@ def _images(answer):
         if isinstance(url, str) and url:
             found.append((url, item.get("layer")))
     if not found:
-        raise NanoodleError("no image in response", code="http")
+        raise NanoodleError("no image in response", code="empty-result")
     return found
 
 
@@ -104,7 +104,7 @@ def run_edit(engine, node, inp, on_cost):
     most = image_limit(catalog_item(engine.catalog, "image", model_of(node)), "max_input_images")
     if most is not None and len(images) > most:
         # A graph can hold more references than the model it was switched to takes.
-        engine.note(node, "dropped %d image(s) over this model's limit of %d" % (len(images) - most, most))
+        engine.input_dropped(node, "dropped %d image(s) over this model's limit of %d" % (len(images) - most, most))
         images = images[:most]
     images = [engine.fit_image(node, url) for url in images]
     if sum(map(len, images)) > MEDIA_INLINE_MAX:

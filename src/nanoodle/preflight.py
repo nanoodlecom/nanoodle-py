@@ -55,7 +55,8 @@ def apply_values(graph, specs, unlisted, inputs, settings, setting_specs):
             target = graph.node(spec.node_id)
             if spec.locked:
                 raise NanoodleError("setting %r targets locked node %s (%s)"
-                                    % (key, target.id, display_name(target)), code="locked")
+                                    % (key, target.id, display_name(target)), code="locked",
+                                    node_id=target.id, node_name=display_name(target))
             target.fields[spec.field] = setting_value(spec, value, target.fields.get(spec.field))
     for spec, value in found:
         graph.node(spec.node_id).fields[spec.field] = input_value(spec, value, has_network=has_network)
@@ -82,10 +83,14 @@ def apply_defaults(graph, specs, supplied):
         if not is_blank(spec.default):
             fields[spec.field] = spec.default
         elif not spec.optional and spec.kind != "choice":   # check_step reports a choice with no options
-            missing.append(spec.key)
+            missing.append((spec.key, node))
     if missing:
+        blamed = missing[0][1]
+        blame = {"node_id": blamed.id, "node_name": display_name(blamed)} if len(missing) == 1 else {}
         raise NanoodleError("missing required input%s: %s"
-                            % ("s" if len(missing) > 1 else "", ", ".join(missing)), code="missing-input")
+                            % ("s" if len(missing) > 1 else "",
+                               ", ".join("%s (node %s)" % (key, node.id) for key, node in missing)),
+                            code="missing-input", **blame)
 
 
 def _check_locked_inputs(node, wired):
@@ -114,7 +119,8 @@ def check_steps(steps, wires, catalog):
             check_step(node, ports, wired_fields, catalog)
             _check_locked_inputs(node, {*ports, *wired_fields})
         except NanoodleError as error:
-            raise NanoodleError("%s (node %s)" % (error, nid), code=error.code) from None
+            raise NanoodleError("%s (node %s)" % (error, nid), code=error.code,
+                                node_id=nid, node_name=display_name(node)) from None
 
 
 def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, can_pay):
@@ -141,7 +147,7 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
                             "environment variable, or pass payment= for accountless "
                             "x402 runs (this workflow calls NanoGPT)", code="no-key")
     for node in steps:
-        check_tools(node)
+        check_tools(node, classify_inbound(node, wires.inbound(node.id))[0])
     renders = [node for node in steps if node.type == "render3d"]
     if renders:
         # Inspection never imports Playwright.

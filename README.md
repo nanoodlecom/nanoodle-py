@@ -222,7 +222,12 @@ same when a message changes: `no-key`, `auth`, `funds`, `http`, `network`, `time
 `redirect` means that a server sent the request on to another host: the key and the prompt
 are not sent there. `download` means that a finished result could not be fetched, and names
 the job. `unsupported-model-input` means that the catalog you passed says the model cannot
-take the wired picture or sound.
+take the wired picture or sound. `empty-result` means that an answer had nothing usable in
+it; what it cost is kept. A run refused before it starts names the step in the error's
+`node_id` and `node_name`, when one step is the reason.
+
+`result.notices` lists wired media that a step left out because the model does not take it,
+as `{"code": "input-dropped", "message", "node_id", "name"}`.
 
 Settings are checked before the first request too. A switch takes `true` or
 `false` (`True`, `yes`, `1`, `on`, `no`, `0` and `off` also work). A number must be a
@@ -331,7 +336,8 @@ To compare the written prompt with the picture, add `--save-step n2` to
 the run command before you start. Running again costs money.
 
 `--base-url` sends the requests to another address. Without it `NANOGPT_BASE_URL` is used,
-and NanoGPT when that is not set either.
+and NanoGPT when that is not set either. `--submit-timeout-ms` is the longest wait for the
+answer to one request that can bill (1800000).
 
 ```bash
 python -m nanoodle inspect poster.noodle-graph.json

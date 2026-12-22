@@ -341,6 +341,14 @@ def _base_url(args):
     return (args.base_url or "").strip() or os.environ.get("NANOGPT_BASE_URL", "").strip() or "https://nano-gpt.com"
 
 
+def _timeouts(args):
+    if args.submit_timeout_ms is None:
+        return None
+    if not 0 < args.submit_timeout_ms < float("inf"):
+        raise NanoodleError("--submit-timeout-ms must be a number above 0", code="invalid-timeout")
+    return {"submit": args.submit_timeout_ms / 1000}
+
+
 def cmd_run(args):
     # --pay = accountless x402: the key is deliberately dropped (api_key="" stays
     # explicitly keyless — None would fall back to $NANOGPT_API_KEY and charge an account).
@@ -350,7 +358,8 @@ def cmd_run(args):
                            api_key="" if pay else args.api_key,
                            catalog=_video_catalog(args),
                            payment=_pay_printer if pay else None,
-                           base_url=_base_url(args))
+                           base_url=_base_url(args),
+                           timeouts=_timeouts(args))
         inputs = _parse_kv(args.input, "input")
         settings = _parse_kv(args.set, "set") or None
         steps = select_steps(wf.graph, getattr(args, "save_step", None))
@@ -574,6 +583,8 @@ get the JSON file. Inspect each workflow before running paid model steps.""",
                             "Nano (XNO) invoice (nano: URI + address) on stderr and waits for "
                             "the deposit (x402; ignores any configured key; your own "
                             "self-custody wallet does the send)")
+    p_run.add_argument("--submit-timeout-ms", type=float, default=None,
+                       help="longest wait for the answer to one request that can bill (default 1800000)")
     p_run.add_argument("--timeout", type=float, default=None, help="overall run timeout (seconds)")
     p_run.set_defaults(fn=cmd_run)
 

@@ -30,6 +30,15 @@ def _audio_part(url):
     return {"type": "input_audio", "input_audio": {"data": data, "format": _AUDIO_FORMATS.get(fmt, fmt)}}
 
 
+def audio_input(engine, source):
+    """The input_audio part for a sound; a hosted one is read, without credentials."""
+    url = as_url(source)
+    if not is_data_url(url):
+        mime, data = engine.read_media(url)
+        url = make_data_url(data, mime)
+    return _audio_part(url)
+
+
 def _image_part(url):
     return {"type": "image_url", "image_url": {"url": url}}
 
@@ -51,7 +60,7 @@ def _reply_text(answer, show_thinking=False):
     message = as_dict(as_dict(choices[0]).get("message")) if isinstance(choices, list) and choices else {}
     text = _joined(message.get("content"))
     if text is None:
-        raise NanoodleError("no text in response", code="http")
+        raise NanoodleError("no text in response", code="empty-result")
     thinking = _joined(message.get("reasoning")) if show_thinking else None
     return "```thinking\n%s\n```\n\n%s" % (thinking, text) if thinking else text
 
@@ -70,12 +79,8 @@ def run_llm(engine, node, inp, on_cost):
     fields = node.fields
     prompt = prompt_of(node, "no prompt")
     parts = [_image_part(engine.fit_image(node, url)) for url in media_ports(inp, IMG_PORT_RE)]
-    audio = as_url(inp.get("audio"))
-    if audio:
-        if not is_data_url(audio):
-            mime, data = engine.read_media(audio)
-            audio = make_data_url(data, mime)
-        parts.append(_audio_part(audio))
+    if inp.get("audio"):
+        parts.append(audio_input(engine, inp["audio"]))
     system = js_trim(text_field(node, "system"))
     messages = [{"role": "system", "content": system}] if system else []
     messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})

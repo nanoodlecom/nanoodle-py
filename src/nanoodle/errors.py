@@ -8,17 +8,23 @@ class NanoodleError(Exception):
     "http", "timeout", ...), the same in the JavaScript, Python and Rust
     executors: match on it, not on the message. None when the failure has no
     code of its own. ``status`` is the HTTP status when a server answered.
+    ``node_id`` and ``node_name`` name the step to blame when a run is refused
+    before it starts and one step is the reason.
     """
 
     code = None
     status = None
+    node_id = None
+    node_name = None
 
-    def __init__(self, message="", code=None, status=None):
+    def __init__(self, message="", code=None, status=None, node_id=None, node_name=None):
         super().__init__(message)
         if code is not None:
             self.code = code
         if status is not None:
             self.status = status
+        if node_id is not None:
+            self.node_id, self.node_name = node_id, node_name
 
 
 class UnsupportedNodeError(NanoodleError):

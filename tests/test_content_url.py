@@ -1,4 +1,3 @@
-import json
 import unittest
 
 from nanoodle import NanoodleError, RunError

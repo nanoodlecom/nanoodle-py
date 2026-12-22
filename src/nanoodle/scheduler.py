@@ -565,7 +565,8 @@ class GraphRun(object):
             result = RunResult(outputs, runs, errors, cost_usd=self.cost_usd,
                                cost_exact=self.cost_known and not self.engine.unpriced_requests(),
                                remaining_balance=self.balance, prompt_trims=list(self.prompt_trims),
-                               payments=self.engine.payments(), gated=self.gated, gated_outputs=gated_outputs)
+                               payments=self.engine.payments(), gated=self.gated, gated_outputs=gated_outputs,
+                               notices=list(self.engine.notices))
         if failed:
             message = "output node%s failed: " % ("s" if len(failed) > 1 else "")
         elif skipped and len(skipped) == len(specs):

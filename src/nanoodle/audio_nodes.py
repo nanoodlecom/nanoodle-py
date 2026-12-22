@@ -13,7 +13,7 @@ from .http_pool import origin_of
 from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef, as_url, is_data_url, is_page_type,
                     make_data_url, media_type, parse_data_url)
 from .models import AUDIO_URL_MODELS, SONG_COUNT_RE, audio_dropped_keys
-from .steps import as_dict, failure_reason, first_text, model_of, prompt_of, text_field
+from .steps import DONE, FAILED, as_dict, failure_reason, first_text, model_of, prompt_of, text_field
 from .transport import encode_multipart
 from .unset import is_unset, js_number, js_string, js_trim
 
@@ -137,16 +137,15 @@ def _poll(engine, node, model, submitted):
     if submitted.get("isApiRequest") is not None:
         query["isApiRequest"] = js_string(submitted["isApiRequest"])
     path = AUDIO_STATUS + "?" + urllib.parse.urlencode(query)
-    for answer, seconds in engine.poll_job(path, engine.poll_audio, engine.timeout_audio, job, "audio"):
-        status = js_string(answer.get("status") or "").lower()
-        engine.note_poll(node, job, status, seconds, queue=answer.get("queuePosition"))
-        if status in ("completed", "succeeded"):
+    for answer, status, seconds in engine.poll_job(path, engine.poll_audio, engine.timeout_audio, job, "audio"):
+        engine.note_poll(node, job, status.lower(), seconds, queue=answer.get("queuePosition"))
+        if status in DONE:
             url = _audio_url(answer)
             if not url:
-                raise NanoodleError("completed but no audio url", code="job-failed")
+                raise NanoodleError("completed but no audio url", code="empty-result")
             return url
-        if status in ("error", "failed", "content_policy_violation", "canceled", "cancelled"):
-            raise NanoodleError("audio failed: " + failure_reason(answer, status), code="job-failed")
+        if status in FAILED:
+            raise NanoodleError("audio failed: " + failure_reason(answer, status.lower()), code="job-failed")
 
 
 def _generate(engine, node, on_cost, text, extra):
@@ -160,11 +159,11 @@ def _generate(engine, node, on_cost, text, extra):
         if not url and (answer.get("runId") or answer.get("id")):
             url = _poll(engine, node, model, answer)
         if not url:
-            raise NanoodleError("no audio url in response", code="http")
+            raise NanoodleError("no audio url in response", code="empty-result")
         return engine._media_ref(url)
     on_cost(*cost_from_headers(resp))
     if not resp.body or is_page_type(mime):
-        raise NanoodleError("no audio in response", code="http")
+        raise NanoodleError("no audio in response", code="empty-result")
     if mime is None:    # unnamed bytes have the format that was asked for
         asked = body.get("output_format") or body.get("response_format")
         mime = _FORMAT_MIME.get(js_string(asked), "audio/mpeg")
@@ -229,5 +228,5 @@ def run_transcribe(engine, node, inp, on_cost):
     found = next((v for v in (answer.get("transcription"), answer.get("text"), nested.get("transcription"),
                               nested.get("text")) if v is not None), None)
     if found is None:
-        raise NanoodleError("no transcription in response", code="http")
+        raise NanoodleError("no transcription in response", code="empty-result")
     return {"text": js_string(found)}

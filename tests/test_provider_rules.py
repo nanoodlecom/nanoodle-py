@@ -58,7 +58,7 @@ class StepTest(MockedTest):
         """The step must fail before anything is sent."""
         with self.assertRaises(NanoodleError) as ctx:
             self.run_step(*args, **opts)
-        self.assertEqual(ctx.exception.code, code)
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), (code, "n"))
         self.assertEqual(self.mock.requests, [])
         return str(ctx.exception)
 
@@ -91,10 +91,12 @@ class CatalogGateTest(StepTest):
         self.mock.script("POST", IMAGES, image_response(urls=["https://x/1.png"]))
         photos = [picture((n, 1)) for n in (1, 2, 3)]
         with self.assertWarnsRegex(RuntimeWarning, "dropped 1 image"):
-            self.run_step("edit", {"model": "m", "prompt": "p"},
-                          [(port, "upload", url) for port, url in zip(("image", "image2", "image3"), photos)],
-                          catalog={"image": [{"id": "m", "supported_parameters": {"max_input_images": 2}}]})
+            result = self.run_step(
+                "edit", {"model": "m", "prompt": "p"},
+                [(port, "upload", url) for port, url in zip(("image", "image2", "image3"), photos)],
+                catalog={"image": [{"id": "m", "supported_parameters": {"max_input_images": 2}}]})
         self.assertEqual(self.sent(IMAGES)["imageDataUrl"], photos[:2])
+        self.assertEqual([(n["code"], n["node_id"]) for n in result.notices], [("input-dropped", "n")])
 
 
 class CostTest(StepTest):
@@ -118,7 +120,15 @@ class CostTest(StepTest):
         with self.assertRaises(RunError) as ctx:
             self.run_step("llm", {"model": "m", "prompt": "p"})
         result = ctx.exception.result
-        self.assertEqual((result.nodes["n"].code, result.cost_usd, result.cost_exact), ("http", 0.2, True))
+        self.assertEqual((result.nodes["n"].code, result.cost_usd, result.cost_exact), ("empty-result", 0.2, True))
+
+
+    def test_a_price_in_the_headers_of_an_error_was_charged(self):
+        self.mock.script("POST", CHAT, {"status": 500, "body": b"x", "headers": {"x-cost": "0.5"}})
+        with self.assertRaises(RunError) as ctx:
+            self.run_step("llm", {"model": "m", "prompt": "p"})
+        result = ctx.exception.result
+        self.assertEqual((result.nodes["n"].cost_usd, result.cost_usd, result.cost_exact), (0.5, 0.5, True))
 
 
 class PollTest(StepTest):
@@ -141,6 +151,13 @@ class PollTest(StepTest):
     def test_failed_checks_in_a_row_end_the_wait_and_a_good_one_starts_the_count_again(self):
         bad, pending = {"status": 503}, {"status": 200, "json": {"status": "pending"}}
         self.mock.script("GET", "/api/tts/status", [bad, bad, pending, {"status": 429}, bad, bad])
+        self.assertEqual(self.failed(max_poll_failures=3), "poll-timeout")
+        self.assertEqual(len(self.mock.requests_to("/api/tts/status")), 6)
+
+    def test_a_status_nobody_knows_is_waited_for_but_not_forever(self):
+        def status(word):
+            return {"status": 200, "json": {"status": word}}
+        self.mock.script("GET", "/api/tts/status", [*map(status, ("odd", "odd", "queued", "odd", "", "odd"))])
         self.assertEqual(self.failed(max_poll_failures=3), "poll-timeout")
         self.assertEqual(len(self.mock.requests_to("/api/tts/status")), 6)
 

@@ -338,6 +338,10 @@ class CostExactTest(RunCase):
         for name, answer, exact in (
                 ("priced", lambda _p: chat(), True), ("no price", lambda _p: chat(cost=None), False),
                 ("server error", lambda _p: chat(cost=None, status=500), False),
+                ("bad request", lambda _p: chat(cost=None, status=400), False),
+                ("refused key", lambda _p: chat(cost=None, status=401), True),
+                ("no money", lambda _p: chat(cost=None, status=402), True),
+                ("no such model", lambda _p: chat(cost=None, status=404), True),
                 ("never sent", unreachable, True), ("maybe sent", broken_off, False)):
             with self.subTest(name):
                 self.assertIs(self.exact(answer), exact)

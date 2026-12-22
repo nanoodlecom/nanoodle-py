@@ -206,12 +206,13 @@ def check_step(node, ports, wired_fields=(), catalog=None):
         decide_question_for(mode, node.fields, sum(1 for p in ports if IMG_PORT_RE.match(p)))
 
 
-def check_tools(node):
-    """Raise when a program the step always needs is not installed."""
-    if node.spec().get("ffmpeg"):
+def check_tools(node, ports=()):
+    """Raise when a program the step always needs is not installed. ``ports`` are the wired ones."""
+    shrinks = node.type == "decide" and any(IMG_PORT_RE.match(port) for port in ports)
+    if node.spec().get("ffmpeg") or shrinks:
         from .local_media import require_tool   # only local steps load the ffmpeg code
         try:
             require_tool("ffmpeg")
         except NanoodleError as error:
             raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)),
-                                code=error.code) from None
+                                code=error.code, node_id=node.id, node_name=display_name(node)) from None

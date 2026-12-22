@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.parse
 import warnings as _warnings
+from functools import partial
 
 from . import audio_nodes, billing, chat_nodes, content, image_nodes
 from .audio_nodes import AUDIO_ENDPOINT, is_json_type
@@ -25,7 +26,8 @@ from .graph import MAX_FRAMES, REF_PORT_RE, VIEW_PORT_RE, display_name
 from .lora import lora_params
 from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MODEL_FILE_MIMES, MediaRef, as_url
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
-from .steps import as_dict, failure_reason, first_text, media_ports, model_of, prompt_of, text_field
+from .steps import (DONE, FAILED, WAITING, as_dict, failure_reason, first_text, job_status,
+                    media_ports, model_of, prompt_of, text_field)
 from .transport import (HttpBodyReadError, RequestNotSent, default_http, download_to_file, may_pass, origin_of,
                         send, shown_url, to_any_host, within_origin)
 from .unset import is_unset
@@ -230,6 +232,8 @@ class Engine(object):
         self._run_ids = {}
         # node id -> requests sent that can bill and have reported no price (yet).
         self._unpriced = {}
+        # What steps left out of their requests (RunResult.notices).
+        self.notices = []
         # Which node the calling thread is executing, and that step's own time limit.
         self._tls = threading.local()
         # opt-in raw model catalogs (Workflow(catalog=...)) — data only, never fetched.
@@ -648,8 +652,21 @@ class Engine(object):
         resp = self._paid_send("POST", self.base_url + path,
                                {**self._auth_headers(), "Content-Type": content_type}, body)
         if not (200 <= resp.status < 300):
+            self._note_refusal(resp)
             self._raise_http(resp)
         return resp
+
+    def _note_refusal(self, resp):
+        """What an error answer to a paid request says about money. A price in its
+        headers was charged. Without one, only the statuses that refuse a request
+        before any work is done are known to be free."""
+        usd, balance = billing.cost_from_headers(resp)
+        on_reply = getattr(self._tls, "on_reply", None)
+        if usd is not None and on_reply:
+            on_reply(usd, balance)
+        elif resp.status in (401, 402, 403, 404):
+            with self._payments_lock:
+                self._count_unpriced(-1)
 
     def _post_json(self, path, body):
         payload = json_text(body)
@@ -669,10 +686,10 @@ class Engine(object):
         order. All of them are waited for, so that when one fails the bill of the
         others is still counted; then the first failure is raised."""
         results, errors = [None] * len(calls), [None] * len(calls)
-        node_id, limit = getattr(self._tls, "node_id", None), self._step_limit_now()
+        step = dict(vars(self._tls))
 
         def call(i):
-            self._tls.node_id, self._tls.limit = node_id, limit
+            vars(self._tls).update(step)
             try:
                 results[i] = calls[i]()
             except BaseException as error:   # noqa: BLE001 - raised below, on the step's own thread
@@ -746,12 +763,18 @@ class Engine(object):
         return value if isinstance(value, dict) else None
 
     def poll_job(self, path, interval, limit, job, what):
-        """Yield (status object, seconds waited) until the caller has seen the end of the
+        """Yield (answer, status word, seconds waited) until the caller has seen the end of the
         job. ``limit`` is in seconds, None for none; past it the step fails naming the job."""
         started = time.monotonic()
         deadline = float("inf") if limit is None else started + limit
+        unknown = 0
         for answer in self._poll_statuses(path, interval, deadline, job):
-            yield answer, time.monotonic() - started
+            status = job_status(answer)
+            yield answer, status, time.monotonic() - started
+            unknown = 0 if status in WAITING else unknown + 1
+            if unknown >= self.max_poll_failures:
+                raise NanoodleError("gave up after %d unknown statuses in a row (%s) — NanoGPT job %s "
+                                    "may still finish and bill" % (unknown, status or "none", job), code="poll-timeout")
         # Out of the poll budget, unless it is the run or the step that ran out of time.
         self.check_cancel()
         raise NanoodleError("%s timed out (%d s) — NanoGPT job %s may still finish and bill"
@@ -815,6 +838,12 @@ class Engine(object):
         self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node), "message": message})
         disclose("node %s: %s" % (node.id, message))
 
+    def input_dropped(self, node, message):
+        """Say, also in the result, that wired media is left out because the model does not take it."""
+        self.notices.append({"code": "input-dropped", "message": message,
+                             "node_id": node.id, "name": display_name(node)})
+        self.note(node, message)
+
     def download_media(self, url, path, run_bound=False):
         """Stream an https media URL to a local file (fetch_media's disk twin).
 
@@ -871,7 +900,7 @@ class Engine(object):
                     pricing = dict(body, cost=cost)
             return body
         except ValueError:
-            raise NanoodleError("the answer is not readable JSON", code="http") from None
+            raise NanoodleError("the answer is not readable JSON", code="empty-result") from None
         finally:
             on_cost(*billing.cost_of(pricing, resp))
 
@@ -904,6 +933,7 @@ class Engine(object):
         # Stamp the worker thread so an x402 deposit sent inside this node can
         # be reported against it later, even if the node itself is abandoned.
         self._tls.node_id = node.id
+        self._tls.on_reply = on_reply
         try:
             if node.spec().get("network"):
                 # A link typed into a text step has not been through publish.
@@ -921,7 +951,7 @@ class Engine(object):
                 error.code = "media-failed"
             raise
         finally:
-            self._tls.node_id = None
+            self._tls.node_id = self._tls.on_reply = None
 
 
 # ---- video family (submit + poll) ------------------------------------------
@@ -1120,7 +1150,7 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None, want_
     j = as_dict(engine._billed_json(engine._post_json(VIDEO_SUBMIT, body), on_cost))
     run_id = j.get("runId") or j.get("id")
     if not run_id:
-        raise NanoodleError("no runId returned", code="job-failed")
+        raise NanoodleError("no runId returned", code="empty-result")
     engine.note_run_id(node, run_id)
     # None = wait forever (default). Finite seconds = headless/CI cap. Run deadline
     # still outranks via check_cancel/sleep. 3D always stops at 25 minutes.
@@ -1129,25 +1159,24 @@ def _gen_video(engine, node, on_cost, prompt, extra_body, media_kind=None, want_
     if is_3d:
         cap = MODEL3D_DEADLINE_S if cap is None else min(cap, MODEL3D_DEADLINE_S)
     path = VIDEO_STATUS + "?requestId=" + urllib.parse.quote(str(run_id), safe="")
-    for s, seconds in engine.poll_job(path, engine.poll_video, cap, run_id, "3D" if is_3d else "video"):
+    for s, st, seconds in engine.poll_job(path, engine.poll_video, cap, run_id, "3D" if is_3d else "video"):
         data = as_dict(s.get("data"))
-        st = str(data.get("status") or s.get("status") or "").upper()
         engine.note_poll(node, run_id, st, seconds)
-        if st in ("COMPLETED", "SUCCEEDED"):
+        if st in DONE:
             if is_3d:
                 url = _model3d_status_url(s)
                 if not url:
-                    raise NanoodleError("completed but no model url", code="job-failed")
+                    raise NanoodleError("completed but no model url", code="empty-result")
                 ref = engine._media_ref(url, mime="model/gltf-binary")
             else:
                 url = _video_status_url(as_dict(data.get("output") or s.get("output")))
                 if not url:
-                    raise NanoodleError("completed but no video url", code="job-failed")
+                    raise NanoodleError("completed but no video url", code="empty-result")
                 ref = engine._media_ref(url)
             if want_assets:
                 return ref, _asset_outputs(engine, _parse_status_assets(s), url, "model3d" if is_3d else "video")
             return ref
-        if st in ("FAILED", "ERROR", "CANCELED", "CANCELLED", "CONTENT_POLICY_VIOLATION"):
+        if st in FAILED:
             raise NanoodleError(("3D failed: " if is_3d else "video failed: ") + failure_reason(s, st),
                                 code="job-failed")
 
@@ -1482,7 +1511,7 @@ def _run_endpoint(engine, node, inp, on_cost):
     if ok is not True:
         raise NanoodleError(str(ok), code="invalid-setting")
     engine.check_cancel()
-    body = ep.endpoint_request_body(target["mode"], node, inp)
+    body = ep.endpoint_request_body(target["mode"], node, inp, partial(chat_nodes.audio_input, engine))
     headers = ep.endpoint_headers(node.fields.get("auth"))
     try:
         resp = send(engine.http, "POST", target["url"], headers, json_text(body),

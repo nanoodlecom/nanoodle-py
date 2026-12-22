@@ -46,7 +46,7 @@ class NodeRun(object):
 
 class RunResult(object):
     def __init__(self, outputs, nodes, errors, cost_usd, cost_exact, remaining_balance,
-                 prompt_trims=None, payments=None, gated=None, gated_outputs=None):
+                 prompt_trims=None, payments=None, gated=None, gated_outputs=None, notices=None):
         self.outputs = outputs                    # friendly key AND node-id key -> value
         self.nodes = nodes                        # node id -> NodeRun
         self.errors = errors                      # [{node_id, name, code, message}] in topological order — never gates
@@ -63,6 +63,9 @@ class RunResult(object):
         # A trim changes what the run paid for, so it is disclosed here as well as on the
         # progress stream — never silently.
         self.prompt_trims = prompt_trims or []
+        # what a step left out of its request because the model does not take it:
+        # [{code, message, node_id, name}], code "input-dropped".
+        self.notices = notices or []
         # x402 deposits this run asked the wallet to send (empty on a keyed run):
         # [{node_id, payment_id, amount, pay_to, explorer_url, trace, status,
         #   send_error, redeemed}]. status is "sending" | "sent" | "failed" —

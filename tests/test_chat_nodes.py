@@ -7,7 +7,7 @@ import unittest
 from tests._util import FAST, MockedTest  # noqa: F401
 from tests.harness import chat_response
 
-from nanoodle import NanoodleError, RunError, Workflow, __version__
+from nanoodle import NanoodleError, RunError, __version__
 
 
 class LlmPayloadTest(MockedTest):

@@ -273,6 +273,9 @@ length is priced at the catalog's default length, although the provider
 may bill the input's length. The [README](../README.md) lists what the
 estimate reads.
 
+An error answer without a price in its headers leaves the total inexact,
+except 401, 402, 403 and 404, which refuse a request before any work.
+
 For the remaining balance, `x-remaining-balance` takes precedence over
 `remainingBalance` in the JSON. A balance and the cost of a single step
 answer different questions.
@@ -296,7 +299,8 @@ another request.
   under `/api` and `/v1` are refused. All other links are passed on.
 - A status check that fails in one of those ways is made again. After 60 in
   a row (`Workflow(max_poll_failures=…)`) the step ends with `poll-timeout`.
-  Any other 4xx answer is final. Messages name the job.
+  Any other 4xx answer is final. A status word the runner does not know is
+  waited for, and 60 of those in a row end the step too. Messages name the job.
 
 ## Deadlines
 

@@ -854,7 +854,7 @@ class PreRunFailureJsonTest(MockedTest):
         self.assertEqual(code, 1)
         payload = json.loads(out)
         self.assertEqual([e["message"] for e in payload["errors"]],
-                         ["missing required input: Answer"])
+                         ["missing required input: Answer (node n1)"])
         self.assertIsNone(payload["errors"][0]["node_id"], "no node ran, so none is named")
         self.assertEqual(payload["nodes"], {}, "nothing executed")
         self.assertEqual(payload["costUsd"], 0.0, "and nothing was spent")
@@ -922,6 +922,19 @@ class CliBaseUrlTest(MockedTest):
                     code, _out, err = run_cli(["run", path, "--api-key", "k", *flag])
                 self.assertEqual(code, 0, err)
         self.assertEqual(len(self.mock.requests), 3)
+
+    def test_the_submit_limit_can_be_set(self):
+        self.mock.script("POST", "/api/v1/chat/completions", dict(chat_response("late"), delay=1))
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "g.json")
+            with open(path, "w") as f:
+                json.dump({"nodes": [{"id": "n", "type": "llm", "fields": {"model": "m", "prompt": "p"}}]}, f)
+            args = ["run", path, "--api-key", "k", "--base-url", self.mock.base_url, "--json", "--submit-timeout-ms"]
+            code, out, _err = run_cli([*args, "100"])
+            self.assertEqual((code, len(self.mock.requests)), (1, 1))
+            self.assertIn("may have been billed", out)
+            self.assertEqual(run_cli([*args, "0"])[0], 1)
+        self.assertEqual(len(self.mock.requests), 1)
 
 
 if __name__ == "__main__":

@@ -48,6 +48,20 @@ def as_dict(value):
     return value if isinstance(value, dict) else {}
 
 
+DONE = frozenset(("COMPLETED", "SUCCEEDED"))
+FAILED = frozenset(("FAILED", "ERROR", "CANCELED", "CANCELLED", "CONTENT_POLICY_VIOLATION"))
+# Every other word is waited for as well, but not forever (Engine.poll_job).
+WAITING = frozenset((
+    "PENDING", "QUEUED", "IN_QUEUE", "WAITING", "SCHEDULED", "SUBMITTED", "CREATED", "ACCEPTED", "NOT_STARTED",
+    "STARTING", "STARTED", "INITIALIZING", "PREPARING", "PROCESSING", "IN_PROGRESS", "RUNNING", "ACTIVE",
+    "GENERATING", "RENDERING", "UPLOADING", "FINALIZING"))
+
+
+def job_status(answer):
+    """The status word of a job's answer in capitals, "" when it has none."""
+    return js_trim(first_text(as_dict(answer.get("data")).get("status"), answer.get("status")) or "").upper()
+
+
 def failure_reason(answer, status):
     """Why a job failed, in the provider's words: they come under several names,
     as text or as an object with a message."""
