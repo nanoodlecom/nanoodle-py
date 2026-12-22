@@ -210,13 +210,15 @@ same when a message changes: `no-key`, `auth`, `funds`, `http`, `network`, `time
 `cancelled`, `missing-input`, `no-model`, `invalid-setting`, `upstream-failed` and so on.
 `redirect` means that a server sent the request on to another host: the key and the prompt
 are not sent there. `download` means that a finished result could not be fetched, and names
-the job. `unsupported-model-input` means that the catalog you passed says the model cannot
+the job. `x402` means that a Nano payment did not work out: when a deposit was already sent, the
+message names it. `unsupported-model-input` means that the catalog you passed says the model cannot
 take the wired picture or sound. `empty-result` means that an answer had nothing usable in
 it; what it cost is kept. A run refused before it starts names the step in the error's
 `node_id` and `node_name`, when one step is the reason.
 
 `result.notices` lists wired media that a step left out because the model does not take it,
-as `{"code": "input-dropped", "message", "node_id", "name"}`.
+as `{"code": "input-dropped", "message", "node_id", "name"}`, and with the code
+`output-dropped` an extra picture or companion file of a finished step that could not be fetched.
 
 Settings are checked before the first request too. A switch takes `true` or
 `false` (`True`, `yes`, `1`, `on`, `no`, `0` and `off` also work). A number must be a
