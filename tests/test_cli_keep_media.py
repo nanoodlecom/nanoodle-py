@@ -89,7 +89,7 @@ class KeepMediaTest(MockedTest):
                                  ["Image.png", "Image_2.png", "Image_3.png", "image.PNG.keep"])
 
     def test_place_file_claims_a_free_name_and_never_replaces_one(self):
-        from nanoodle._step_files import place_file
+        from nanoodle.cli.save import place_file
         (self.folder / "Image.png").write_bytes(b"first")
         part = self.folder / "part"
         part.write_bytes(b"second")

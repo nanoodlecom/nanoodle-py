@@ -6,13 +6,15 @@ nothing at all on stdout), and run never showed the warnings inspect showed.
 
 import json
 import os
+import signal
 import tempfile
+import threading
+import time
 import unittest
-import unittest.mock
 
+from tests._util import MockedTest
+from tests.harness import chat_response
 from tests.test_cli import run_cli
-
-from nanoodle import Workflow
 
 GREETING = {
     "nodes": [
@@ -87,56 +89,62 @@ class CliFileErrorsTest(unittest.TestCase):
         self.assertIn(warning, err)
 
 
-class CliInterruptTest(unittest.TestCase):
-    """Ctrl-C mid-run: a clean message, the cost of what finished, exit 130."""
+class CliInterruptTest(MockedTest):
+    """Ctrl-C mid-run: a clean message, the outputs and cost of what finished, exit 130."""
 
     def run_interrupted(self, *extra):
-        graph = {"nodes": [{"id": "w", "type": "llm", "name": "Writer",
-                            "fields": {"model": "gpt-x", "prompt": "hi"}},
+        """Ctrl-C while the second of two steps waits for its answer."""
+        self.mock.script("POST", "/api/v1/chat/completions",
+                         [chat_response("draft", cost_usd=0.0123), dict(chat_response("late"), delay=1.5)])
+        graph = {"nodes": [{"id": "w", "type": "llm", "name": "Writer", "fields": {"model": "gpt-x", "prompt": "hi"}},
                            {"id": "p", "type": "llm", "name": "Polish", "fields": {"model": "gpt-x"}}],
-                 "links": [{"id": "l1", "from": {"node": "w", "port": "text"},
-                            "to": {"node": "p", "port": "prompt"}}]}
+                 "links": [{"id": "l1", "from": {"node": "w", "port": "text"}, "to": {"node": "p", "port": "prompt"}}]}
 
-        def interrupted_run(wf, inputs=None, settings=None, timeout=None, on_progress=None):
-            # What a terminal's Ctrl-C does while the second step is in flight:
-            # the scheduler on the main thread raises KeyboardInterrupt, with no result.
-            on_progress({"type": "node-start", "node_id": "w", "name": "Writer"})
-            on_progress({"type": "node-done", "node_id": "w", "name": "Writer", "ms": 5,
-                         "cost_usd": 0.0123})
-            on_progress({"type": "node-start", "node_id": "p", "name": "Polish"})
-            raise KeyboardInterrupt
+        def ctrl_c():
+            give_up = time.monotonic() + 20
+            while len(self.mock.requests) < 2 and time.monotonic() < give_up:
+                time.sleep(0.01)
+            os.kill(os.getpid(), signal.SIGINT)
 
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "g.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(graph, f)
-            with unittest.mock.patch.object(Workflow, "run", interrupted_run):
-                try:
-                    return run_cli(["run", path, "--api-key", "k", *extra])
-                except KeyboardInterrupt:
-                    self.fail("Ctrl-C escaped the CLI as a traceback")
+            threading.Thread(target=ctrl_c, daemon=True).start()
+            started = time.monotonic()
+            result = run_cli(["run", path, "--api-key", "k", "--base-url", self.mock.base_url,
+                              "--save-step", "w", "--out", os.path.join(d, "out"), *extra])
+            self.assertLess(time.monotonic() - started, 1.4, "it did not wait for the step in flight")
+            return result
 
     def test_json_reports_the_finished_steps_and_their_cost(self):
         code, out, err = self.run_interrupted("--json")
-        self.assertEqual(code, 130)
+        self.assertEqual(code, 130, err)
         payload = json.loads(out)
         self.assertEqual(payload["nodes"]["w"]["status"], "done")
         self.assertEqual(payload["nodes"]["w"]["costUsd"], 0.0123)
         self.assertEqual(payload["nodes"]["p"]["status"], "error")
-        self.assertIn("interrupted", payload["nodes"]["p"]["error"])
         self.assertEqual(payload["costUsd"], 0.0123)
         self.assertIs(payload["costExact"], False)
         self.assertEqual(payload["outputs"], {"Polish": None})
-        self.assertIn("interrupted (Ctrl-C)", payload["errors"][0]["message"])
-        self.assertIn("cost of finished steps: at least $0.0123", err)
+        self.assertIn("text", payload["stepFiles"]["w"], "finished work is still saved")
+        self.assertEqual(payload["errors"][0]["code"], "cancelled")
+        self.assertEqual(payload["runError"]["code"], "cancelled")
+        self.assertIn("interrupted (Ctrl-C)", payload["runError"]["message"])
         self.assertNotIn("Traceback", err)
 
     def test_text_mode_says_interrupted_without_a_traceback(self):
         code, out, err = self.run_interrupted()
-        self.assertEqual(code, 130)
-        self.assertEqual(out, "")
+        self.assertEqual(code, 130, err)
+        self.assertIn("Polish: (no result)", out)
+        self.assertIn("cost: ~$0.0123", err)
         self.assertIn("error: interrupted (Ctrl-C)", err)
         self.assertNotIn("Traceback", err)
+
+    def test_the_handlers_of_the_caller_come_back(self):
+        before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+        self.run_interrupted("--json")
+        self.assertEqual((signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)), before)
 
 
 if __name__ == "__main__":
