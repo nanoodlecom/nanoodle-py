@@ -59,17 +59,19 @@ def outcome(work):
 
 
 class LipsyncTest(unittest.TestCase):
-    def lipsync(self, answer):
+    def lipsync(self, answer, track=None):
         self.submits = 0
 
         def http(method, url, headers=None, body=None, timeout=None):
+            if track and url == track:
+                return reply({}, 403)
             if method == "GET":
                 return reply({"data": {"status": "COMPLETED", "output": {"video": {"url": "https://cdn.invalid/v.mp4"}}}})
             if not url.endswith("/next"):
                 self.submits += 1
             return answer(url) if url.endswith("/next") or self.submits == 1 else reply({"runId": "r", "cost": 0.5})
         graph = {"nodes": [{"id": "i", "type": "text", "fields": {"text": "https://cdn.invalid/i.png"}},
-                           {"id": "a", "type": "text", "fields": {"text": make_data_url(wav(20), "audio/wav")}},
+                           {"id": "a", "type": "text", "fields": {"text": track or make_data_url(wav(20), "audio/wav")}},
                            {"id": "v", "type": "lipsync", "fields": {"model": "m"}}],
                  "links": [{"from": {"node": n, "port": "text"}, "to": {"node": "v", "port": port}}
                            for n, port in (("i", "image"), ("a", "audio"))]}
@@ -101,6 +103,13 @@ class LipsyncTest(unittest.TestCase):
                     self.assertEqual(result.nodes["v"].run_id, "job-7")
                 if name == "price":
                     self.assertEqual((result.cost_usd, result.cost_exact), (0.2, True))
+
+    def test_a_track_that_cannot_be_downloaded_to_trim_keeps_its_link(self):
+        link = "https://cdn.invalid/song.wav?sig=s3cret"
+        result, error = self.lipsync(lambda _url: reply({"error": "too large"}, 400), track=link)
+        entry = result.errors[0]
+        self.assertEqual((entry["code"], entry["url"], self.submits), ("download", link, 1))
+        self.assertNotIn("s3cret", str(error))
 
 
 class NeverLeftTest(unittest.TestCase):

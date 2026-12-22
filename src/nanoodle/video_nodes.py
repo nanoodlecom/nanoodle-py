@@ -426,10 +426,12 @@ def _trimmed_track(engine, url, seconds):
     except NanoodleError as error:
         if error.code != "download":
             raise
-        raise NanoodleError(
+        lost = NanoodleError(
             "This avatar model accepts about %ds of audio, but the source track can't be downloaded to trim. "
             "Shorten it with a Trim audio node first, or generate a shorter track." % round(seconds),
-            code="download", status=error.status) from None
+            code="download", status=error.status)
+        lost.url = url
+        raise lost from None
 
 
 def run_lipsync(engine, node, inp, on_cost):
