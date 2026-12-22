@@ -12,7 +12,7 @@ from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.engine import Engine, NodeCancelled
 from nanoodle.transport import HttpResponse
 from nanoodle.scheduler import GraphRun
-from nanoodle.workflow import _DaemonPool
+from nanoodle.scheduler import _DaemonPool
 
 
 def workflow(kind="llm", **opts):

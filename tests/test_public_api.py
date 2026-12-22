@@ -118,5 +118,15 @@ class ReleaseCheckTest(unittest.TestCase):
         self.check.check_same_version(version)
 
 
+
+class OldImportsTest(unittest.TestCase):
+    def test_names_of_0_9_can_still_be_imported(self):
+        from nanoodle import engine, workflow
+        for module, names in ((workflow, "RunError GatedOutputError MediaRef topo_order display_name resolve_input_key"),
+                              (engine, "CHAT_ENDPOINT IMG_ENDPOINT VIDEO_STATUS MODEL3D_DEADLINE_S DecideGateClosed")):
+            for name in names.split():
+                self.assertTrue(hasattr(module, name), name)
+
+
 if __name__ == "__main__":
     unittest.main()

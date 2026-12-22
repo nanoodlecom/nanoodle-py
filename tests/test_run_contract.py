@@ -8,8 +8,12 @@ import unittest
 import warnings
 from unittest import mock
 
-from nanoodle import NanoodleError, RunError, Workflow
+from nanoodle import NanoodleError, RunError, Workflow, billing, workflow
+from nanoodle.decide import decide_merge_orders
 from nanoodle.engine import Engine
+from nanoodle.fields import json_text
+from nanoodle.graph import Node
+from nanoodle.iodef import InputResolver
 from nanoodle.transport import HttpResponse, RequestNotSent
 
 IMG = "data:image/png;base64,iVBORw0KGgo="
@@ -489,6 +493,296 @@ class ViewsTest(RunCase):
         with self.assertRaisesRegex(NanoodleError, "missing required input: Image"):
             self.workflow([step("u", "upload", image=IMG), step("m", "model3d", model="tripo3d/v2.5")],
                           [link("u", "image", "m", "image2")]).run()
+
+
+
+class StoppedRunTest(RunCase):
+    """MONEY: a run that is stopped reports what it paid for until its result is made."""
+
+    def stopped_by(self, how, cost=0.5):
+        """One paid request is answered while the stopped run waits for a slow local step."""
+        release, asked, local = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def answer(_prompt):
+            asked.set()
+            release.wait(5)
+            return chat("late", cost)
+        self.http.answer = answer
+        original = Engine.run_node
+
+        def run_node(engine, node, inputs, on_cost):
+            if node.id != "slow":
+                return original(engine, node, inputs, on_cost)
+            local.set()
+            release.wait(5)
+            time.sleep(0.3)
+            return {"text": "x"}
+        with mock.patch.object(Engine, "run_node", run_node):
+            return how(self.workflow([llm("a"), step("slow", "text", text="x")]), asked, local, release)
+
+    def test_a_price_that_comes_while_the_run_is_ending_counts(self):
+        def cancelled(wf, asked, local, release):
+            cancel = threading.Event()
+
+            def stop():
+                asked.wait(5)
+                local.wait(5)
+                cancel.set()
+                time.sleep(0.2)
+                release.set()
+            threading.Thread(target=stop, daemon=True).start()
+            with self.assertRaises(RunError) as ctx:
+                wf.run(cancel=cancel)
+            return ctx.exception.result
+        for cost, exact in ((0.5, True), (None, False)):
+            result = self.stopped_by(cancelled, cost)
+            self.assertEqual((result.cost_usd, result.cost_exact), (cost or 0, exact))
+
+    def test_a_price_that_comes_after_the_result_leaves_it_inexact(self):
+        engine = Engine("k", "http://127.0.0.1:9", lambda *a, **k: chat())
+        node = Node("a", "llm", {"model": "m", "prompt": "hi"})
+        engine.run_node(node, {}, lambda usd, balance: False)
+        self.assertEqual(engine.unpriced_requests(), 1)
+        engine.run_node(node, {}, lambda usd, balance: None)
+        self.assertEqual(engine.unpriced_requests(), 1)
+
+    def test_a_second_interrupt_keeps_what_was_paid(self):
+        def interrupted(wf, asked, local, release):
+            waits = []
+
+            def wait(futures, timeout):
+                waits.append(timeout)
+                raise KeyboardInterrupt
+
+            def on_progress(event):
+                if event["type"] == "node-start" and event["node_id"] == "slow":
+                    release.set()
+                if event["type"] == "node-done":
+                    raise KeyboardInterrupt
+            with mock.patch("nanoodle.scheduler.wait", wait), self.assertRaises(KeyboardInterrupt) as ctx:
+                wf.run(on_progress=on_progress)
+            self.assertEqual(len(waits), 1)
+            return ctx.exception.result
+        result = self.stopped_by(interrupted)
+        self.assertAlmostEqual(result.cost_usd, 0.5)
+        self.assertEqual(result["a"], "late")
+        self.assertNotIn("pending", {run.status for run in result.nodes.values()})
+
+
+class ScarceThreadsTest(RunCase):
+    def run_with(self, allowed, nodes):
+        start, started = threading.Thread.start, []
+
+        def limited(thread):
+            if len(started) >= allowed:
+                raise RuntimeError("can't start new thread")
+            started.append(thread)
+            start(thread)
+        with mock.patch.object(threading.Thread, "start", limited):
+            try:
+                return self.workflow(nodes).run()
+            except RunError as error:
+                return error.result
+
+    def test_steps_share_the_threads_there_are(self):
+        result = self.run_with(2, [llm("n%d" % i) for i in range(6)])
+        self.assertEqual({run.status for run in result.nodes.values()}, {"done"})
+        self.assertAlmostEqual(result.cost_usd, 0.06)
+
+    def test_without_any_thread_the_steps_fail_and_not_the_program(self):
+        result = self.run_with(0, [llm("a"), step("t", "text", text="x")])
+        self.assertEqual({run.error for run in result.nodes.values()}, {"can't start new thread"})
+        self.assertEqual((self.http.bodies, result.cost_exact), ([], True))
+
+    def test_both_questions_of_a_pick_are_asked(self):
+        engine = Engine("k", "http://127.0.0.1:9", None)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.assertEqual(engine.together([lambda: 1, lambda: 2]), [1, 2])
+
+
+class AbsentWireTest(RunCase):
+    """A wire that brings nothing leaves the stored value, read like any other."""
+
+    def feed(self, field, stored):
+        self.http.answer = lambda prompt: chat(status=500) if prompt == "bad" else chat("fine")
+        result = self.run_graph([llm("a", prompt="bad", onError="skip"), step("t", "text", text="go"),
+                                 llm("b", **{"prompt": "x", field: stored})],
+                                [link("a", "text", "b", field), link("t", "text", "b", "prompt")])
+        self.assertEqual(result["b"], "fine")
+        return self.http.bodies[-1]
+
+    def test_a_stored_time_limit(self):
+        for stored in ("5000", 5000, "soon", {"a": 1}):
+            with self.subTest(stored=stored):
+                self.feed("timeoutMs", stored)
+
+    def test_other_stored_values(self):
+        self.assertEqual(self.feed("temperature", "0.5")["temperature"], 0.5)
+        self.assertEqual(self.feed("temperature", "warm")["temperature"], 0.8)
+        self.assertEqual(self.feed("model", " m2 ")["model"], "m2")
+        self.assertEqual(len(self.feed("system", ["no", "text"])["messages"]), 1)
+
+
+class SharedWorkflowTest(unittest.TestCase):
+    def test_first_use_from_several_threads(self):
+        nodes = [step("m", "model3d", model="tripo")]
+        ready = threading.Barrier(4)
+        original = workflow.derive_inputs
+
+        def slow(graph, catalog, unlisted):
+            ready.wait(5)       # every thread finds nothing derived yet
+            return original(graph, catalog, unlisted)
+        wf = Workflow.from_dict({"nodes": nodes}, api_key="k")
+        with mock.patch.object(workflow, "derive_inputs", slow):
+            threads = [threading.Thread(target=lambda: wf.inputs) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        InputResolver(wf.inputs, wf.graph, wf._unlisted_inputs).resolve("image")
+
+
+class HostileAnswerTest(RunCase):
+    """Whatever a server answers, the step fails with a code, and a paid result is kept."""
+
+    def answers(self, *replies):
+        replies = list(replies)
+        self.http.answer = lambda _prompt: replies.pop(0) if len(replies) > 1 else replies[0]
+
+    @staticmethod
+    def json(body, status=200, **headers):
+        return HttpResponse(status, {"content-type": "application/json", **headers}, json.dumps(body).encode())
+
+    def test_a_link_that_cannot_be_read_names_the_job(self):
+        for url in ("https://[bad/v.mp4", "//[bad/v.mp4", "https://h:99999/v.mp4"):
+            self.answers(self.json({"runId": "job-7", "cost": 0.4}),
+                         self.json({"data": {"status": "COMPLETED", "output": {"video": {"url": url}}}}))
+            with self.subTest(url=url):
+                error = self.fail_graph([step("v", "tvideo", model="m", prompt="p")])
+                self.assertEqual((error.code, error.result.cost_usd), ("download", 0.4))
+                self.assertIn("job-7", str(error))
+
+    def test_a_decision_of_any_shape(self):
+        answer = {"type": "noul", "noul": 1e999}
+        for body in ("x", [1], 5, None, {"answers": "x"}, {"answers": {"answer": [1]}, "usage": "x"}):
+            self.answers(self.json(body))
+            for mode in ({"mode": "yesno"}, {"mode": "score"}, {"branch": True}):
+                with self.subTest(body=body, mode=mode):
+                    error = self.fail_graph([step("d", "decide", model="m", question="ok?", **mode)])
+                    self.assertEqual(error.code, "decide-branch" if "branch" in mode else "empty-result")
+        for probabilities in ([1], "x", 5):
+            js = {"answers": {"answer": {"type": "choice", "probabilities": probabilities}}}
+            with self.assertRaises(NanoodleError) as ctx:
+                decide_merge_orders([js, js], [[0, 1], [1, 0]])
+            self.assertEqual(ctx.exception.code, "empty-result")
+        self.answers(self.json({"answers": {"answer": answer}, "usage": "x"}))
+        self.assertEqual(self.run_graph([step("d", "decide", model="m", question="ok?", mode="yesno")])["d"], "yes")
+        self.answers(self.json({"answers": {"answer": {"type": "score", "score": 10 ** 400}}}))
+        self.assertEqual(self.run_graph([step("d", "decide", model="m", question="ok?", mode="score")])["d"], "Infinity")
+
+    def test_half_a_character_goes_on_to_an_endpoint(self):
+        self.assertEqual(json_text({"a": "\ud83d é"}), '{"a":"\\ud83d é"}')
+        sent = []
+
+        def http(method, url, headers=None, body=None, timeout=None):
+            sent.append(body.encode("utf-8"))
+            return chat("\ud83d")
+        nodes = [llm("a"), step("e", "endpoint", url="http://127.0.0.1:9/v1/chat/completions", mode="chat")]
+        Workflow.from_dict({"nodes": nodes, "links": [link("a", "text", "e", "text")]}, api_key="k", http=http).run()
+        self.assertIn(b"\\ud83d", sent[1])
+
+    def test_a_balance_that_is_no_amount(self):
+        for value in ("inf", "nan", "x"):
+            self.answers(HttpResponse(200, {"x-remaining-balance": value}, chat().body))
+            self.assertIsNone(self.run_graph([llm("a")]).remaining_balance)
+        for value in (float("inf"), 10 ** 400):
+            self.assertIsNone(billing.cost_from_json({"remainingBalance": value})[1])
+
+
+class LostFileTest(RunCase):
+    """A secondary file that cannot be collected does not take the paid result with it."""
+
+    def run_step(self, nodes, answer, missing, links=()):
+        def http(method, url, headers=None, body=None, timeout=None):
+            if "/content?" in url:
+                return HttpResponse(404, {}, b"") if missing in url else HttpResponse(200, {"content-type": "image/png"},
+                                                                                    b"png")
+            if method == "GET":
+                return self.json({"data": {"status": "COMPLETED", **answer}})
+            return self.json({"cost": 0.4, **answer, "runId": "job-7"})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return Workflow.from_dict({"nodes": nodes, "links": list(links)}, api_key="k", http=http,
+                                      poll_intervals={"video": 0.001}).run()
+
+    json = staticmethod(HostileAnswerTest.json)
+
+    def test_a_companion_of_a_video(self):
+        answer = {"output": {"video": {"url": "https://cdn.test/v.mp4"},
+                             "processing_assets": [{"url": "/v1/media/content?id=matte1", "label": "matte",
+                                                    "contentType": "video/mp4"}]}}
+        result = self.run_step([step("v", "tvideo", model="m", prompt="p")], answer, "matte1")
+        self.assertEqual(result["v"].url, "https://cdn.test/v.mp4")
+        self.assertNotIn("matte", result.nodes["v"].out)
+        (notice,) = result.notices
+        self.assertEqual((notice["code"], notice["node_id"]), ("output-dropped", "v"))
+        self.assertIn("matte", notice["message"])
+        self.assertIn("job-7", notice["message"])
+
+    def test_one_of_several_pictures_and_its_layer(self):
+        answer = {"data": [{"url": "/api/images/content?id=p%d&sig=secret" % i, "layer": {"name": "l%d" % i}}
+                           for i in range(3)]}
+        result = self.run_step([step("i", "image", model="m", prompt="p")], answer, "id=p1")
+        self.assertEqual((len(result.nodes["i"].out["images"]), result.cost_usd), (2, 0.4))
+        self.assertIn("id p1", result.notices[0]["message"])
+        self.assertNotIn("secret", str(result.notices))
+        nodes = [step("u", "upload", image=IMG), step("e", "edit", model="m", prompt="p")]
+        out = self.run_step(nodes, answer, "id=p1", [link("u", "image", "e", "image")]).nodes["e"].out
+        self.assertEqual([layer["name"] for layer in out["layers"]], ["l0", "l2"])
+        self.assertEqual(len(out["images"]), 2)
+
+    def test_the_result_itself_is_needed_and_can_be_found(self):
+        answer = {"data": [{"url": "/api/images/content?id=p0&sig=secret"}, {"url": "https://cdn.test/1.png"}]}
+        with self.assertRaises(RunError) as ctx:
+            self.run_step([step("i", "image", model="m", prompt="p")], answer, "id=p0")
+        self.assertEqual(ctx.exception.code, "download")
+        self.assertIn("id p0", str(ctx.exception))
+        self.assertNotIn("secret", str(ctx.exception))
+
+
+class ListOfPicturesTest(RunCase):
+    """The ``images`` output holds a list. Every picture step can take it."""
+
+    def sent(self, ntype, port, fields, source="images"):
+        def http(method, url, headers=None, body=None, timeout=None):
+            self.http.bodies.append(json.loads(body))
+            if len(self.http.bodies) > 1:
+                return chat()
+            return HttpResponse(200, {}, json.dumps({"cost": 0.1, "data": [
+                {"url": "https://cdn.test/a.png", "layer": {"n": 1}}, {"url": "https://cdn.test/b.png"}]}).encode())
+        self.http.bodies.clear()
+        nodes = [step("u", "upload", image=IMG), step("i", "edit", model="m", prompt="p"), step("x", ntype, **fields)]
+        links = [link("u", "image", "i", "image"), link("i", source, "x", port)]
+        try:
+            Workflow.from_dict({"nodes": nodes, "links": links}, api_key="k", http=http).run()
+        except RunError as error:
+            return error.result.nodes["x"]
+        return self.http.bodies[-1]
+
+    def test_a_step_with_one_picture_takes_the_first(self):
+        self.assertEqual(self.sent("vision", "image", {"model": "m"})["messages"][0]["content"][1]["image_url"]["url"],
+                         "https://cdn.test/a.png")
+        self.sent("model3d", "image", {"model": "tripo"})
+        self.assertEqual(self.http.bodies[1]["imageDataUrl"], "https://cdn.test/a.png")
+
+    def test_edit_takes_all(self):
+        self.sent("edit", "image", {"model": "m", "prompt": "p"})
+        self.assertEqual(self.http.bodies[1]["imageDataUrl"], ["https://cdn.test/a.png", "https://cdn.test/b.png"])
+
+    def test_what_is_no_picture_is_refused(self):
+        run = self.sent("vision", "image", {"model": "m"}, source="layers")
+        self.assertEqual((run.code, len(self.http.bodies)), ("invalid-input", 1))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,18 @@
 
 from typing import Any, Optional
 
+from .endpoint import endpoint_out_port
 from .errors import GatedOutputError
+
+
+def main_port(node, out):
+    """The port of ``out``, a step's results, that is the step's output. It is the first one its
+    type declares, except where a wire or a setting decides what the step makes."""
+    if node.type == "endpoint":
+        return endpoint_out_port(node, emitted=out)[0]
+    if node.type == "render3d":
+        return "video" if "video" in out else "image"
+    return node.spec()["outputs"][0][0]
 
 
 class NodeRun(object):

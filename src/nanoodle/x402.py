@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from .errors import NanoodleError
+from .http_pool import origin_of
 
 _NANO_ADDR_RE = re.compile(r"^nano_[a-z0-9]+$")
 _RESULT_KEYS = ("choices", "data", "output", "runId", "url", "audioUrl", "transcription", "text")
@@ -76,7 +77,12 @@ def parse_nano_invoice(body: Any, base_url: str) -> Optional[dict[str, Any]]:
     payment_id = nano.get("paymentId") or (pay or {}).get("paymentId")
 
     def _abs(u):
-        return urllib.parse.urljoin(base_url + "/", u) if u else None
+        """An http(s) address or None: a deposit must not be sent for one nobody can ask."""
+        try:
+            url = urllib.parse.urljoin(base_url + "/", u) if isinstance(u, str) and u else ""
+        except ValueError:
+            return None
+        return url if origin_of(url) else None
 
     amount_raw = str(nano.get("maxAmountRequired") or nano.get("amount") or "")
     usd = nano.get("maxAmountRequiredUSD", nano.get("amountUsd", (pay or {}).get("amountUsd")))

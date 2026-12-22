@@ -15,10 +15,22 @@ from .estimate import Estimate, estimate_graph_cost
 from .iodef import InputSpec, OutputSpec, SettingSpec, derive_inputs, derive_outputs, derive_settings
 from .preflight import prepare
 from .result import NodeRun, RunResult   # noqa: F401 - imported from here by callers
-from .scheduler import DEFAULT_MAX_CONCURRENCY, GraphRun, _DaemonPool   # noqa: F401
+from .scheduler import DEFAULT_MAX_CONCURRENCY, GraphRun
 from .share import decode_share_url, is_share_ref
 from .transport import default_http, resolve_api_key
 from .x402 import assert_payment_option
+
+# Not used here. These could be imported from this module in 0.9 and still can.
+from .branches import plan_branches   # noqa: F401
+from .decide import DecideGateClosed   # noqa: F401
+from .endpoint import endpoint_out_port   # noqa: F401
+from .errors import GatedOutputError, RunError, UnsupportedNodeError   # noqa: F401
+from .graph import (NODE_TYPES, classify_inbound, competing_input_issues, display_name,   # noqa: F401
+                    locked_node, topo_order, unconditional_competing_input_issues, wire_issue,
+                    wired_frames_floor)
+from .iodef import resolve_input_key, resolve_setting_key   # noqa: F401
+from .media import MEDIA_INLINE_MAX, MediaRef, make_data_url   # noqa: F401
+from .prompt_caps import learn_prompt_cap, with_fitted_prompt   # noqa: F401
 
 
 class Workflow(object):
@@ -69,8 +81,7 @@ class Workflow(object):
         # unknown model's limit teaches the next run of the same Workflow, which is where
         # a retry actually happens.
         self._prompt_caps = {}
-        self._inputs = None
-        self._unlisted_inputs = []
+        self._input_lists = None      # (inputs, unlisted ones), set together: runs may share a Workflow
         self._outputs = None
         self._settings = None
 
@@ -124,9 +135,7 @@ class Workflow(object):
     @property
     def inputs(self) -> list[InputSpec]:
         """What a run accepts, in the order the app shows it. ``key`` names an input for run()."""
-        if self._inputs is None:
-            self._inputs = derive_inputs(self.graph, self.catalog, self._unlisted_inputs)
-        return self._inputs
+        return self._all_inputs()[0]
 
     @property
     def outputs(self) -> list[OutputSpec]:
@@ -199,6 +208,16 @@ class Workflow(object):
                         cancel=cancel, max_concurrency=max_concurrency).run()
 
     # ---- internals ------------------------------------------------------------
+
+    @property
+    def _unlisted_inputs(self):
+        return self._all_inputs()[1]
+
+    def _all_inputs(self):
+        if self._input_lists is None:
+            unlisted = []
+            self._input_lists = derive_inputs(self.graph, self.catalog, unlisted), unlisted
+        return self._input_lists
 
     def _make_engine(self, on_progress):
         return Engine(self._api_key, self.base_url, self.http,

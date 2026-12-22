@@ -41,6 +41,15 @@ def _is_number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def _balance(v):
+    """A reported balance, or None: "inf" and 1e400 are not amounts, and JSON cannot carry them."""
+    try:
+        n = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if math.isfinite(n) else None
+
+
 def _first(values):
     return next((usd for usd in map(reported_usd, values) if usd is not None), None)
 
@@ -63,22 +72,28 @@ def cost_from_json(body):
     others = (_pricing_usd(pricing), reported_usd(metadata.get("cost")) if isinstance(metadata, dict) else None)
     usd = cost if cost else next((v for v in others if v is not None), cost)
     balances = (body.get("remainingBalance"), pricing.get("remainingBalance") if isinstance(pricing, dict) else None)
-    return usd, next((float(b) for b in balances if _is_number(b)), None)
+    return usd, next((_balance(b) for b in balances if _is_number(b)), None)
 
 
 def cost_from_headers(resp):
-    """(usd, remaining balance) from the headers, which is all a binary answer has."""
+    """(usd, remaining balance) from the headers, which is all a binary answer has.
+
+    A server that moves a paid request with a redirect may name the price only there.
+    """
+    usd, balance = _header_figures(resp)
+    if usd is None:
+        usd = next((u for u, _ in map(_header_figures, getattr(resp, "redirects", ())) if u is not None), None)
+    return usd, balance
+
+
+def _header_figures(resp):
     usd = _first((resp.header("x-cost"), resp.header("x-nano-cost")))
     if usd is None:
         try:
             usd = _pricing_usd(json.loads(resp.header("x-nanogpt-pricing") or "null"))
         except ValueError:
             pass
-    try:
-        balance = float(resp.header("x-remaining-balance") or "nan")
-    except ValueError:
-        balance = math.nan
-    return usd, None if math.isnan(balance) else balance
+    return usd, _balance(resp.header("x-remaining-balance"))
 
 
 def cost_of(body, resp):

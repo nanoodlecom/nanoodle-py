@@ -320,7 +320,7 @@ sys.path.insert(0, {src!r})
 
 from nanoodle.engine import Engine
 from nanoodle import local_media
-from nanoodle.workflow import _DaemonPool
+from nanoodle.scheduler import _DaemonPool
 
 if not {reaper!r}:        # measure what the tree does WITHOUT the exit hook
     atexit.unregister(local_media._kill_children_at_exit)
@@ -349,7 +349,7 @@ def running(pid):
 
 engine = Engine(api_key="k", base_url="http://127.0.0.1:1", http=None)
 engine.set_run_deadline(time.monotonic() + 60.0, 60.0)
-pool = _DaemonPool(max_workers=1)
+pool = _DaemonPool()
 
 # The default: counting every frame of a 600 s source. Minutes of work, and not
 # one byte of output until it finishes.
@@ -361,7 +361,7 @@ def work():
 pool.submit(work)
 started.wait(20)
 time.sleep(0.3)
-engine.cancel()          # what Workflow._execute does when the deadline fires
+engine.cancel()          # what the scheduler does when the deadline fires
 # Was there anything left to orphan? An ffmpeg build that cannot open the lavfi
 # source answers 0, and the parent test skips instead of passing on nothing.
 print("still_running %d" % (1 if pids and running(pids[0]) else 0), flush=True)

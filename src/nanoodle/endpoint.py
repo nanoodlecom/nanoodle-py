@@ -451,8 +451,11 @@ _PARSERS = {"chat": _parse_chat, "image": _parse_image, "video": _parse_video, "
 def endpoint_parse_response(mode, resp, engine, address):
     """The step's output. ``address`` is the endpoint's own, which its relative links belong to."""
     def media(link):
-        url = link if is_data_url(link) else urljoin(address, link.strip())
-        if not is_data_url(url) and origin_of(url) is None:
+        try:
+            url = link if is_data_url(link) else urljoin(address, link.strip())
+        except ValueError:
+            url = None
+        if url is None or (not is_data_url(url) and origin_of(url) is None):
             raise NanoodleError("the endpoint answered with a link that is not http(s)", code="download")
         return engine._media_ref(url)
 

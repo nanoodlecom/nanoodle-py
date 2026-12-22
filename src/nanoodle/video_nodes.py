@@ -390,7 +390,7 @@ def _shorter_track(error):
 
     Avatar models limit the length of the sound, and the catalog does not say so reliably.
     """
-    refused = error.code == "http" and error.status is not None and error.status < 500
+    refused = error.code in ("http", "x402") and error.status is not None and error.status < 500
     if not refused and error.code != "body-too-large":
         return None
     said = str(error)
@@ -433,6 +433,11 @@ def run_lipsync(engine, node, inp, on_cost):
         seconds = _shorter_track(error)
         if seconds is None:
             raise
+        if error.code == "x402":
+            raise NanoodleError("%s — the track is too long for this model: shorten it to %ds with a Trim audio "
+                                "node before the next run. It was not trimmed here, because sending it again "
+                                "would take a second deposit" % (error, int(seconds)),
+                                code="x402", status=error.status) from None
         engine.note(node, "the model takes no more than %ds of audio here — trimming the track" % round(seconds))
         track = _trimmed_track(engine, as_url(inp["audio"]), seconds)
         run_id = _submit(engine, node, on_cost, prompt, {**sources, "audioDataUrl": track})

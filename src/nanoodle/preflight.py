@@ -168,6 +168,15 @@ def check_programs(steps, wires):
                                     node_id=node.id, node_name=display_name(node)) from None
 
 
+def _step_limit(node, wires):
+    try:
+        return timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % node.id)
+    except NanoodleError:
+        if wires.fed(node.id, "timeoutMs"):     # the wire replaces it, or it is not set
+            return None
+        raise
+
+
 def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, can_pay):
     """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole
     run. Returns (order, wires). Raises before any request when the run cannot work."""
@@ -182,11 +191,9 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         with blamed(node):
             tidy_fields(node, wires)
     apply_defaults(graph, specs, supplied)
-    for nid in order:
-        if not wires.fed(nid, "timeoutMs"):
-            node = graph.node(nid)
-            with blamed(node):
-                node.fields["timeoutMs"] = timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % nid)
+    for node in map(graph.node, order):
+        with blamed(node):
+            node.fields["timeoutMs"] = _step_limit(node, wires)
     steps = certain_steps(graph, order, wires)
     check_steps(steps, wires, catalog)
     if needs_network(graph) and not can_pay:

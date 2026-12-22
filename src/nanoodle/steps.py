@@ -34,9 +34,10 @@ def port_number(name):
 
 
 def media_ports(inp, pattern):
-    """The URLs wired into the numbered ports ``pattern`` names, in port order."""
+    """The URLs wired into the numbered ports ``pattern`` names, in port order. A port can
+    bring several pictures."""
     keys = sorted((k for k in inp if pattern.match(k)), key=port_number)
-    return [as_url(inp[k]) for k in keys if inp[k]]
+    return [as_url(v) for k in keys if inp[k] for v in (inp[k] if isinstance(inp[k], list) else [inp[k]])]
 
 
 def first_text(*values):

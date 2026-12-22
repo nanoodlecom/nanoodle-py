@@ -7,7 +7,9 @@ been billed as soon as its bytes left, so when a reused connection turns out to
 be dead only a GET is tried again.
 """
 
+import functools
 import http.client
+import io
 import os
 import select
 import ssl
@@ -22,6 +24,7 @@ import urllib.request
 IDLE_GET_S = 30.0
 IDLE_POST_S = 4.0
 MAX_IDLE_PER_HOST = 32
+MAX_IDLE = 128
 # Reaching a server is quick or it is not going to happen; the answer may take long.
 CONNECT_TIMEOUT_S = 30.0
 
@@ -75,6 +78,97 @@ def _still_open(conn):
         return False
 
 
+def _time_left(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("timed out")
+    return left
+
+
+class _Reads(io.RawIOBase):
+    """What arrives on a connection. Each wait gets only the time its exchange has left: the
+    timeout of a socket starts again with every byte, so a slow drip would never end."""
+
+    def __init__(self, sock, exchange):
+        self._sock = sock       # the connection forgets it before the last read
+        self._raw = sock.makefile("rb", buffering=0)
+        self._exchange = exchange
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self._exchange.limit_wait(self._sock)
+        return self._raw.readinto(buffer)
+
+    def close(self):
+        self._raw.close()
+        super().close()
+
+
+class _Answer(http.client.HTTPResponse):
+    """The final answer. http.client takes "103 Early Hints" for one and leaves the real answer
+    on the connection, where the next request would read it as its own."""
+
+    def __init__(self, sock, *args, exchange, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        self.fp.close()
+        self.fp = io.BufferedReader(_Reads(sock, exchange))
+
+    def _read_status(self):
+        while True:
+            version, status, reason = super()._read_status()
+            if not 100 <= status < 200 or status == 101:    # 101 ends the HTTP conversation
+                return version, status, reason
+            http.client.parse_headers(self.fp)
+
+
+class _Exchange(object):
+    """One request and its answer on a connection: how long they may take, and whether any
+    byte of the request may have left."""
+
+    began = False
+    _limit = _deadline = None
+
+    def start(self, timeout):
+        """Before each request. ``timeout`` (seconds or None) limits all of it together."""
+        self.began = False
+        self._limit = timeout
+        self._deadline = None if timeout is None else time.monotonic() + timeout
+
+    def limit_each_read(self):
+        """From here on the limit is for one wait, for a body that may be long."""
+        self._deadline = None
+
+    def limit_wait(self, sock):
+        sock.settimeout(self._limit if self._deadline is None else _time_left(self._deadline))
+
+    @property
+    def response_class(self):
+        return functools.partial(_Answer, exchange=self)
+
+    def connect(self):
+        try:
+            super().connect()
+        finally:
+            self.began = False      # asking a proxy for a tunnel sends nothing of the request
+
+    def send(self, data):
+        if self.sock is None:
+            self.connect()
+        self.limit_wait(self.sock)
+        self.began = True
+        super().send(data)
+
+
+class HttpConnection(_Exchange, http.client.HTTPConnection):
+    pass
+
+
+class HttpsConnection(_Exchange, http.client.HTTPSConnection):
+    pass
+
+
 class Pool(object):
     def __init__(self):
         self._idle = {}     # origin -> [(connection, time it became idle)], newest last
@@ -102,11 +196,19 @@ class Pool(object):
         with self._lock:
             idle = self._idle.setdefault(origin, [])
             idle.append((conn, now))
-            expired = [c for c, since in idle if since < now - IDLE_GET_S]
-            idle[:] = idle[len(expired):]
-            if len(idle) > MAX_IDLE_PER_HOST:
-                expired.append(idle.pop(0)[0])
-        for conn in expired:
+            surplus = [idle.pop(0)[0]] if len(idle) > MAX_IDLE_PER_HOST else []
+            # Every host is looked at: one that is never asked again would keep its connections.
+            for host, idle in list(self._idle.items()):
+                while idle and idle[0][1] < now - IDLE_GET_S:
+                    surplus.append(idle.pop(0)[0])
+                if not idle:
+                    del self._idle[host]
+            if sum(map(len, self._idle.values())) > MAX_IDLE:
+                host = min(self._idle, key=lambda host: self._idle[host][0][1])
+                surplus.append(self._idle[host].pop(0)[0])
+                if not self._idle[host]:
+                    del self._idle[host]
+        for conn in surplus:
             conn.close()
 
     def forget(self):
@@ -120,14 +222,17 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=POOL.forget)
 
 
+def connect_limit(timeout):
+    return CONNECT_TIMEOUT_S if timeout is None else min(CONNECT_TIMEOUT_S, timeout)
+
+
 def connect(origin, timeout):
     """A new connection. Raises OSError when the server cannot be reached."""
     scheme, host, port = origin
-    limit = CONNECT_TIMEOUT_S if timeout is None else min(CONNECT_TIMEOUT_S, timeout)
     if scheme == "https":
-        conn = http.client.HTTPSConnection(host, port, timeout=limit, context=tls_context())
+        conn = HttpsConnection(host, port, timeout=connect_limit(timeout), context=tls_context())
     else:
-        conn = http.client.HTTPConnection(host, port, timeout=limit)
+        conn = HttpConnection(host, port, timeout=connect_limit(timeout))
     try:
         conn.connect()
     except BaseException:

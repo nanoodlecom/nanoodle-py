@@ -9,9 +9,11 @@ import time
 import unittest
 
 from tests import fixture
+from tests.test_video_jobs import wav
 
 from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.engine import Engine
+from nanoodle.media import make_data_url
 from nanoodle.transport import HttpBodyReadError, HttpResponse
 from nanoodle.x402 import assert_payment_option, looks_like_result, parse_nano_invoice
 
@@ -717,6 +719,96 @@ class GuardTest(unittest.TestCase):
                 del os.environ["NANOGPT_API_KEY"]
             else:
                 os.environ["NANOGPT_API_KEY"] = prev
+
+
+
+class PaidOnceTest(unittest.TestCase):
+    """MONEY: what happens after the deposit, and what the report says it cost."""
+
+    def run_step(self, answers, node=None, paid=None, **options):
+        """``answers(kind, n)``: "first", "complete" or "replay", and how often it was asked."""
+        self.paid, counts, self.limits = [] if paid is None else paid, {}, {}
+
+        def http(method, url, headers=None, body=None, timeout=None):
+            kind = "complete" if "/x402/complete/" in url else "replay" if "x-x402-payment-id" in headers else "first"
+            if method == "GET":
+                kind = "GET"
+            counts[kind] = counts.get(kind, 0) + 1
+            self.limits[kind] = timeout
+            answer = answers(kind, counts[kind])
+            if isinstance(answer, Exception):
+                raise answer
+            return answer or json_resp(402, fresh_402())
+        self.counts = counts
+        graph = {"nodes": node or [{"id": "n1", "type": "llm", "fields": {"model": "m", "prompt": "hi"}}]}
+        if len(graph["nodes"]) > 1:
+            graph["links"] = [{"from": {"node": port, "port": port}, "to": {"node": "n1", "port": port}}
+                              for port in ("audio", "image")]
+        wf = Workflow.from_dict(graph, api_key="", base_url=BASE, http=http, payment=self.paid.append,
+                                poll_intervals={"x402": 0.001, "video": 0.001}, **options)
+        try:
+            return wf.run()
+        except RunError as error:
+            return error.result
+
+    SETTLED = {"status": "completed", "paymentId": PAYMENT_ID}
+
+    def test_a_refused_track_does_not_cost_a_second_deposit(self):
+        nodes = [{"id": "audio", "type": "aupload", "fields": {"audio": make_data_url(wav(3), "audio/wav")}},
+                 {"id": "image", "type": "upload", "fields": {"image": "data:image/png;base64,iVBORw0KGgo="}},
+                 {"id": "n1", "type": "lipsync", "fields": {"model": "avatar", "prompt": "hi"}}]
+        result = self.run_step(lambda kind, n: {
+            "complete": json_resp(200, self.SETTLED),
+            "replay": json_resp(400, {"error": "audio too large"})}.get(kind), nodes)
+        self.assertEqual(len(self.paid), 1)
+        self.assertEqual(result.nodes["n1"].code, "x402")
+        self.assertIn("Trim audio", result.nodes["n1"].error)
+        self.assertIn("already sent (payment " + PAYMENT_ID, result.nodes["n1"].error)
+        self.assertFalse(result.cost_exact)
+
+    def test_a_refusal_after_the_deposit_is_not_free(self):
+        for status in (401, 403, 404, 500):
+            result = self.run_step(lambda kind, n: {
+                "complete": json_resp(200, self.SETTLED), "replay": json_resp(status, {"error": "no"})}.get(kind))
+            with self.subTest(status=status):
+                self.assertEqual((result.cost_usd, result.cost_exact), (0, False))
+                self.assertEqual(result.nodes["n1"].code, "x402")
+                self.assertIn(PAYMENT_ID, result.nodes["n1"].error)
+        priced = self.run_step(lambda kind, n: {
+            "complete": json_resp(200, self.SETTLED), "replay": HttpResponse(500, {"x-cost": "0.2"}, b"")}.get(kind))
+        self.assertEqual((priced.cost_usd, priced.cost_exact), (0.2, True))
+
+    def test_an_invoice_that_was_not_paid_is_free(self):
+        no_nano = {"accepts": [a for a in FIXTURE_402["accepts"] if a["scheme"] != "nano"]}
+        unusable = fresh_402()
+        for option in [*unusable["accepts"], *unusable["payment"]["accepted"]]:
+            option["completeUrl"] = "https://[x"
+        for body in (no_nano, FIXTURE_402, unusable):
+            result = self.run_step(lambda kind, n: json_resp(402, body))
+            self.assertEqual((self.paid, result.cost_usd, result.cost_exact), ([], 0, True))
+
+    def test_the_call_that_can_carry_the_result_has_the_time_of_a_submit(self):
+        result = self.run_step(lambda kind, n: json_resp(200, CHAT_OK) if kind == "complete" else None,
+                               timeouts={"submit": 30, "http": 1})
+        self.assertEqual(result["n1"], "paid hello")
+        self.assertEqual(self.limits["complete"], 30)
+
+    def test_a_result_that_did_not_come_in_time_names_the_deposit_and_what_to_do(self):
+        url = BASE + "/api/x402/complete/" + PAYMENT_ID
+        result = self.run_step(lambda kind, n: NanoodleError("no answer from %s within 30 s" % url, code="timeout")
+                               if kind == "complete" else None)
+        self.assertEqual((result.nodes["n1"].code, self.counts["complete"]), ("timeout", 1))
+        self.assertIn("deposit was already sent (payment " + PAYMENT_ID, result.nodes["n1"].error)
+        self.assertIn("before paying again", result.nodes["n1"].error)
+        self.assertEqual(result.nodes["n1"].error.count("already sent"), 1)
+
+    def test_a_passing_failure_while_the_deposit_is_looked_for_is_asked_again(self):
+        for failure in (json_resp(503, {}), json_resp(429, {}), NanoodleError("reset", code="network")):
+            result = self.run_step(lambda kind, n: None if kind != "complete" else failure if n < 3
+                                   else json_resp(200, CHAT_OK))
+            self.assertEqual((result["n1"], len(self.paid), self.counts["complete"]), ("paid hello", 1, 3))
+        refused = self.run_step(lambda kind, n: json_resp(400, {"error": "bad"}) if kind == "complete" else None)
+        self.assertEqual((refused.nodes["n1"].code, self.counts["complete"]), ("x402", 1))
 
 
 if __name__ == "__main__":

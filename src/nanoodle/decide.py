@@ -6,11 +6,14 @@ outputs. Only the image shrink differs from the browser: ffmpeg (fit_image_jpeg)
 of canvas — text-only decisions need no ffmpeg at all.
 """
 
+import math
 import re
 from functools import partial
 
 from .errors import NanoodleError
 from .fields import is_true
+from .steps import as_dict
+from .unset import js_string
 
 DECIDE_ENDPOINT = "/api/v1/decisions"
 DECIDE_DEFAULT_MODEL = "perplexity/pplx-decider-v1.2"
@@ -40,7 +43,6 @@ class DecideGateClosed(NanoodleError):
 
 def _js_round(x):
     """Math.round: half rounds up (Python's round() is banker's)."""
-    import math
     return int(math.floor(x + 0.5))
 
 
@@ -50,6 +52,8 @@ def _num(v):
         f = float(v)
     except (TypeError, ValueError):
         return 0.0
+    except OverflowError:       # a whole number no float can hold
+        return math.inf if v > 0 else -math.inf
     return f if f == f else 0.0
 
 
@@ -132,6 +136,8 @@ def decide_state(text, imgs):
 
 
 def _fmt_score(x):
+    if not math.isfinite(x):
+        return js_string(x)
     r = _js_round(x * 100) / 100.0
     return str(int(r)) if r == int(r) else repr(r)
 
@@ -140,11 +146,11 @@ def decide_outputs(mode, ans, q, imgs, usage, model):
     """API answer -> node outputs: text, image (pick: the winner; else the first image), decision."""
     if not isinstance(ans, dict) or not ans.get("type"):
         raise NanoodleError("the decision model returned no answer", code="empty-result")
-    cost = (usage or {}).get("cost")
+    cost = as_dict(usage).get("cost")
     d = {"mode": mode, "model": model,
          "cost": cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
          "rows": []}
-    probs = ans.get("probabilities") or {}
+    probs = as_dict(ans.get("probabilities"))
     first = imgs[0] if imgs else ""
     if mode == "pick":
         k = str(ans.get("choice") or "")
@@ -188,12 +194,13 @@ def decide_merge_orders(js, orders):
     total = [0.0] * n
     cost, cost_known = 0.0, True
     for r, j in enumerate(js):
-        a = ((j or {}).get("answers") or {}).get("answer")
-        if not isinstance(a, dict) or not a.get("probabilities"):
+        a = as_dict(as_dict(j).get("answers")).get("answer")
+        probabilities = as_dict(as_dict(a).get("probabilities"))
+        if not probabilities:
             raise NanoodleError("the decision model returned no answer", code="empty-result")
         for k, orig in enumerate(orders[r]):
-            total[orig] += _num(a["probabilities"].get("image_%d" % (k + 1))) / len(js)
-        c = ((j or {}).get("usage") or {}).get("cost")
+            total[orig] += _num(probabilities.get("image_%d" % (k + 1))) / len(js)
+        c = as_dict(j.get("usage")).get("cost")
         if isinstance(c, (int, float)) and not isinstance(c, bool):
             cost += c
         else:
@@ -249,8 +256,8 @@ def decide_run(f, model, text, imgs, lim, send, fit, together=_one_by_one):
         j = decide_merge_orders(both, [fwd, rev])
     else:
         j = send({"model": model, "state": decide_state(text, sent), "questions": {"answer": q}})
-    j = j or {}
-    answer = (j.get("answers") or {}).get("answer")
+    j = as_dict(j)
+    answer = as_dict(j.get("answers")).get("answer")
     branching = f.get("branch") is True
     if branching:
         probability = answer.get("noul") if isinstance(answer, dict) else None

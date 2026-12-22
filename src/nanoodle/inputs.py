@@ -10,7 +10,7 @@ import os
 import re
 
 from .errors import NanoodleError
-from .fields import (is_blank, kind_name, number_of, shown, text_of, timeout_ms,
+from .fields import (is_blank, is_scalar, kind_name, number_of, shown, text_of, timeout_ms,
                      wired_text)
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import MEDIA_INLINE_MAX, MediaRef, make_data_url, media_from_file
@@ -158,14 +158,17 @@ def tidy_fields(node, wires):
 
     Text is text in JavaScript's spelling, a model id is trimmed, and a number
     is a number; one that cannot be read counts as not set, so the step's default
-    applies. A list or object where text belongs is refused. Fields that a wire
-    replaces are left alone.
+    applies. A list or object where text belongs is refused, or counts as not set
+    under a wire. The stored value is what is left when such a wire brings nothing.
     """
     for field, value in list(node.fields.items()):
         kind = _FIELD_KINDS.get((node.type, field))
-        if value is None or kind is None or wires.fed(node.id, field):
+        if value is None or kind is None:
             continue
         if kind in _TEXT_KINDS:
+            if not is_scalar(value) and wires.fed(node.id, field):
+                node.fields[field] = None
+                continue
             text = text_of(value, "node %s: %s" % (node.id, field))
             node.fields[field] = js_trim(text) if kind == "model" else text
         elif kind == "number":
@@ -190,5 +193,14 @@ def wired_field(node, field, value):
 
 
 def wired_input(node, port, value):
-    """The value a wire puts into an input port."""
-    return wired_text(value) if port in _TEXT_PORTS.get(node.type, ()) else value
+    """The value a wire puts into an input port. An ``images`` output is a list. Edit sends every
+    picture of it and a custom endpoint gets it as it is; any other step takes the first one."""
+    if port in _TEXT_PORTS.get(node.type, ()):
+        return wired_text(value)
+    if node.type == "endpoint":
+        return value
+    several = isinstance(value, list) and value
+    if not all(isinstance(v, (str, MediaRef)) for v in (several or [value])):
+        raise NanoodleError("the %s input takes media — the wire brings %s" % (port, kind_name(value)),
+                            code="invalid-input")
+    return value[0] if several and node.type != "edit" else value

@@ -15,7 +15,6 @@ from concurrent.futures import Future, wait
 
 from .branches import plan_branches
 from .decide import DecideGateClosed
-from .endpoint import endpoint_out_port
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
 from .graph import (NODE_TYPES, Node, classify_inbound, competing_input_issues, display_name,
@@ -23,7 +22,7 @@ from .graph import (NODE_TYPES, Node, classify_inbound, competing_input_issues, 
 from .inputs import wired_field, wired_input
 from .iodef import derive_outputs
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
-from .result import NodeRun, RunResult
+from .result import NodeRun, RunResult, main_port
 
 # Steps in flight at once, the same in the three executors. They mostly wait for
 # the provider, so this bounds open requests and local ffmpeg work, not CPU use.
@@ -52,17 +51,14 @@ class _DaemonPool(object):
     money-critical and exit waits a bounded time for them (engine.EXIT_MONEY_GRACE).
 
     A thread is started only when no worker is idle, so a chain of steps runs on
-    one thread. The scheduler decides how many steps run at once; ``max_workers``
-    is an extra cap for other callers. The surface is only what the scheduler
-    uses: submit() -> concurrent.futures.Future, and shutdown(wait=).
+    one thread. The scheduler decides how many steps run at once. The surface is
+    only what it uses: submit() -> concurrent.futures.Future, and shutdown(wait=).
     """
 
-    def __init__(self, max_workers=None, thread_name_prefix="nanoodle-run"):
+    def __init__(self):
         self._q = queue.Queue()
-        self._max = math.inf if max_workers is None else max(1, int(max_workers))
         self._threads = []
         self._idle = 0        # workers without a job; negative = jobs waiting for a worker
-        self._prefix = thread_name_prefix
         self._closed = False
         self._lock = threading.Lock()
 
@@ -71,16 +67,19 @@ class _DaemonPool(object):
         with self._lock:
             if self._closed:
                 raise RuntimeError("cannot submit to a pool that is shut down")
-            self._q.put((fut, fn, args))
+            if self._idle <= 0:
+                t = threading.Thread(target=self._worker, name="nanoodle-run_%d" % len(self._threads), daemon=True)
+                try:
+                    t.start()
+                except RuntimeError:    # the system has no thread left
+                    if not self._threads:
+                        raise
+                    # a busy worker takes the job when it is done
+                else:
+                    self._threads.append(t)
+                    self._idle += 1
             self._idle -= 1
-            if self._idle < 0 and len(self._threads) < self._max:
-                self._idle += 1
-                t = threading.Thread(
-                    target=self._worker,
-                    name="%s_%d" % (self._prefix, len(self._threads)),
-                    daemon=True)
-                self._threads.append(t)
-                t.start()
+            self._q.put((fut, fn, args))
         return fut
 
     def _worker(self):
@@ -214,7 +213,7 @@ class GraphRun(object):
 
         # Reports come from workers too.
         self.lock = threading.Lock()
-        self.closed = False       # returned results must not change as abandoned workers finish
+        self.closed = False       # the result is made: it must not change as abandoned workers finish
         self.cost_usd = 0.0
         self.cost_known = True
         self.balance = None
@@ -224,6 +223,23 @@ class GraphRun(object):
     # ---- the loop -------------------------------------------------------------
 
     def run(self):
+        try:
+            self._loop()
+        except BaseException as error:
+            # Ctrl-C/SystemExit (including one raised by a worker), also a second one while
+            # the first is dealt with. What was paid for until now goes along on the exception.
+            try:
+                self._stop(self.stopped or NodeCancelled("run cancelled"))
+                error.result = self._result()[0]
+            except BaseException:   # noqa: BLE001 - the first interruption is what matters
+                pass
+            raise
+        result, failure = self._result()
+        if failure is not None:
+            raise failure
+        return result
+
+    def _loop(self):
         pool = _DaemonPool()
         try:
             while self.unsettled:
@@ -233,29 +249,18 @@ class GraphRun(object):
                     self._start(pool, heapq.heappop(self.startable)[1])
                 if self.in_flight:
                     self._take_finished(self._wait(self._wait_seconds()))
-        except BaseException as error:
-            # Ctrl-C/SystemExit (including one raised by a worker) must not join an
-            # unbounded video poll or let queued steps begin paid work. What was paid
-            # for until now goes along on the exception.
+        except BaseException:
+            # Must not join an unbounded video poll or let queued steps begin paid work.
             self.on_progress = None
             self.abandoned = True
-            try:
-                self._stop(NodeCancelled("run cancelled"))
-                error.result = self._result()[0]
-            except BaseException:   # noqa: BLE001 - the first interruption is what matters
-                pass
+            self._stop(NodeCancelled("run cancelled"))
             raise
         finally:
-            with self.lock:
-                self.closed = True
             # after a timeout, do NOT block on in-flight steps — return the
-            # timed-out result promptly and let the threads drain in background
+            # timed-out result promptly and let the threads drain in background.
+            # An answer that comes during this short wait still counts.
             wait(self.stopping, timeout=_LOCAL_STOP_S)
             pool.shutdown(wait=not self.abandoned)
-        result, failure = self._result()
-        if failure is not None:
-            raise failure
-        return result
 
     def _wait(self, seconds):
         """The next finished (node id, future), or None after ``seconds``."""
@@ -401,8 +406,12 @@ class GraphRun(object):
         if step.limit_ms:
             step.deadline = time.monotonic() + step.limit_ms / 1000.0
         nid = step.node.id
+        try:
+            step.future = pool.submit(self._work, nid, step)
+        except RuntimeError as error:       # not even one thread could be started
+            self._fail(nid, error)
+            return
         self.in_flight[nid] = step
-        step.future = pool.submit(self._work, nid, step)
         step.future.add_done_callback(lambda future: self.finished.put((nid, future)))
 
     def _finish(self, nid, future):
@@ -520,9 +529,10 @@ class GraphRun(object):
         return Node(node.id, node.type, fitted, node.name)
 
     def _on_cost(self, nid, usd, balance):
+        """Count what an answer said it cost. False when the result is already made without it."""
         with self.lock:
             if self.closed:
-                return
+                return False
             # A host can report costs through its own hooks, so the total
             # checks them too: only a finite, non-negative figure is money spent.
             if _spent_usd(usd):
@@ -532,6 +542,7 @@ class GraphRun(object):
                 self.cost_known = False
             if balance is not None:
                 self.balance = balance
+        return True
 
     # ---- reports --------------------------------------------------------------
 
@@ -568,7 +579,8 @@ class GraphRun(object):
         for spec in specs:
             run = runs[spec.node_id]
             if run.status == "done" or (run.status == "gated" and run.out):
-                outputs[spec.key] = outputs[spec.node_id] = self._output_value(spec, run.out or {})
+                outputs[spec.key] = outputs[spec.node_id] = (run.out or {}).get(
+                    main_port(self.graph.node(spec.node_id), run.out or {}))
             elif run.gated_by:      # a gate said no: not a failure, just no value
                 gate = self._name(run.gated_by)
                 gated_outputs[spec.key.strip().lower()] = gated_outputs[spec.node_id.strip().lower()] = gate
@@ -577,6 +589,8 @@ class GraphRun(object):
             elif run.skip_reason != "branch":
                 failed.append(spec)
         with self.lock:
+            # From here on a late price is refused, and its request stays counted as unpriced.
+            self.closed = True
             result = RunResult(outputs, runs, errors, cost_usd=self.cost_usd,
                                cost_exact=self.cost_known and not self.engine.unpriced_requests(),
                                remaining_balance=self.balance, prompt_trims=list(self.prompt_trims),
@@ -611,16 +625,6 @@ class GraphRun(object):
         # A failure that ended its branch explains more than one the author chose to skip.
         causes.sort(key=lambda run: run.status != "error")
         return (causes or errors)[0].code
-
-    def _output_value(self, spec, out):
-        # ports[0] is normally the primary. A Custom Endpoint can
-        # resolve another mode from its inputs after the run starts.
-        primary = spec.ports[0] if spec.ports else NODE_TYPES[spec.type]["outputs"][0][0]
-        if spec.type == "endpoint":
-            primary = endpoint_out_port(self.graph.node(spec.node_id), emitted=out)[0]
-        elif spec.type == "render3d":
-            primary = "video" if "video" in out else "image"
-        return out.get(primary)
 
 
 def _node_timeout(step):

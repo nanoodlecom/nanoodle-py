@@ -228,7 +228,7 @@ class Graph(object):
     def outbound(self, node_id):
         return self.wires().outbound(node_id)
 
-    def port_is_fed(self, node_id, port):
+    def port_is_fed(self, node_id, port):     # kept for callers; the library asks one WireIndex
         return self.wires().fed(node_id, port)
 
 

@@ -119,7 +119,7 @@ def run_decide(engine, node, inp, on_cost):
     from .local_media import fit_image_jpeg
 
     def send(body):
-        return engine._billed_json(engine._post_json(DECIDE_ENDPOINT, body), on_cost, usage_cost=True)
+        return as_dict(engine._billed_json(engine._post_json(DECIDE_ENDPOINT, body), on_cost, usage_cost=True))
 
     def fit(url, max_dim, budget):
         return fit_image_jpeg(url, max_dim, budget, **engine._local_opts())

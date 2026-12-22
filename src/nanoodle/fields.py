@@ -81,7 +81,9 @@ def json_text(value):
         if isinstance(v, float):
             return tidy_number(v) if math.isfinite(v) else None
         return v
-    return json.dumps(plain(value), separators=(",", ":"), ensure_ascii=False)
+    text = json.dumps(plain(value), separators=(",", ":"), ensure_ascii=False)
+    # Half a surrogate pair, which a model can answer with, has no UTF-8 form: it stays an escape.
+    return text if text.isascii() else re.sub("[\ud800-\udfff]", lambda m: "\\u%04x" % ord(m[0]), text)
 
 
 def wired_text(value):
