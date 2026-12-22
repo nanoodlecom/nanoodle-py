@@ -657,13 +657,15 @@ class Engine(object):
                 raise NodeCancelled(
                     "run cancelled before the Nano deposit was detected " + trace)
             # This call can run the request and carry its result, so it may take as long as a submit.
-            limit = self._timeout_now(self.submit_timeout)
             try:
+                limit = self._timeout_now(self.submit_timeout)
                 cr = self._send_keyed("POST", invoice["completeUrl"],
                                       {"Content-Type": "application/json", "x-x402": "true"}, "{}", limit,
                                       self.check_cancel, self._note_stated)
-            except NodeCancelled:
-                raise
+            except NodeCancelled as error:
+                # The run ended since the check above.
+                raise NodeCancelled("%s before the Nano deposit was detected %s" % (error, trace),
+                                    code=error.code) from None
             except NanoodleError as error:
                 # Asking again never pays again, so a connection that failed is no reason to give up.
                 passing = error.code == "network" or isinstance(error, RequestNotSent)

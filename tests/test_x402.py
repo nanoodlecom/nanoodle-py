@@ -292,7 +292,7 @@ class SettleFlowTest(unittest.TestCase):
             return json_resp(402, {"error": "Payment not verified", "status": "pending"})
 
         eng = make_engine(http, lambda inv: None)
-        eng.set_run_deadline(time.monotonic() + 0.2, 0.2)
+        eng.set_run_deadline(time.monotonic() + 1, 1)
         t0 = time.monotonic()
         with self.assertRaises(NanoodleError) as ctx:
             self.chat(eng)
@@ -308,6 +308,26 @@ class SettleFlowTest(unittest.TestCase):
         self.assertEqual(len(owed), 1)
         self.assertEqual(owed[0]["payment_id"], parse_nano_invoice(FIXTURE_402, BASE)["paymentId"])
         self.assertIn("pay_", owed[0]["trace"])
+
+    def test_a_deadline_between_two_checks_of_the_settle_loop_still_names_the_payment(self):
+        def http(method, url, headers=None, body=None, timeout=None):
+            return json_resp(402, fresh_402())
+
+        paid = []
+        eng = make_engine(http, paid.append)
+        timeout_now = eng._timeout_now
+
+        def runs_out_after_paying(limit):
+            if paid:        # the loop has just seen that the run goes on
+                eng.set_run_deadline(time.monotonic() - 1, 0.2)
+            return timeout_now(limit)
+
+        eng._timeout_now = runs_out_after_paying
+        with self.assertRaises(NanoodleError) as ctx:
+            self.chat(eng)
+        self.assertEqual(ctx.exception.code, "timeout")
+        self.assertIn("run timed out after 0.2s", str(ctx.exception))
+        self.assertIn("pay_", str(ctx.exception))
 
     def test_a_step_that_was_given_up_on_does_not_send_the_paid_request_later(self):
         # The deposit was confirmed only after the run's limit. Nobody would read the answer, so
