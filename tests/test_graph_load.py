@@ -170,11 +170,11 @@ class MalformedNodeRecordTest(unittest.TestCase):
         ], "links": [
             {"from": {"node": 0, "port": "text"}, "to": {"node": 12, "port": "text"}},
         ]})
-        self.assertEqual(list(graph.nodes), [0, 12, 5.5])
-        self.assertEqual(graph.node(12).type, "tts")
+        self.assertEqual(list(graph.nodes), ["0", "12", "5.5"])   # ids are text, as in the saved links
+        self.assertEqual(graph.node("12").type, "tts")
         self.assertEqual(graph.links[0].to_port, "prompt")
-        self.assertEqual(graph.node(5.5).type, "decide")
-        self.assertTrue(graph.node(5.5).fields["branch"])
+        self.assertEqual(graph.node("5.5").type, "decide")
+        self.assertTrue(graph.node("5.5").fields["branch"])
         self.assertEqual(graph.warnings, [])
 
 
@@ -244,7 +244,8 @@ class TargetWireTest(unittest.TestCase):
             with self.subTest(node_type=node_type, port=port):
                 wf = Workflow.from_dict(self._graph(node_type, port), api_key="", http=tripwire_http)
                 self.assertEqual([l.id for l in wf.graph.links], ["wire"])
-                self.assertIn("undeclared target port", wf.warnings[0])
+                self.assertIn("cannot come from a wire" if port == "branch" else "undeclared target port",
+                              wf.warnings[0])
                 events = []
                 with self.assertRaises(NanoodleError) as ctx:
                     wf.run(on_progress=events.append)

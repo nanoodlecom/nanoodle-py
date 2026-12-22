@@ -205,5 +205,74 @@ class KeyRuleTest(unittest.TestCase):
         self.assertFalse(any(e.node_id == "j" and e.field == "a" for e in derive_inputs(w)))
 
 
+class LinearTest(unittest.TestCase):
+    """Four times the steps take about four times the CPU time, not sixteen. The ratio, and
+    not a time, so that a slow or busy machine gives the same answer."""
+
+    SMALL, FACTOR = 400, 4
+
+    def assert_linear(self, prepare):
+        def cost(n):
+            job = prepare(n)
+            times = []
+            for _ in range(3):
+                t0 = time.process_time()
+                job()
+                times.append(time.process_time() - t0)
+            return min(times)
+        cost(self.SMALL // 4)   # imports and caches
+        small, large = cost(self.SMALL), cost(self.SMALL * self.FACTOR)
+        self.assertLess(large / max(small, 0.001), self.FACTOR * 2.2)
+
+    @staticmethod
+    def _link(source, target, port):
+        return {"from": {"node": source, "port": "text"}, "to": {"node": target, "port": port}}
+
+    def test_run_chain(self):
+        def prepare(n):
+            nodes = [{"id": "0", "type": "text", "fields": {"text": "x"}}]
+            nodes += [{"id": str(i), "type": "join"} for i in range(1, n)]
+            return Workflow.from_dict({"nodes": nodes, "links": [
+                self._link(str(i - 1), str(i), "a") for i in range(1, n)]}, api_key="").run
+        self.assert_linear(prepare)
+
+    def test_run_wide(self):
+        def prepare(n):
+            nodes = [{"id": "0", "type": "text", "fields": {"text": "x"}}]
+            nodes += [{"id": str(i), "type": "join"} for i in range(1, n)]
+            return Workflow.from_dict({"nodes": nodes, "links": [
+                self._link("0", str(i), "a") for i in range(1, n)]}, api_key="").run
+        self.assert_linear(prepare)
+
+    def test_inputs_and_settings(self):
+        def prepare(n):
+            nodes, inputs, settings = [], {}, {}
+            for i in range(n // 2):
+                nodes += [{"id": "t%d" % i, "type": "text"}, {"id": "j%d" % i, "type": "join", "fields": {"a": "q"}}]
+                inputs["t%d.text" % i] = "v"
+                settings["j%d.sep" % i] = "-"
+            wf = Workflow.from_dict({"nodes": nodes}, api_key="")
+            return lambda: wf.run(inputs, settings)
+        self.assert_linear(prepare)
+
+    def test_estimate(self):
+        catalogs = {"image": [{"id": "m", "pricing": {"per_image": 0.1}}],
+                    "video": [{"id": "m", "pricing": {"per_second": 0.1}}]}
+        for ntype in ("edit", "tvideo", "lipsync"):
+            def prepare(n, ntype=ntype):
+                nodes = [{"id": "t", "type": "text", "fields": {"text": "x"}}]
+                nodes += [{"id": str(i), "type": ntype, "fields": {"model": "m"}} for i in range(n)]
+                wf = Workflow.from_dict({"nodes": nodes, "links": [
+                    self._link("t", str(i), "prompt") for i in range(n)]}, api_key="")
+                return lambda: wf.estimate(catalogs)
+            with self.subTest(ntype=ntype):
+                self.assert_linear(prepare)
+
+    def test_a_run_does_not_copy_media(self):
+        media = "data:image/png;base64," + "A" * 1000
+        wf = Workflow.from_dict({"nodes": [{"id": "u", "type": "upload", "fields": {"image": media}}]}, api_key="")
+        self.assertIs(wf._copy_graph().node("u").fields["image"], wf.graph.node("u").fields["image"])
+
+
 if __name__ == "__main__":
     unittest.main()

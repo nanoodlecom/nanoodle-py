@@ -9,9 +9,11 @@ import time
 import unittest
 
 from tests import fixture
+from tests.test_video_jobs import wav
 
 from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.engine import Engine
+from nanoodle.media import make_data_url
 from nanoodle.transport import HttpBodyReadError, HttpResponse
 from nanoodle.x402 import assert_payment_option, looks_like_result, parse_nano_invoice
 
@@ -290,7 +292,7 @@ class SettleFlowTest(unittest.TestCase):
             return json_resp(402, {"error": "Payment not verified", "status": "pending"})
 
         eng = make_engine(http, lambda inv: None)
-        eng.set_run_deadline(time.monotonic() + 0.2, 0.2)
+        eng.set_run_deadline(time.monotonic() + 1, 1)
         t0 = time.monotonic()
         with self.assertRaises(NanoodleError) as ctx:
             self.chat(eng)
@@ -307,43 +309,45 @@ class SettleFlowTest(unittest.TestCase):
         self.assertEqual(owed[0]["payment_id"], parse_nano_invoice(FIXTURE_402, BASE)["paymentId"])
         self.assertIn("pay_", owed[0]["trace"])
 
-    def test_a_settled_payment_always_gets_the_request_it_paid_for(self):
-        # MONEY: the callback has sent XNO and the complete endpoint confirmed
-        # the deposit. If the run deadline passes in that window, the retry must
-        # STILL go out. Clamping it to the deadline meant the user paid and no
-        # request was ever sent.
-        #
-        # Its budget is BOUNDED, though: this retry runs on a worker the
-        # deadline has already abandoned, and http_timeout (120 s) there put the
-        # process hang straight back. It gets redeem_grace instead.
+    def test_a_deadline_between_two_checks_of_the_settle_loop_still_names_the_payment(self):
+        def http(method, url, headers=None, body=None, timeout=None):
+            return json_resp(402, fresh_402())
+
+        paid = []
+        eng = make_engine(http, paid.append)
+        timeout_now = eng._timeout_now
+
+        def runs_out_after_paying(limit):
+            if paid:        # the loop has just seen that the run goes on
+                eng.set_run_deadline(time.monotonic() - 1, 0.2)
+            return timeout_now(limit)
+
+        eng._timeout_now = runs_out_after_paying
+        with self.assertRaises(NanoodleError) as ctx:
+            self.chat(eng)
+        self.assertEqual(ctx.exception.code, "timeout")
+        self.assertIn("run timed out after 0.2s", str(ctx.exception))
+        self.assertIn("pay_", str(ctx.exception))
+
+    def test_a_step_that_was_given_up_on_does_not_send_the_paid_request_later(self):
+        # The deposit was confirmed only after the run's limit. Nobody would read the answer, so
+        # the request does not go out. The payment stays in the ledger as not redeemed.
         calls = []
 
         def http(method, url, headers=None, body=None, timeout=None):
-            calls.append((method, url, headers, timeout))
+            calls.append((url, headers))
             if "/chat/completions" in url:
-                if headers.get("x-x402-payment-id"):
-                    return json_resp(200, CHAT_OK)
                 return json_resp(402, fresh_402())
-            if "/api/x402/complete/" in url:
-                time.sleep(0.3)   # the deposit is confirmed AFTER the deadline
-                return json_resp(200, {"status": "completed", "paymentId": PAYMENT_ID})
-            raise AssertionError("unexpected url " + url)
+            time.sleep(1.5)     # past the limit below
+            return json_resp(200, {"status": "completed", "paymentId": PAYMENT_ID})
 
         eng = make_engine(http, lambda inv: None)
-        eng.set_run_deadline(time.monotonic() + 0.1, 0.1)
-        self.assertEqual(self.chat(eng), CHAT_OK)
-        retries = [c for c in calls
-                   if "/chat/completions" in c[1] and c[2].get("x-x402-payment-id")]
-        self.assertEqual(len(retries), 1, "a settled payment never got its request")
-        budget = retries[0][3]
-        self.assertEqual(budget, eng.redeem_grace,
-                         "the paid retry needs its own budget, not the run deadline")
-        self.assertGreater(budget, 0.1,
-                           "the paid retry got the dead run's deadline, not a real budget")
-        self.assertLess(budget, eng.http_timeout,
-                        "an unbounded paid retry re-creates the process hang")
-        self.assertEqual([p["redeemed"] for p in eng.payments()], [True])
-        self.assertEqual([p["status"] for p in eng.payments()], ["sent"])
+        eng.set_run_deadline(time.monotonic() + 1.0, 1.0)
+        with self.assertRaises(NanoodleError) as ctx:
+            self.chat(eng)
+        self.assertEqual(ctx.exception.code, "timeout")
+        self.assertEqual([h.get("x-x402-payment-id") for url, h in calls if "/chat/" in url], [None])
+        self.assertEqual([p["payment_id"] for p in eng.unredeemed_payments()], [PAYMENT_ID])
 
     def _budget_of_the_paid_retry(self, deadline_in=None):
         """Run one paid call and return the socket timeout its retry got."""
@@ -367,29 +371,18 @@ class SettleFlowTest(unittest.TestCase):
                  if "/chat/completions" in c[1] and c[2].get("x-x402-payment-id")][0]
         return eng, retry[3]
 
-    def test_a_run_with_no_deadline_gives_the_paid_retry_the_full_http_budget(self):
+    def test_a_run_with_no_deadline_gives_the_paid_retry_the_full_submit_budget(self):
         # The bound above must not shrink the normal path: with no deadline at
-        # all the paid retry keeps the whole http_timeout, exactly as before.
+        # all the paid retry keeps the whole submit_timeout, exactly as before.
         eng, budget = self._budget_of_the_paid_retry()
-        self.assertEqual(budget, eng.http_timeout)
+        self.assertEqual(budget, eng.submit_timeout)
 
     def test_a_run_with_a_deadline_gives_the_paid_retry_what_the_run_has_left(self):
-        # Pins what _redeem_timeout ACTUALLY does, which is not "a live run gets
-        # the full 120 s". A live run gets the time its own deadline has left,
-        # floored at redeem_grace and capped at http_timeout. The floor is the
-        # part that matters for money — the request still lands — and the cap is
-        # the part that matters for exit.
-        eng, budget = self._budget_of_the_paid_retry(deadline_in=300.0)
-        self.assertEqual(budget, eng.http_timeout, "capped at http_timeout")
-
+        eng, budget = self._budget_of_the_paid_retry(deadline_in=3600.0)
+        self.assertEqual(budget, eng.submit_timeout, "capped at submit_timeout")
         eng, budget = self._budget_of_the_paid_retry(deadline_in=60.0)
-        self.assertLess(budget, eng.http_timeout,
-                        "a 60 s run does not get the full 120 s")
-        self.assertGreater(budget, 55.0)
-
-        eng, budget = self._budget_of_the_paid_retry(deadline_in=5.0)
-        self.assertEqual(budget, eng.redeem_grace,
-                         "floored at redeem_grace so the paid request can land")
+        self.assertLessEqual(budget, 60.0)
+        self.assertGreater(budget, 30.0)
 
     def test_a_cancelled_run_starts_no_new_payment(self):
         # The other side of the same rule: no new money may leave the wallet for
@@ -717,6 +710,96 @@ class GuardTest(unittest.TestCase):
                 del os.environ["NANOGPT_API_KEY"]
             else:
                 os.environ["NANOGPT_API_KEY"] = prev
+
+
+
+class PaidOnceTest(unittest.TestCase):
+    """MONEY: what happens after the deposit, and what the report says it cost."""
+
+    def run_step(self, answers, node=None, paid=None, **options):
+        """``answers(kind, n)``: "first", "complete" or "replay", and how often it was asked."""
+        self.paid, counts, self.limits = [] if paid is None else paid, {}, {}
+
+        def http(method, url, headers=None, body=None, timeout=None):
+            kind = "complete" if "/x402/complete/" in url else "replay" if "x-x402-payment-id" in headers else "first"
+            if method == "GET":
+                kind = "GET"
+            counts[kind] = counts.get(kind, 0) + 1
+            self.limits[kind] = timeout
+            answer = answers(kind, counts[kind])
+            if isinstance(answer, Exception):
+                raise answer
+            return answer or json_resp(402, fresh_402())
+        self.counts = counts
+        graph = {"nodes": node or [{"id": "n1", "type": "llm", "fields": {"model": "m", "prompt": "hi"}}]}
+        if len(graph["nodes"]) > 1:
+            graph["links"] = [{"from": {"node": port, "port": port}, "to": {"node": "n1", "port": port}}
+                              for port in ("audio", "image")]
+        wf = Workflow.from_dict(graph, api_key="", base_url=BASE, http=http, payment=self.paid.append,
+                                poll_intervals={"x402": 0.001, "video": 0.001}, **options)
+        try:
+            return wf.run()
+        except RunError as error:
+            return error.result
+
+    SETTLED = {"status": "completed", "paymentId": PAYMENT_ID}
+
+    def test_a_refused_track_does_not_cost_a_second_deposit(self):
+        nodes = [{"id": "audio", "type": "aupload", "fields": {"audio": make_data_url(wav(3), "audio/wav")}},
+                 {"id": "image", "type": "upload", "fields": {"image": "data:image/png;base64,iVBORw0KGgo="}},
+                 {"id": "n1", "type": "lipsync", "fields": {"model": "avatar", "prompt": "hi"}}]
+        result = self.run_step(lambda kind, n: {
+            "complete": json_resp(200, self.SETTLED),
+            "replay": json_resp(400, {"error": "audio too large"})}.get(kind), nodes)
+        self.assertEqual(len(self.paid), 1)
+        self.assertEqual(result.nodes["n1"].code, "x402")
+        self.assertIn("Trim audio", result.nodes["n1"].error)
+        self.assertIn("already sent (payment " + PAYMENT_ID, result.nodes["n1"].error)
+        self.assertFalse(result.cost_exact)
+
+    def test_a_refusal_after_the_deposit_is_not_free(self):
+        for status in (401, 403, 404, 500):
+            result = self.run_step(lambda kind, n: {
+                "complete": json_resp(200, self.SETTLED), "replay": json_resp(status, {"error": "no"})}.get(kind))
+            with self.subTest(status=status):
+                self.assertEqual((result.cost_usd, result.cost_exact), (0, False))
+                self.assertEqual(result.nodes["n1"].code, "x402")
+                self.assertIn(PAYMENT_ID, result.nodes["n1"].error)
+        priced = self.run_step(lambda kind, n: {
+            "complete": json_resp(200, self.SETTLED), "replay": HttpResponse(500, {"x-cost": "0.2"}, b"")}.get(kind))
+        self.assertEqual((priced.cost_usd, priced.cost_exact), (0.2, True))
+
+    def test_an_invoice_that_was_not_paid_is_free(self):
+        no_nano = {"accepts": [a for a in FIXTURE_402["accepts"] if a["scheme"] != "nano"]}
+        unusable = fresh_402()
+        for option in [*unusable["accepts"], *unusable["payment"]["accepted"]]:
+            option["completeUrl"] = "https://[x"
+        for body in (no_nano, FIXTURE_402, unusable):
+            result = self.run_step(lambda kind, n: json_resp(402, body))
+            self.assertEqual((self.paid, result.cost_usd, result.cost_exact), ([], 0, True))
+
+    def test_the_call_that_can_carry_the_result_has_the_time_of_a_submit(self):
+        result = self.run_step(lambda kind, n: json_resp(200, CHAT_OK) if kind == "complete" else None,
+                               timeouts={"submit": 30, "http": 1})
+        self.assertEqual(result["n1"], "paid hello")
+        self.assertEqual(self.limits["complete"], 30)
+
+    def test_a_result_that_did_not_come_in_time_names_the_deposit_and_what_to_do(self):
+        url = BASE + "/api/x402/complete/" + PAYMENT_ID
+        result = self.run_step(lambda kind, n: NanoodleError("no answer from %s within 30 s" % url, code="timeout")
+                               if kind == "complete" else None)
+        self.assertEqual((result.nodes["n1"].code, self.counts["complete"]), ("timeout", 1))
+        self.assertIn("deposit was already sent (payment " + PAYMENT_ID, result.nodes["n1"].error)
+        self.assertIn("before paying again", result.nodes["n1"].error)
+        self.assertEqual(result.nodes["n1"].error.count("already sent"), 1)
+
+    def test_a_passing_failure_while_the_deposit_is_looked_for_is_asked_again(self):
+        for failure in (json_resp(503, {}), json_resp(429, {}), NanoodleError("reset", code="network")):
+            result = self.run_step(lambda kind, n: None if kind != "complete" else failure if n < 3
+                                   else json_resp(200, CHAT_OK))
+            self.assertEqual((result["n1"], len(self.paid), self.counts["complete"]), ("paid hello", 1, 3))
+        refused = self.run_step(lambda kind, n: json_resp(400, {"error": "bad"}) if kind == "complete" else None)
+        self.assertEqual((refused.nodes["n1"].code, self.counts["complete"]), ("x402", 1))
 
 
 if __name__ == "__main__":

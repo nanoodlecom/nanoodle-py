@@ -20,7 +20,7 @@ jobs:
   qualify-github-source:
     name: Qualify GitHub source release
     if: github.event_name == 'pull_request' || (github.repository == 'nanoodlecom/nanoodle-py' && github.ref == 'refs/heads/main')
-    needs: [unittest, render3d]
+    needs: [unittest, render3d, conformance, release-version]
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -80,9 +80,27 @@ jobs:
           python .github/scripts/publish_source.py publish --repository nanoodlecom/nanoodle-py \
             --version "$SOURCE_VERSION" --prerelease "$SOURCE_PRERELEASE"
 
+  release-version:
+    name: Check that shipped changes have a new version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Compare with the commit before
+        env:
+          # Empty on other branches and on dispatch: only the versions in the files are compared then.
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+        run: python .github/scripts/check_release.py
+
   render3d:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -99,6 +117,83 @@ jobs:
           NANOODLE_TEST_RENDER3D: "1"
         run: python -m unittest tests.test_render3d -v
 
+  # The same cases run in nanoodle-js and nanoodle-rs. All of them use a local mock.
+  conformance:
+    name: Run the shared conformance kit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Check that the shared copies are unchanged
+        run: node conformance/sync.mjs --check
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Restore the pinned FFmpeg archive
+        id: ffmpeg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
+        with:
+          path: ${{ runner.temp }}/nanoodle-ffmpeg.tar.xz
+          key: ffmpeg-7.0.2-linux-amd64-abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
+      # Use the same pinned build as nanoodle-js to exercise local media paths.
+      - name: Install FFmpeg and ffprobe for tests
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/nanoodle-ffmpeg.tar.xz"
+          build=ffmpeg-7.0.2-amd64-static
+          url="https://johnvansickle.com/ffmpeg/releases/$build.tar.xz"
+          verify_archive() {
+            printf '%s  %s\n' abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67 "$archive" | sha256sum --check --status
+          }
+          if [[ ! -f $archive ]] || ! verify_archive; then
+            for attempt in 1 2 3 4 5; do
+              if curl --fail --silent --show-error --location --connect-timeout 10 --max-time 45 \
+                --header 'Cache-Control: no-cache' --output "$archive" "$url" && verify_archive; then
+                break
+              fi
+              sleep $((attempt * 10))
+            done
+          fi
+          if ! verify_archive; then
+            echo 'Unable to verify the pinned FFmpeg archive' >&2
+            exit 1
+          fi
+          tar -xJf "$archive" -C "$RUNNER_TEMP" "$build/ffmpeg" "$build/ffprobe"
+          printf '%s\n' "$RUNNER_TEMP/$build" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/$build/ffmpeg" -hide_banner -version
+          "$RUNNER_TEMP/$build/ffprobe" -hide_banner -version
+      - name: Cache the verified FFmpeg archive
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/nanoodle-ffmpeg.tar.xz
+          key: ffmpeg-7.0.2-linux-amd64-abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
+      # The wheel, in an environment of its own: a module or file that is missing from it fails here.
+      - name: Install the built package
+        run: |
+          python -m pip install build
+          python -m build
+          python -m venv "$RUNNER_TEMP/installed"
+          "$RUNNER_TEMP/installed/bin/python" -m pip install "$(ls dist/*.whl)[render3d]"
+      - name: Run the kit
+        timeout-minutes: 20
+        run: |
+          NANOODLE_CHROME="$(command -v google-chrome || command -v chromium)" \
+            node conformance/run.mjs --cmd "$RUNNER_TEMP/installed/bin/nanoodle-py" --name py
+
   unittest:
     runs-on: ubuntu-latest
     strategy:
@@ -111,5 +206,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install package dependencies
         run: python -m pip install .
+      # Without it the tests of the media steps are skipped.
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Run offline unit tests
         run: python -m unittest discover -s tests -t . -v

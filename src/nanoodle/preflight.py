@@ -1,0 +1,237 @@
+"""Everything a run can know before its first request.
+
+A run must not pay for early steps when a later one is certain to fail, so
+whatever the graph, the inputs and the settings already show is checked here.
+Steps that may never run are exempt: those behind a Decide gate or route, and
+those whose failure the author chose to skip.
+"""
+
+import re
+from contextlib import contextmanager
+
+from .branches import plan_branches, potentially_skipped_nodes
+from .errors import NanoodleError, UnsupportedNodeError
+from .fields import is_blank, timeout_ms
+from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, optional_node, topo_order,
+                    unconditional_competing_input_issues, wire_problem)
+from .inputs import input_value, setting_value, tidy_fields
+from .iodef import INPUT_SPECS, InputResolver, SettingResolver
+from .media import as_url
+from .requirements import UPLOAD_FIELDS, check_step, check_tool, needed_tools
+from .transport import check_api_key, check_base_url
+
+
+@contextmanager
+def blamed(node):
+    """An error raised inside names ``node`` as the step to blame, also in its message."""
+    try:
+        yield
+    except NanoodleError as error:
+        message, nid = str(error), re.escape(node.id)
+        if not re.search(r"node %s(?![\w-])|(?<![\w-])%s\.\w" % (nid, nid), message):
+            message += " (node %s)" % node.id
+        raise NanoodleError(message, code=error.code, node_id=node.id, node_name=display_name(node)) from None
+
+
+def needs_network(graph):
+    return any((NODE_TYPES.get(n.type) or {}).get("network") for n in graph.nodes.values())
+
+
+def check_structure(graph):
+    """Refuse steps this library cannot run and wires that lead nowhere."""
+    for node in graph.nodes.values():
+        if node.type not in NODE_TYPES:
+            raise UnsupportedNodeError(
+                node.id, node.type,
+                "unknown node type '%s' (node %s '%s') — this workflow needs a newer "
+                "library or the nanoodle browser app" % (node.type, node.id, display_name(node)))
+    for link in graph.links:
+        problem = wire_problem(graph, link)
+        if problem:
+            raise NanoodleError(problem[1], code=problem[0])
+    graph.wires_checked = True
+
+
+def resolve_inputs(graph, specs, unlisted, inputs):
+    """The caller's inputs as (spec, value). Raises on a name that fits none, or several."""
+    if not inputs:
+        return []
+    resolver = InputResolver(specs, graph, unlisted)
+    return [(resolver.resolve(key), value) for key, value in inputs.items()]
+
+
+def apply_inputs(graph, found):
+    """Write the caller's inputs into the run's own copy of the graph.
+
+    Returns the ids of the input specs the caller named, so that a default does
+    not fill an explicit blank.
+    """
+    # Media that only local steps read may be of any size.
+    sending = {link.from_node for link in graph.links if graph.node(link.to_node).spec().get("network")}
+    # Options that come by wire are not known yet: the saved ones say nothing about a choice.
+    wired_options = {link.to_node for link in graph.links if link.to_port == "options"}
+    supplied = set()
+    for spec, value in found:
+        target = graph.node(spec.node_id)
+        with blamed(target):
+            target.fields[spec.field] = input_value(spec, value, spec.node_id in sending,
+                                                    spec.node_id not in wired_options)
+        supplied.add(id(spec))
+    return supplied
+
+
+def _apply_settings(graph, resolver, settings):
+    """Write the overrides. Values that cannot be used are reported together."""
+    refused = []
+    for key, value in settings.items():
+        spec = resolver.resolve(key)
+        target = graph.node(spec.node_id)
+        if spec.locked:
+            raise NanoodleError("setting %r targets locked node %s (%s)"
+                                % (key, target.id, display_name(target)), code="locked",
+                                node_id=target.id, node_name=display_name(target))
+        try:
+            with blamed(target):
+                target.fields[spec.field] = setting_value(spec, value, target.fields.get(spec.field))
+        except NanoodleError as error:
+            refused.append(error)
+    if len(refused) == 1:
+        raise refused[0]
+    if refused:
+        first = refused[0]
+        same = all(error.node_id == first.node_id for error in refused)
+        raise NanoodleError("; ".join(map(str, refused)), code=first.code, node_id=first.node_id if same else None,
+                            node_name=first.node_name if same else None)
+
+
+def apply_defaults(graph, specs, supplied):
+    """Fill empty inputs with their defaults (play.html run() applies it.def — e.g. the
+    llm default system prompt), then refuse the run if a required one is still empty."""
+    missing = []
+    for spec in specs:
+        node = graph.node(spec.node_id)
+        fields = node.fields
+        value = fields.get(spec.field)
+        # Spaces saved in a Text step are its output; a prompt of spaces is no prompt, and
+        # spaces from the caller supply nothing.
+        saved_spaces = node.type == "text" and isinstance(spec.default, str) and spec.default != ""
+        if not is_blank(value) or (saved_spaces and value and id(spec) not in supplied):
+            continue
+        # an EXPLICIT empty value clears an optional input (e.g. run with
+        # no system prompt) — the default only backfills when the key
+        # wasn't supplied at all (the app's prefilled textarea)
+        if spec.optional and id(spec) in supplied:
+            continue
+        if saved_spaces or not is_blank(spec.default):
+            fields[spec.field] = spec.default
+        elif not spec.optional and spec.kind != "choice":   # check_step reports a choice with no options
+            missing.append((spec, node))
+    if missing:
+        node = missing[0][1]
+        raise NanoodleError("missing required input%s: %s"
+                            % ("s" if len(missing) > 1 else "",
+                               ", ".join("%s (%s.%s)" % (spec.key, spec.node_id, spec.field) for spec, _ in missing)),
+                            code="missing-input", node_id=node.id, node_name=display_name(node))
+
+
+def _check_locked_inputs(node, wired):
+    """A locked step lists no inputs, so an empty stored prompt has nobody left to fill it."""
+    if not locked_node(node) or optional_node(node) or node.type == "text":
+        return
+    for field, label, _kind, optional, _default in INPUT_SPECS.get(node.type, ()):
+        if not optional and field not in wired and is_blank(node.fields.get(field)) and not (
+                node.type == "endpoint" and "text" in wired):
+            raise NanoodleError("%s is empty" % label, code="missing-input")
+
+
+def certain_steps(graph, wires):
+    """The steps that will run unless an earlier one fails, and whose failure ends the run, in file order."""
+    may_skip = potentially_skipped_nodes(graph, wires.links)
+    return [node for node in graph.nodes.values()
+            if node.id not in may_skip and node.fields.get("onError") != "skip"]
+
+
+def _held_media(graph, wires, source):
+    """The clip or picture an upload step already holds, None when only the run can tell."""
+    node = graph.node(source[0])
+    field = UPLOAD_FIELDS.get(node.type)
+    return as_url(node.fields.get(field)) if field and not wires.fed(node.id, field) else None
+
+
+def _brings_nothing(graph, wires, source):
+    """Is it the wire of an optional file step that was left empty?"""
+    field = UPLOAD_FIELDS.get(graph.node(source[0]).type)
+    return bool(field) and not wires.fed(source[0], field) and is_blank(graph.node(source[0]).fields.get(field))
+
+
+def check_steps(graph, steps, wires, catalog):
+    """Refuse what is certain to fail: no model, no media, too few options, too large a clip."""
+    for node in steps:
+        ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
+        ports = {port: source for port, source in ports.items() if not _brings_nothing(graph, wires, source)}
+        media = {port: _held_media(graph, wires, source) for port, source in ports.items()}
+        with blamed(node):
+            check_step(node, ports, wired_fields, catalog, media)
+            _check_locked_inputs(node, {*ports, *wired_fields})
+
+
+def check_programs(steps, wires):
+    """Refuse the run when a step that will run lacks a program."""
+    checked = set()
+    for node in steps:
+        for tool in needed_tools(node, *classify_inbound(node, wires.inbound(node.id))):
+            if tool in checked:
+                continue
+            checked.add(tool)
+            try:
+                check_tool(tool)
+            except NanoodleError as error:
+                raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)), code=error.code,
+                                    node_id=node.id, node_name=display_name(node)) from None
+
+
+def _step_limit(node, wires):
+    try:
+        return timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % node.id)
+    except NanoodleError:
+        if wires.fed(node.id, "timeoutMs"):     # the wire replaces it, or it is not set
+            return None
+        raise
+
+
+def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, can_pay, api_key=None,
+            base_url=None):
+    """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole
+    run. Returns (order, wires). Raises before any request when the run cannot work."""
+    check_structure(graph)
+    # The order of these checks is that of the other executors, so that a graph with
+    # several problems is refused for the same one.
+    found = resolve_inputs(graph, specs, unlisted, inputs)
+    if settings:
+        _apply_settings(graph, SettingResolver(setting_specs, graph), settings)
+    order = topo_order(graph)
+    plan_branches(graph, order, graph.wires())
+    issues = unconditional_competing_input_issues(graph)
+    if issues:
+        raise NanoodleError(issues[0], code="competing-input-wires")
+    supplied = apply_inputs(graph, found)
+    wires = graph.wires()
+    for node in graph.nodes.values():
+        with blamed(node):
+            tidy_fields(node, wires)
+    apply_defaults(graph, specs, supplied)
+    for node in graph.nodes.values():
+        with blamed(node):
+            node.fields["timeoutMs"] = _step_limit(node, wires)
+    steps = certain_steps(graph, wires)
+    check_steps(graph, steps, wires, catalog)
+    if needs_network(graph):
+        if not can_pay:
+            raise NanoodleError("no API key — pass api_key=, set the NANOGPT_API_KEY "
+                                "environment variable, or pass payment= for accountless "
+                                "x402 runs (this workflow calls NanoGPT)", code="no-key")
+        check_api_key(api_key)
+        if base_url is not None:
+            check_base_url(base_url)
+    check_programs(steps, wires)
+    return order, wires

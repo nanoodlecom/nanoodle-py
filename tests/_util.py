@@ -9,7 +9,7 @@ from nanoodle import Workflow
 
 # Short injectable poll intervals / timeouts so polling tests run in milliseconds.
 FAST = {"poll_intervals": {"video": 0.01, "audio": 0.01},
-        "timeouts": {"video": 1.0, "audio": 1.0}}
+        "timeouts": {"video": 1.0, "model3d": 1.0, "audio": 1.0}}
 
 
 def tripwire_http(*a, **kw):

@@ -6,7 +6,7 @@ import unittest
 
 from tests._util import FAST, MockedTest
 
-from nanoodle import MediaRef, RunError, estimate_graph_cost
+from nanoodle import MediaRef, NanoodleError, RunError, estimate_graph_cost
 from nanoodle.media import media_from_file, sniff_mime
 
 
@@ -50,7 +50,7 @@ class Model3dRunTest(MockedTest):
             {"id": "m", "type": "model3d", "fields": {"model": "both"}},
         ]}, catalog=catalog, **FAST)
         self.assertTrue(all(s.optional for s in wf.inputs))
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("Add a prompt or connect an image first.", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -146,7 +146,8 @@ class Model3dRunTest(MockedTest):
         before = len(self.mock.requests)
         with self.assertRaises(RunError) as ctx:
             wf.run()
-        self.assertIn("3D photo is a bit large", str(ctx.exception))
+        self.assertIn("too large to send inline", str(ctx.exception))
+        self.assertEqual(ctx.exception.code, "body-too-large")
         self.assertEqual(len(self.mock.requests), before)
 
     def test_model_id_is_not_scrubbed_and_upload_placeholder_is(self):
@@ -281,7 +282,7 @@ class Model3dRiggingTest(MockedTest):
         wf = self.wf_dict({"nodes": [
             {"id": "r", "type": "model3d", "fields": {"model": "hyper3d/rigging"}},
         ]}, catalog=self.CATALOG, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("Connect a model first.", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])

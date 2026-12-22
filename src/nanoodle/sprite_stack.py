@@ -4,22 +4,32 @@ import math
 from itertools import chain
 
 from .errors import NanoodleError
-from .local_media import _url_bytes
-from .media import make_data_url
+from .fields import is_true, number_within, round_half_up
+from .media import make_data_url, media_bytes
 
 
-def _number(fields, key, default, low, high, *, integer=False):
-    raw = fields.get(key)
-    if raw is None or raw == "":
-        return default
-    try:
-        value = float(raw)
-    except (ValueError, TypeError, OverflowError):
-        value = math.nan
-    if not low <= value <= high or (integer and not value.is_integer()):
-        kind = "an integer " if integer else ""
-        raise NanoodleError(f"{key} must be {kind}between {low} and {high}.")
-    return int(value) if integer else value
+def view_settings(fields):
+    """(pitch, scale, layer spacing) of a view, checked."""
+    return (number_within(fields, "pitch", 30, 0, 90), number_within(fields, "scale", 3, 1, 8),
+            number_within(fields, "spacing", 1, 0, 4))
+
+
+def turntable_settings(fields):
+    """(picture count, duration, first yaw, last yaw) of a turntable video, checked."""
+    fps = number_within(fields, "fps", 24, 1, 60, integer=True)
+    duration = number_within(fields, "duration", 3, 0.25, 30)
+    return (max(2, round_half_up(fps * duration)), duration, _yaw(fields, "yawStart", 0), _yaw(fields, "yawEnd", 360))
+
+
+def _yaw(fields, key, default):
+    return number_within(fields, key, default, -3600, 3600)
+
+
+def check_render_settings(fields):
+    view_settings(fields)
+    _yaw(fields, "yaw", 35)
+    if is_true(fields.get("turntable")):
+        turntable_settings(fields)
 
 
 class _Projection:
@@ -36,9 +46,9 @@ class _Projection:
         self.data = data
         self.pixels = memoryview(data).cast("I")
         self.layers = width // tile
-        pitch = _number(fields, "pitch", 30, 0, 90) * math.pi / 180
-        self.scale = _number(fields, "scale", 3, 1, 8)
-        spacing = _number(fields, "spacing", 1, 0, 4) * (tile - 2) / self.layers
+        pitch, self.scale, spacing = view_settings(fields)
+        pitch *= math.pi / 180
+        spacing *= (tile - 2) / self.layers
         self.rise = spacing * math.cos(pitch)
         self.squash = max(1 / tile, math.sin(pitch))
         diagonal = tile * math.sqrt(2)
@@ -118,9 +128,9 @@ def run_sprite(engine, node, inp, on_cost):
     check_cancel()
     source_port = "model" if node.type == "slice-3d" else "sheet"
     if not inp.get(source_port):
-        raise NanoodleError(f"Wire {source_port} into {node.type}.")
+        raise NanoodleError(f"Wire {source_port} into {node.type}.", code="missing-input")
     fetch = engine.local_fetcher()
-    raw = _url_bytes(inp[source_port], fetch)
+    raw = media_bytes(inp[source_port], fetch)
     fields = node.fields
     out = {}
 
@@ -130,12 +140,11 @@ def run_sprite(engine, node, inp, on_cost):
     animation = None
     if node.type == "slice-3d":
         from .sprite_animation import encode_stack_animation
-        from .sprite_geometry import preset_fields, slice_sequence
+        from .sprite_geometry import slice_sequence, slice_settings
 
-        fields = preset_fields(fields)
         palette = None
-        if _number(fields, "palette", 16, 0, 64, integer=True) and inp.get("paletteImage"):
-            palette = decode_image(_url_bytes(inp["paletteImage"], fetch))
+        if slice_settings(fields)[2] and inp.get("paletteImage"):
+            palette = decode_image(media_bytes(inp["paletteImage"], fetch))
         width, height, atlases, layout = slice_sequence(raw, fields, palette, decode_image, check_cancel=check_cancel)
         first = next(atlases)
         motion = layout.get("animation")
@@ -152,20 +161,16 @@ def run_sprite(engine, node, inp, on_cost):
 
         animation = read_stack_animation(raw)
         view = _Projection(animation.sheet(0) if animation else decode_image(raw), fields)
-        yaw = _number(fields, "yaw", 35, -3600, 3600)
+        yaw = _yaw(fields, "yaw", 35)
     frame = view.frame(yaw, check_cancel)
     out["image"] = media(encode_png(view.width, view.height, frame), "image/png")
 
-    turntable = fields.get("turntable") is True or fields.get("turntable") == "true"
+    turntable = is_true(fields.get("turntable"))
     if node.type == "sprite-stack-render" and (animation or turntable):
         from .sprite_video import encode_mp4
 
         if turntable:
-            fps = _number(fields, "fps", 24, 1, 60, integer=True)
-            duration = _number(fields, "duration", 3, 0.25, 30)
-            count = max(2, math.floor(fps * duration + 0.5))
-            start = _number(fields, "yawStart", 0, -3600, 3600)
-            end = _number(fields, "yawEnd", 360, -3600, 3600)
+            count, duration, start, end = turntable_settings(fields)
         else:
             count = len(animation.data)
             duration = count * animation.delays[0]

@@ -148,8 +148,9 @@ class InlineSizeGuardTest(unittest.TestCase):
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "audio"},
                       "to": {"node": "n2", "port": "audio"}}]},
             api_key="k", http=tripwire_http)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:       # before the run, so not a RunError
             wf.run()
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("body-too-large", "n2"))
         self.assertIn("too large", str(ctx.exception))
 
 

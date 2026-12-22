@@ -11,7 +11,8 @@ from tests.test_x402 import BASE, CHAT_OK, fresh_402, json_resp
 from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.engine import Engine, NodeCancelled
 from nanoodle.transport import HttpResponse
-from nanoodle.workflow import _DaemonPool
+from nanoodle.scheduler import GraphRun
+from nanoodle.scheduler import _DaemonPool
 
 
 def workflow(kind="llm", **opts):
@@ -152,7 +153,7 @@ class PollLifecycleTest(unittest.TestCase):
                         return json_resp(200, completion)
 
                     wf = workflow(kind, http=http, poll_intervals={"video": interval, "audio": interval},
-                                  timeouts={"video": 1.0, "audio": 1.0})
+                                  timeouts={"video": 1.0, "model3d": 1.0, "audio": 1.0})
                     with mock.patch("nanoodle.engine.time") as clock, mock.patch.object(Engine, "sleep", sleep):
                         clock.monotonic.side_effect = lambda: elapsed
                         with self.assertRaisesRegex(RunError, "timed out") as ctx:
@@ -308,9 +309,9 @@ class RunLifecycleTest(unittest.TestCase):
                         return {"text": "late"}
                     return original(engine, node, inputs, on_cost)
 
-                def expire(futures, **_):
+                def expire(run, seconds):
                     self.assertTrue(entered.wait(4), "worker did not reach the controlled pause")
-                    return set(), set(futures)
+                    run.deadline = 0   # the 30 s are over
 
                 if source == "node-start":
                     wf = Workflow.from_dict({"nodes": [
@@ -322,9 +323,9 @@ class RunLifecycleTest(unittest.TestCase):
                 else:
                     wf = workflow(http=http)
 
-                with mock.patch("nanoodle.workflow.wait", side_effect=expire), \
+                with mock.patch.object(GraphRun, "_wait", expire), \
                      mock.patch.object(Engine, "run_node", run_node), \
-                     mock.patch("nanoodle.workflow._disclose") as disclose:
+                     mock.patch("nanoodle.scheduler._disclose") as disclose:
                     try:
                         with self.assertRaisesRegex(RunError, "run timed out") as ctx:
                             wf.run(timeout=30, on_progress=watch)
@@ -357,7 +358,7 @@ class RunLifecycleTest(unittest.TestCase):
             raise KeyboardInterrupt()
         with mock.patch.object(eng, "run_node", run_node), \
              mock.patch.object(Workflow, "_make_engine", return_value=eng), \
-             mock.patch("nanoodle.workflow.wait", side_effect=interrupt):
+             mock.patch.object(GraphRun, "_wait", interrupt):
             t0 = time.monotonic()
             with self.assertRaises(KeyboardInterrupt):
                 workflow().run()
@@ -389,21 +390,3 @@ class MediaLifecycleTest(unittest.TestCase):
                     self.assertEqual(result.nodes["n"].cost_usd, 0.2 if price else None)
                     self.assertEqual(result.cost_exact, price is not None)
                     self.assertEqual(result.remaining_balance, 4.5)
-
-    def test_cleanvoice_probe_tracks_child_and_honors_deadline(self):
-        from nanoodle.cleanvoice import clean_voice_media_seconds
-        check = mock.Mock()
-        with mock.patch("nanoodle.cleanvoice.shutil.which", return_value="/bin/ffprobe"), \
-             mock.patch("nanoodle.local_media._run", return_value=(b"6.05", "")) as run:
-            self.assertEqual(clean_voice_media_seconds("https://clip", check, 123), 6.05)
-            self.assertEqual(run.call_args.kwargs, {"timeout": 3, "cancel_check": check, "deadline": 123})
-            check.assert_called_once()
-
-    def test_cleanvoice_probe_cancellation_is_not_an_advisory_failure(self):
-        from nanoodle.cleanvoice import clean_voice_media_seconds
-        for error in (NodeCancelled("run cancelled"), NanoodleError("probe failed")):
-            check = mock.Mock(side_effect=[None, NodeCancelled("run cancelled")])
-            with mock.patch("nanoodle.cleanvoice.shutil.which", return_value="/bin/ffprobe"), \
-                 mock.patch("nanoodle.local_media._run", side_effect=error):
-                with self.assertRaises(NodeCancelled):
-                    clean_voice_media_seconds("https://clip", check)

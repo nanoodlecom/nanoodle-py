@@ -1,9 +1,12 @@
-"""HTTP transport: a tiny injectable urllib wrapper + multipart encoder.
+"""HTTP transport: a small injectable client, redirect rules and a multipart encoder.
 
 The transport is a callable:
     http(method, url, headers=None, body=None, timeout=None) -> HttpResponse
-Non-2xx responses are RETURNED (status + body), never raised — the engine owns
-error mapping. Only genuine connection failures raise NanoodleError.
+Non-2xx responses, redirects included, are RETURNED (status + body), never
+raised — the engine owns error mapping and ``send`` owns redirects. Only genuine
+connection failures raise NanoodleError. ``timeout`` is in seconds. The default
+transport limits a whole exchange with it, except for the body of a GET, which
+may be a long file: there it limits each wait.
 """
 
 import os
@@ -13,29 +16,50 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from http.client import IncompleteRead
+from http.client import HTTPException, IncompleteRead
+from urllib.parse import quote, urljoin, urlsplit
 
+from . import http_pool
 from .errors import NanoodleError
+from .http_pool import origin_of
+from .unset import js_trim
+
+# Characters left as they are in a URL; the rest (spaces, accents) is escaped,
+# as a browser does. "%" is among them, so an escaped URL does not change.
+_URL_SAFE = "%:/?#[]@!$&'()*+,;=-._~|"
+
+
+class RequestNotSent(NanoodleError):
+    """No byte of the request left (no route, refused), so nothing can have been billed for it."""
+
+    code = "network"
 
 
 class HttpBodyReadError(NanoodleError):
     """The response headers arrived, but its body could not be read."""
 
+    code = "network"
+
 
 class HttpResponse(object):
-    __slots__ = ("_body", "_body_error", "headers", "status")
+    __slots__ = ("_body", "body_error", "headers", "redirects", "status")
 
     def __init__(self, status, headers, body, *, body_error=None):
         self.status = status
         self.headers = {str(k).lower(): v for k, v in (headers or {}).items()}
         self._body = body if body is not None else b""
-        self._body_error = body_error
+        self.body_error = body_error
+        self.redirects = ()     # the redirect answers that led here, the last one first
 
     @property
     def body(self):
-        if self._body_error is not None:
-            raise self._body_error
+        if self.body_error is not None:
+            raise self.body_error
         return self._body
+
+    @property
+    def complete(self):
+        return self.body_error is None
 
     def header(self, name):
         return self.headers.get(str(name).lower())
@@ -52,48 +76,274 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _read_response(resp, max_bytes):
-    headers = dict((resp.headers or {}).items())
+def _ran_out(error, timeout):
+    """Whether our own limit ended the wait. The operating system reports a dead connection
+    with the same class, but gives it a number."""
+    return isinstance(error, TimeoutError) and error.errno is None and timeout is not None
+
+
+def _read_response(resp, url, timeout, answered):
+    status, headers = resp.status, dict((resp.headers or {}).items())
+    if answered is not None:
+        answered(HttpResponse(status, headers, None))
     try:
-        data = resp.read() if max_bytes is None else resp.read(max_bytes + 1)
-    except (IncompleteRead, OSError):
+        return HttpResponse(status, headers, resp.read())
+    except (HTTPException, OSError) as error:
         # A failed read can still carry the provider's charge in the headers.
         # Do not pass incomplete content off as a usable JSON or media body.
-        return HttpResponse(resp.code, headers, None, body_error=HttpBodyReadError(
-            "could not read HTTP response body"))
-    return HttpResponse(resp.code, headers, data)
+        body_error = (HttpBodyReadError("no complete answer from %s within %g s" % (shown_url(url), timeout),
+                                        code="timeout")
+                      if _ran_out(error, timeout) else HttpBodyReadError("could not read HTTP response body"))
+        return HttpResponse(status, headers, None, body_error=body_error)
 
 
-def default_http(method, url, headers=None, body=None, timeout=None,
-                 follow_redirects=True, max_bytes=None):
-    if isinstance(body, str):
-        body = body.encode("utf-8")
-    req = urllib.request.Request(url, data=body, method=method)
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
+def shown_url(url):
+    """A URL for an error message: without its query, which can hold a signature."""
+    return re.split(r"[?#]", str(url), maxsplit=1)[0]
+
+
+def shown_host(url):
     try:
-        open_url = (urllib.request.urlopen if follow_redirects else
-                    urllib.request.build_opener(_NoRedirect()).open)
-        with open_url(req, timeout=timeout) as resp:
-            return _read_response(resp, max_bytes)
+        parts = urlsplit(url)
+    except ValueError:
+        return "an address that cannot be read"
+    host = parts.netloc.rpartition("@")[2]
+    return "%s://%s" % (parts.scheme, host) if host else "an address that is not http(s)"
+
+
+def _not_sent(url, reason, timeout=None):
+    if _ran_out(reason, timeout) and timeout <= http_pool.CONNECT_TIMEOUT_S:
+        return RequestNotSent("could not connect to %s within %g s — nothing was sent" % (shown_url(url), timeout),
+                              code="timeout")
+    return RequestNotSent("could not reach %s (%s)" % (shown_url(url), reason))
+
+
+def _no_answer(url, error, timeout):
+    """The request left, its answer did not come: the server may have done the work."""
+    if _ran_out(error, timeout):
+        return NanoodleError("no answer from %s within %g s" % (shown_url(url), timeout), code="timeout")
+    return NanoodleError("could not reach %s (%s)" % (shown_url(url), error or type(error).__name__), code="network")
+
+
+class _ProxyHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+    """urllib's way through a proxy, on a connection that follows our limits."""
+
+    def __init__(self, timeout, leaving):
+        super().__init__(context=http_pool.tls_context())
+        self.conn = None
+        self._timeout = timeout
+        self._leaving = leaving
+
+    def _open(self, connection_class, req, **options):
+        def connection(host, timeout, **options):
+            self.conn = connection_class(host, timeout=http_pool.connect_limit(self._timeout), **options)
+            self.conn.start(self._timeout, leaving=self._leaving)
+            return self.conn
+        return self.do_open(connection, req, **options)
+
+    def http_open(self, req):
+        return self._open(http_pool.HttpConnection, req)
+
+    def https_open(self, req):
+        return self._open(http_pool.HttpsConnection, req, context=http_pool.tls_context())
+
+
+def _through_proxy(method, url, headers, body, timeout, whole, leaving, answered):
+    """One request through the proxy the environment names, on its own connection."""
+    handler = _ProxyHandler(timeout, leaving)
+
+    def read(resp):
+        if not whole:
+            handler.conn.limit_each_read()
+        return _read_response(resp, url, timeout, answered)
+
+    try:
+        with urllib.request.build_opener(_NoRedirect(), handler).open(
+                urllib.request.Request(url, data=body, method=method, headers=headers), timeout=timeout) as resp:
+            return read(resp)
     except urllib.error.HTTPError as e:
         with e:
-            return _read_response(e, max_bytes)
-    except urllib.error.URLError as e:
-        # never echo headers/keys — the reason string is connection-level only
-        raise NanoodleError("could not reach %s (%s)" % (url.split("?")[0], e.reason))
-    except OSError as e:
-        raise NanoodleError("could not reach %s (%s)" % (url.split("?")[0], e))
+            return read(e)
+    except (HTTPException, OSError) as e:
+        reason = e.reason if isinstance(e, urllib.error.URLError) else e
+        sent = handler.conn is not None and handler.conn.began
+        raise (_no_answer(url, reason, timeout) if sent else _not_sent(url, reason, timeout)) from None
+
+
+def _exchange(conn, method, target, headers, body, may_retry):
+    """(answer, whether the request left whole)."""
+    try:
+        conn.request(method, target, body=body, headers=headers)
+    except OSError as error:
+        if not conn.began or may_retry or isinstance(error, TimeoutError):
+            raise
+        # A server may refuse a request (a wrong key, a large body) and close before it has all of it.
+        try:
+            return conn.getresponse(), False
+        except (HTTPException, OSError):
+            raise error from None
+    return conn.getresponse(), True
+
+
+def default_http(method, url, headers=None, body=None, timeout=None, *, whole=None, leaving=None, answered=None):
+    """Send one request and return its answer, a redirect included: whoever sends
+    credentials decides where they may go (see ``send``).
+
+    ``whole``: ``timeout`` limits the exchange with its body. The default is every method but GET.
+    ``leaving()`` is called right before the first byte of the request leaves, and stops it by
+    raising. ``answered(response)`` is called with the status and the headers, before the body.
+    """
+    since = time.monotonic()
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    whole = method != "GET" if whole is None else whole
+    origin = origin_of(url)
+    if origin is None:
+        raise RequestNotSent("%s is not an http(s) address" % shown_url(url))
+    url = quote(url, safe=_URL_SAFE, errors="replace")
+    headers = dict(headers or {})
+    if http_pool.uses_proxy(url):
+        return _through_proxy(method, url, headers, body, timeout, whole, leaving, answered)
+    parts = urlsplit(url)
+    target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    conn = http_pool.POOL.take(origin, http_pool.IDLE_GET_S if method == "GET" else http_pool.IDLE_POST_S)
+    while True:
+        may_retry = conn is not None and method == "GET"
+        try:
+            conn = conn or http_pool.connect(origin, timeout)
+            conn.start(timeout, since, leaving)
+            resp, sent_whole = _exchange(conn, method, target, headers, body, may_retry)
+            break
+        except (HTTPException, OSError) as e:
+            if conn is not None:
+                conn.close()
+            if may_retry and not isinstance(e, TimeoutError):
+                conn = None     # the server closed it meanwhile; only a GET may go out again
+                continue
+            sent = conn is not None and conn.began
+            raise (_no_answer(url, e, timeout) if sent else _not_sent(url, e, timeout)) from None
+        except ValueError:
+            if conn is None:
+                raise _not_sent(url, "the host name is not valid") from None
+            conn.close()
+            # The exception quotes the header, and the header can be the key.
+            raise RequestNotSent("the request has a header HTTP does not allow — check the API key") from None
+        except NanoodleError:   # leaving() stopped it
+            conn.close()
+            raise
+    if not whole:
+        conn.limit_each_read()
+    result = _read_response(resp, url, timeout, answered)
+    # Only a connection whose answer was read to its end can carry another request.
+    if sent_whole and resp.status >= 200 and resp.isclosed() and not resp.will_close and result.complete:
+        http_pool.POOL.put(origin, conn)
+    else:
+        conn.close()
+    return result
+
+
+MAX_REQUESTS = 5    # the first one and four redirects
+
+
+def redirect_target(resp, url):
+    """Where a 3xx answer points, as an absolute URL; None when it is no redirect. An address
+    that cannot be read comes back as it is: it has no origin, so nobody follows it."""
+    location = resp.header("location") if 300 <= resp.status < 400 else None
+    if not location:
+        return None
+    try:
+        return urljoin(url, location.strip())
+    except ValueError:
+        return location
+
+
+def same_origin(a, b):
+    a = origin_of(a)
+    return a is not None and a == origin_of(b)
+
+
+def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow, leaving=None, answered=None):
+    """Send a request and follow the redirects ``may_follow(status, from_url, to_url)`` allows.
+
+    Everything this library sends goes through here, because a redirect carries
+    the headers and the body along. A refused hop raises code "redirect" and
+    nothing is sent to the new address. The answer, or the error, has the answers
+    on the way in ``redirects``: they can say what the request cost.
+
+    ``leaving`` and ``answered`` as in ``default_http``, for each hop. Another transport cannot say
+    when a request leaves, so there they come before and after its call.
+    """
+    hops = ()
+    ours = http is default_http
+    hooks = {name: hook for name, hook in (("leaving", leaving), ("answered", answered)) if ours and hook}
+    try:
+        for _ in range(MAX_REQUESTS):
+            opts = {} if body is None else {"body": body}
+            if leaving and not ours:
+                leaving()
+            resp = http(method, url, headers=headers, timeout=timeout, **opts, **hooks)
+            if answered and not ours:
+                answered(resp)
+            if isinstance(resp, HttpResponse):
+                resp.redirects = hops
+            target = redirect_target(resp, url)
+            if target is None:
+                return resp
+            hops = (resp, *hops)
+            if not may_follow(resp.status, url, target):
+                raise NanoodleError("%s redirects to %s, which was not followed" % (shown_url(url), shown_host(target)),
+                                    code="redirect", status=resp.status)
+            if method != "GET" and resp.status not in (307, 308):
+                method, body = "GET", None      # as every HTTP client does for 301, 302 and 303
+                headers = {name: value for name, value in (headers or {}).items() if name.lower() != "content-type"}
+            url = target
+        raise NanoodleError("%s redirects too many times" % shown_url(url), code="redirect")
+    except NanoodleError as error:
+        if not hops:
+            raise
+        if isinstance(error, RequestNotSent):       # this hop was not, but the first request was
+            error = NanoodleError(str(error), code="network")
+        error.redirects = hops
+        raise error from None
+
+
+def within_origin(_status, url, target):
+    """Requests that carry the key: only hops on the same host."""
+    return same_origin(url, target)
+
+
+def to_any_host(_status, _url, target):
+    """Requests without credentials: any http(s) address."""
+    return origin_of(target) is not None
+
+
+# Statuses worth asking again for something that is only read.
+RETRY_STATUSES = frozenset((408, 409, 425, 429))
+
+
+def may_pass(status):
+    return status in RETRY_STATUSES or status >= 500
 
 
 _DOWNLOAD_CHUNK = 256 * 1024
+# A download that gets nothing for this long is given up. It may take as long as it likes otherwise.
+DOWNLOAD_IDLE_S = 300.0
+
+
+class SilentDownload(NanoodleError):
+    """Nothing came for too long. Asking again would only wait as long once more."""
+
+    code = "download"
+
+    def __init__(self, url, timeout):
+        super().__init__("no data from %s for %g s" % (shown_url(url), timeout))
+
+
 # Resume attempts are cheap progress, not restarts: the cap bounds the
 # request count, and the stall guard in download_to_file stops a download
 # that stops gaining bytes long before the cap matters.
 _DOWNLOAD_ATTEMPTS = 30
 _DOWNLOAD_STALL_LIMIT = 3
-# HTTP statuses worth another attempt; any other non-2xx is final.
-_DOWNLOAD_RETRY_STATUSES = frozenset((408, 409, 425, 429))
 _CONTENT_RANGE_RE = re.compile(r"bytes (\d+)-(\d+)/(\d+|\*)")
 
 
@@ -183,6 +433,8 @@ def download_to_file(url, path, headers=None, timeout=None,
         raise ValueError("attempts must be positive")
     if sleep is None:
         sleep = time.sleep
+    if origin_of(url) is None:      # urllib would open a file: address
+        raise NanoodleError("%s is not an http(s) address" % shown_url(url), code="download")
     dest_dir = os.path.dirname(os.path.abspath(path))
     fd, tmp_path = tempfile.mkstemp(dir=dest_dir, prefix=".nanoodle-dl-",
                                     suffix=".part")
@@ -207,15 +459,17 @@ def download_to_file(url, path, headers=None, timeout=None,
                 status = e.code
                 e.close()
                 # Same wording as the engine's fetch_media error here.
-                err = NanoodleError("could not download media (%d)" % status)
-                if status in _DOWNLOAD_RETRY_STATUSES or status >= 500:
+                err = NanoodleError("could not download media (%d)" % status, code="download", status=status)
+                if may_pass(status):
                     last_error = err
                 else:
                     raise err
             except (urllib.error.URLError, OSError) as e:
                 reason = getattr(e, "reason", e)
+                if _ran_out(reason, timeout):
+                    raise SilentDownload(url, timeout) from None
                 last_error = NanoodleError("could not reach %s (%s)"
-                                           % (url.split("?")[0], reason))
+                                           % (url.split("?")[0], reason), code="download")
             else:
                 # Keep disk errors outside the network retry handler.
                 with response as resp:
@@ -236,7 +490,8 @@ def download_to_file(url, path, headers=None, timeout=None,
                         elif modified:
                             validator = ("Last-Modified", modified)
                     else:
-                        raise NanoodleError("could not download media (%s)" % resp.status)
+                        raise NanoodleError("could not download media (%s)" % resp.status, code="download",
+                                            status=resp.status)
                     with open(tmp_path, "ab" if received else "wb") as out:
                         written, err = _stream_body(resp, out, span)
                     received += written
@@ -244,6 +499,8 @@ def download_to_file(url, path, headers=None, timeout=None,
                         os.replace(tmp_path, path)
                         tmp_path = None
                         return ctype
+                    if err is not None and _ran_out(err.__cause__, timeout):
+                        raise SilentDownload(url, timeout) from None
                     last_error = err or HttpBodyReadError("could not read HTTP response body")
             if received > before:
                 stalled = 0
@@ -286,5 +543,24 @@ def encode_multipart(fields, file_field, filename, file_bytes, file_mime):
     return "multipart/form-data; boundary=%s" % boundary, body
 
 
+def check_api_key(key):
+    """Refuse a key that no request can carry. It is not quoted."""
+    if key and not re.fullmatch(r"[\x20-\x7e]*", str(key)):
+        raise NanoodleError("the API key holds a line break or a character that no key has — check your NanoGPT "
+                            "key / NANOGPT_API_KEY", code="auth")
+
+
+def check_base_url(url):
+    """Refuse an API address that is not http(s). It is not quoted: it may hold a login."""
+    if origin_of(url) is None or re.search(r"[\x00-\x20\x7f\\]", url):
+        raise NanoodleError("the base URL is not an http(s) address — check base_url / NANOGPT_BASE_URL",
+                            code="invalid-setting")
+    if "@" in urlsplit(url).netloc:
+        raise NanoodleError("the base URL holds a user name or password, which cannot be sent — check base_url / "
+                            "NANOGPT_BASE_URL", code="invalid-setting")
+
+
 def resolve_api_key(api_key):
-    return api_key if api_key is not None else os.environ.get("NANOGPT_API_KEY")
+    """The caller's key, else the environment's, without the spaces around it. "" is no key."""
+    key = api_key if api_key is not None else os.environ.get("NANOGPT_API_KEY")
+    return js_trim(key) if isinstance(key, str) else key

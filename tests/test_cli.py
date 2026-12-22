@@ -266,19 +266,21 @@ class EnvFileTest(MockedTest):
         chat = self.mock.requests_to("/api/v1/chat/completions")[0]
         self.assertEqual(chat.headers.get("authorization"), "Bearer key-from-file")
 
-    def test_existing_env_var_wins_over_env_file(self):
+    def test_env_file_wins_over_the_environment_and_says_so(self):
         self.mock.script("POST", "/api/v1/chat/completions", chat_response("a vivid prompt"))
         self.mock.script("POST", "/v1/images/generations", image_response(b64_list=[PNG_B64]))
         with tempfile.TemporaryDirectory() as d:
             env_path = self._write_env(d, 'NANOGPT_API_KEY="file-key"\n')
             with unittest.mock.patch.dict(os.environ, {"NANOGPT_API_KEY": "env-key"}):
-                code, _, _ = run_cli(["run", fixture("starter-graph.json"),
-                                      "--base-url", self.mock.base_url,
-                                      "--env-file", env_path,
-                                      "--input", "Text=x", "--json"])
+                code, out, err = run_cli(["run", fixture("starter-graph.json"),
+                                          "--base-url", self.mock.base_url,
+                                          "--env-file", env_path,
+                                          "--input", "Text=x", "--json"])
         self.assertEqual(code, 0)
         chat = self.mock.requests_to("/api/v1/chat/completions")[0]
-        self.assertEqual(chat.headers.get("authorization"), "Bearer env-key")
+        self.assertEqual(chat.headers.get("authorization"), "Bearer file-key")
+        self.assertIn("warning: using the key from", err)
+        self.assertNotRegex(out + err, "file-key|env-key")
 
     def test_missing_env_file_exits_1_before_any_call(self):
         code, _, err = run_cli(["run", fixture("starter-graph.json"),
@@ -378,12 +380,14 @@ class RunCliTest(MockedTest):
                 self.assertEqual(code, int(missing), err)
                 result = json.loads(out)
                 self.assertEqual(result["outputs"], {"Notes": "the light is on"})
-                self.assertNotIn("private-fixture", out + err)
+                self.assertNotIn("private-fixture", err)      # logs must not hold a signed link
                 image = result["stepFiles"]["paint"]["image"]
                 if missing:
                     self.assertIsNone(image)
                     self.assertEqual(result["errors"][0]["node_id"], "paint")
                     self.assertEqual(result["errors"][0]["code"], "output-save-failed")
+                    self.assertEqual(result["errors"][0]["url"], asset, "the paid picture can still be fetched")
+                    self.assertNotIn("private-fixture", result["errors"][0]["message"])
                 else:
                     self.assertEqual(image, str(Path(d) / "step-paint.png"))
                     self.assertEqual(Path(image).read_bytes(), base64.b64decode(PNG_B64))
@@ -692,10 +696,12 @@ class RunCliTest(MockedTest):
             chat = self.mock.requests_to("/api/v1/chat/completions")[0]
             self.assertEqual(chat.json["messages"][1]["content"], "from a file")
 
-    def test_bad_input_syntax_exits_1(self):
-        code, _, err = run_cli(self._argv("--input", "no-equals-sign"))
-        self.assertEqual(code, 1)
-        self.assertIn("error:", err)
+    def test_bad_input_syntax_exits_2(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as usage:
+            main(self._argv("--input", "no-equals-sign"))
+        self.assertEqual(usage.exception.code, 2)
+        self.assertIn("error: argument --input: expected NAME=VALUE", err.getvalue())
         self.assertEqual(self.mock.requests, [])
 
     def test_unknown_input_key_exits_1_and_lists_keys(self):
@@ -770,12 +776,13 @@ class FailedRunJsonTest(MockedTest):
         payload = json.loads(out)
         self.assertEqual(payload["outputs"]["Notes"], "some notes")
 
-    def test_failed_run_without_json_keeps_the_plain_error_path(self):
+    def test_failed_run_without_json_prints_the_outputs_it_has(self):
         self._script_one_lane_fails()
         code, out, err = run_cli(self._argv())
         self.assertEqual(code, 1)
-        self.assertEqual(out, "")
-        self.assertIn("error: output node", err)
+        self.assertEqual(out, "Notes:\nsome notes\nPicture: (no result)\n")
+        self.assertIn('run failed: output node failed: "Picture"', err)
+        self.assertIn("cost: ", err)
 
 
 class OutputSaveFailureTest(MockedTest):
@@ -831,8 +838,9 @@ class OutputSaveFailureTest(MockedTest):
         payload = json.loads(out)
         self.assertEqual(payload["nodes"], {})
         self.assertEqual(payload["costUsd"], 0.0)
-        self.assertEqual(payload["outputs"], {})
+        self.assertEqual(payload["outputs"], {"Image input": None})
         self.assertIn("cannot save outputs under", payload["errors"][0]["message"])
+        self.assertEqual(payload["runError"]["code"], "output-save-failed")
         self.assertEqual(self.mock.requests, [])
 
 
@@ -854,8 +862,8 @@ class PreRunFailureJsonTest(MockedTest):
         self.assertEqual(code, 1)
         payload = json.loads(out)
         self.assertEqual([e["message"] for e in payload["errors"]],
-                         ["missing required input: Answer"])
-        self.assertIsNone(payload["errors"][0]["node_id"], "no node ran, so none is named")
+                         ["missing required input: Answer (n1.prompt)"])
+        self.assertEqual(payload["errors"][0]["node_id"], "n1", "the step that needs the input")
         self.assertEqual(payload["nodes"], {}, "nothing executed")
         self.assertEqual(payload["costUsd"], 0.0, "and nothing was spent")
         self.assertEqual(payload["outputs"], {"Answer": None},
@@ -907,6 +915,34 @@ class PreRunFailureJsonTest(MockedTest):
         self.assertEqual(code, 1)
         self.assertEqual(out, "", "no JSON leaks into the plain path")
         self.assertIn("error: missing required input: Answer", err)
+
+
+class CliBaseUrlTest(MockedTest):
+    def test_the_flag_wins_over_the_environment_and_blanks_do_not_count(self):
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("ok"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "g.json")
+            with open(path, "w") as f:
+                json.dump({"nodes": [{"id": "n", "type": "llm", "fields": {"model": "m", "prompt": "p"}}]}, f)
+            base = self.mock.base_url
+            for env, flag in ((base, []), (base, ["--base-url", " "]), ("http://127.0.0.1:1", ["--base-url", base])):
+                with unittest.mock.patch.dict(os.environ, {"NANOGPT_BASE_URL": env}):
+                    code, _out, err = run_cli(["run", path, "--api-key", "k", *flag])
+                self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.mock.requests), 3)
+
+    def test_the_submit_limit_can_be_set(self):
+        self.mock.script("POST", "/api/v1/chat/completions", dict(chat_response("late"), delay=1))
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "g.json")
+            with open(path, "w") as f:
+                json.dump({"nodes": [{"id": "n", "type": "llm", "fields": {"model": "m", "prompt": "p"}}]}, f)
+            args = ["run", path, "--api-key", "k", "--base-url", self.mock.base_url, "--json", "--submit-timeout-ms"]
+            code, out, _err = run_cli([*args, "100"])
+            self.assertEqual((code, len(self.mock.requests)), (1, 1))
+            self.assertIn("may have been billed", out)
+            self.mock.script("POST", "/api/v1/chat/completions", chat_response("in time"))
+            self.assertEqual(run_cli([*args, "0"])[0], 0, "0 is no limit")
 
 
 if __name__ == "__main__":

@@ -9,22 +9,27 @@ http is allowed for localhost, 127.0.0.1, ::1, RFC1918, link-local, and
 they belong in the Authorization field.
 """
 
+import ipaddress
 import json
 import re
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import quote, unquote, urljoin
 
 from .errors import NanoodleError
-from .media import MediaRef, b64_image_mime, make_data_url
+from .fields import indented_json
+from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type
+from .steps import as_dict, first_text
+from .transport import origin_of, same_origin
+from .unset import js_string
 
 ENDPOINT_DEF_URL = "http://127.0.0.1:8787/v1/chat/completions"
 ENDPOINT_MODES = ("chat", "image", "video", "audio", "json")
+_URL_SAFE = "%/?[]@!$&'()*+,;=:-._~|"
 _ENDPOINT_MEDIA_PORTS = ("image", "video", "audio")
 
 
 def endpoint_mode(node):
-    fields = getattr(node, "fields", None) or {}
-    m = str(fields.get("mode") or "chat").lower()
-    return m if m in ENDPOINT_MODES else "chat"
+    """The mode of the authored route ("image", or "image:/v1/x"); a wire can still change it."""
+    return endpoint_resolve_target(node, None)["mode"]
 
 
 def endpoint_out_port(node, *, emitted=None):
@@ -37,64 +42,80 @@ def endpoint_out_port(node, *, emitted=None):
     return port, port
 
 
-def _loopback(host):
-    h = str(host or "").lower().strip("[]")
-    return h in ("localhost", "127.0.0.1", "::1")
+_LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")))
+_NOT_ALLOWED = "that URL isn’t allowed — "
 
 
-def _private_ipv4(host):
-    parts = str(host or "").split(".")
-    if len(parts) != 4:
-        return False
+def _ipv4(host):
+    """An IPv4 address in any spelling a browser takes (127.1, 0x7f.0.0.1, 010.0.0.1 is octal),
+    or None when the host is a name. Raises ValueError for a number that is no address."""
+    parts = host.removesuffix(".").split(".")
+    if not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", parts[-1]):
+        return None
+    numbers = []
+    for part in parts:
+        digits = re.fullmatch(r"0x([0-9a-f]*)|(0[0-7]*)|([1-9][0-9]*)", part)
+        if digits is None:
+            raise ValueError(host)
+        base = 16 if digits[1] is not None else 8 if digits[2] else 10
+        numbers.append(int(digits[1] or digits[2] or digits[3] or "0", base))
+    if len(numbers) > 4 or any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+        raise ValueError(host)
+    return ipaddress.IPv4Address(sum(n << (8 * (3 - i)) for i, n in enumerate(numbers[:-1])) + numbers[-1])
+
+
+def _host(text):
+    """The host as a browser would call it, so that what is checked is what is asked."""
+    if text.startswith("["):
+        return "[%s]" % ipaddress.IPv6Address(text.removeprefix("[").removesuffix("]")).compressed
+    host = unquote(text, errors="strict").lower()
+    if not host or re.search(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]", host):
+        raise ValueError(text)
+    return str(_ipv4(host) or host)
+
+
+def _http_allowed(host):
+    if host in ("localhost", "127.0.0.1", "[::1]") or host.endswith(".local"):
+        return True
+    return re.fullmatch(r"[0-9.]+", host) is not None and any(ipaddress.IPv4Address(host) in lan for lan in _LAN)
+
+
+def endpoint_url(url):
+    """The address to ask, spelled out as a browser would. Refuses one the graph must not use.
+
+    Checking one reading of a URL and connecting by another would let an odd
+    spelling reach a host the rules forbid.
+    """
+    s = re.sub(r"[\t\r\n]", "", str(url or "")).strip()
+    if not s:
+        raise NanoodleError("URL required — set the custom endpoint URL", code="invalid-setting")
+    allowed = "use http://localhost, 127.0.0.1, a LAN host, or https"
+    m = re.fullmatch(r"(https?):[/\\]*([^/\\?#]*)([^?#]*)(.*)", s, re.I | re.S)
     try:
-        nums = [int(x) for x in parts]
-    except ValueError:
-        return False
-    if any(n < 0 or n > 255 for n in nums):
-        return False
-    a, b = nums[0], nums[1]
-    if a == 10:
-        return True
-    if a == 192 and b == 168:
-        return True
-    if a == 172 and 16 <= b <= 31:
-        return True
-    if a == 169 and b == 254:
-        return True
-    return False
+        login, _, address = m[2].rpartition("@") if m else ("", "", "")
+        if login.strip(":"):
+            allowed = "don’t put credentials in the URL; use the Authorization field"
+            raise ValueError(url)
+        host, port = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::([0-9]*))?", address).groups()
+        host = _host(host)
+        if port and int(port) > 65535:
+            raise ValueError(url)
+        if m[1].lower() == "http" and not _http_allowed(host):
+            allowed = ("http is only for localhost, 127.0.0.1, or a LAN host; "
+                       "use https for a public host")
+            raise ValueError(url)
+    except (ValueError, AttributeError):
+        raise NanoodleError(_NOT_ALLOWED + allowed, code="invalid-setting") from None
+    path = (m[3].replace("\\", "/") or "/") + m[4]
+    return "%s://%s%s%s" % (m[1].lower(), host, ":" + port if port else "", quote(path, safe=_URL_SAFE + "#"))
 
 
 def endpoint_url_ok(url):
     """True, or an error string. Mirrors play.html endpointUrlOk."""
-    s = str(url or "").strip()
-    if not s:
-        return "URL required — set the custom endpoint URL"
     try:
-        u = urlparse(s)
-    except ValueError:
-        u = None
-    if u is None or not u.scheme:
-        return ("that URL isn’t allowed — use http://localhost, 127.0.0.1, a LAN host, or https")
-    if u.scheme not in ("http", "https"):
-        return ("that URL isn’t allowed — use http://localhost, 127.0.0.1, a LAN host, or https")
-    if u.username or u.password:
-        return ("that URL isn’t allowed — don’t put credentials in the URL; "
-                "use the Authorization field")
-    if u.scheme == "https":
-        return True
-    host = u.hostname or ""
-    if _loopback(host) or _private_ipv4(host) or host.lower().endswith(".local"):
-        return True
-    return ("that URL isn’t allowed — http is only for localhost, 127.0.0.1, or a LAN host; "
-            "use https for a public host")
-
-
-def endpoint_url_is_local(url):
-    try:
-        host = urlparse(str(url or "").strip()).hostname or ""
-    except ValueError:
-        return False
-    return _loopback(host) or _private_ipv4(host) or host.lower().endswith(".local")
+        return bool(endpoint_url(url))
+    except NanoodleError as error:
+        return str(error)
 
 
 def endpoint_headers(auth):
@@ -129,16 +150,10 @@ def _is_path(s):
 
 
 def _join_path(base, path):
-    u = urlparse(str(base or "").strip())
-    p = str(path or "").strip()
-    if not p.startswith("/"):
-        p = "/" + p
-    q = p.find("?")
-    if q >= 0:
-        path_part, query = p[:q], p[q + 1:]
-    else:
-        path_part, query = p, ""
-    return urlunparse((u.scheme, u.netloc, path_part, "", query, ""))
+    """A wired path on the authored host, as a browser reads it: dots are resolved, "#" is no
+    fragment. One slash starts it: after two, a browser would read another host."""
+    path = "/" + str(path or "").strip().lstrip("/")
+    return urljoin(str(base or "").strip(), quote(path, safe=_URL_SAFE))
 
 
 def _parse_route(s):
@@ -220,7 +235,8 @@ def _media(v):
     return url if isinstance(url, str) else v
 
 
-def endpoint_request_body(mode, node, inp):
+def endpoint_request_body(mode, node, inp, audio_input):
+    """``audio_input(sound)`` makes the chat part of a wired sound."""
     inp = inp or {}
     fields = getattr(node, "fields", None) or {}
     model = _model(node)
@@ -232,11 +248,7 @@ def endpoint_request_body(mode, node, inp):
             messages.append({"role": "system", "content": sys})
         image = _media(inp.get("image"))
         imgs = image if isinstance(image, list) else ([image] if image else [])
-        aud = None
-        audio = _media(inp.get("audio"))
-        if audio:
-            data = re.sub(r"^data:[^,]*,", "", str(audio))
-            aud = {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}
+        aud = audio_input(inp["audio"]) if inp.get("audio") else None
         if imgs or aud:
             parts = [{"type": "text", "text": prompt or ""}]
             for url in imgs:
@@ -306,17 +318,9 @@ def _api_message(body):
         j = json.loads(re.sub(r"^\d{3}:\s*", "", str(body or "")))
     except ValueError:
         return None
-    err = j.get("error") if isinstance(j, dict) else None
-    msg = None
-    if isinstance(err, str) and err:
-        msg = err
-    elif isinstance(err, dict) and isinstance(err.get("message"), str):
-        msg = err["message"]
-    elif isinstance(j, dict):
-        for k in ("message", "detail", "title"):
-            if isinstance(j.get(k), str) and j[k]:
-                msg = j[k]
-                break
+    j = as_dict(j)
+    err = j.get("error")
+    msg = first_text(err, as_dict(err).get("message"), j.get("message"), j.get("detail"), j.get("title"))
     msg = re.sub(r"\s+", " ", str(msg or "")).strip()
     return msg or None
 
@@ -356,57 +360,55 @@ def _not_json(mode, ct, raw):
     return "response is not JSON — return " + _shape_hint(mode) + ((" (got: " + sample + ")") if sample else "")
 
 
-def _parse_chat(j):
-    msg = (((j or {}).get("choices") or [{}])[0] or {}).get("message") or {}
-    txt = msg.get("content")
+def _unusable(message):
+    return NanoodleError(message, code="empty-result")
+
+
+def _parse_chat(j, _media):
+    choices = as_dict(j).get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    txt = as_dict(as_dict(first).get("message")).get("content")
+    if isinstance(txt, list):
+        return {"text": "".join(first_text(as_dict(p).get("text")) or "" for p in txt)}
     if txt is None:
-        raise NanoodleError("no text in response — return " + _shape_hint("chat"))
-    if isinstance(txt, str):
-        return {"text": txt}
-    return {"text": "".join((p or {}).get("text") or "" for p in txt)}
+        raise _unusable("no text in response — return " + _shape_hint("chat"))
+    return {"text": js_string(txt)}
 
 
-def _parse_image(j, engine):
+def _parse_image(j, media):
+    items = as_dict(j).get("data")
     urls = []
-    for d in ((j or {}).get("data") or []):
-        if not isinstance(d, dict):
-            continue
-        if d.get("b64_json"):
-            b64 = d["b64_json"]
-            urls.append("data:%s;base64,%s" % (b64_image_mime(b64), b64))
-        elif d.get("url"):
-            urls.append(d["url"])
+    for d in map(as_dict, items if isinstance(items, list) else ()):
+        b64 = first_text(d.get("b64_json"))
+        url = "data:%s;base64,%s" % (b64_image_mime(b64), b64) if b64 else first_text(d.get("url"))
+        if url:
+            urls.append(url)
     if not urls:
-        raise NanoodleError("no image in response — return " + _shape_hint("image"))
-    refs = [engine._media_ref(u) for u in urls]
+        raise _unusable("no image in response — return " + _shape_hint("image"))
+    refs = [media(u) for u in urls]
     return {"image": refs[0], "images": refs}
 
 
-def _parse_video(j, engine):
-    data = (j or {}).get("data") if isinstance((j or {}).get("data"), dict) else {}
-    out = data.get("output") or (j or {}).get("output") or {}
-    url = (j or {}).get("url") or (j or {}).get("videoUrl")
-    if not url and isinstance(out, dict):
-        video = out.get("video")
-        if isinstance(video, dict):
-            url = video.get("url")
-        url = url or out.get("url")
-        if not url and isinstance(video, list) and video:
-            url = (video[0] or {}).get("url")
+def _parse_video(j, media):
+    j = as_dict(j)
+    data = as_dict(j.get("data"))
+    out = as_dict(data.get("output") or j.get("output"))
+    video = out.get("video")
+    if isinstance(video, list) and video:
+        video = video[0]
+    url = first_text(j.get("url"), j.get("videoUrl"), as_dict(video).get("url"), out.get("url"), data.get("url"))
     if not url:
-        url = data.get("url")
-    if not url:
-        raise NanoodleError(
-            'no video url in response — return { "url" } or NanoGPT { output: { video: { url } } }')
-    return {"video": engine._media_ref(url)}
+        raise _unusable('no video url in response — return { "url" } or NanoGPT { output: { video: { url } } }')
+    return {"video": media(url)}
 
 
-def _parse_audio_json(j, engine):
-    data = (j or {}).get("data") if isinstance((j or {}).get("data"), dict) else {}
-    url = (j or {}).get("url") or (j or {}).get("audioUrl") or data.get("url") or data.get("audioUrl")
+def _parse_audio_json(j, media):
+    j = as_dict(j)
+    data = as_dict(j.get("data"))
+    url = first_text(j.get("url"), j.get("audioUrl"), data.get("url"), data.get("audioUrl"))
     if not url:
-        raise NanoodleError('no audio url in response — return { "url" } or a binary audio body')
-    return {"audio": engine._media_ref(url)}
+        raise _unusable('no audio url in response — return { "url" } or a binary audio body')
+    return {"audio": media(url)}
 
 
 def _looks_like_echo(j):
@@ -422,78 +424,59 @@ def _looks_like_echo(j):
 
 def _json_mode_text(v):
     if isinstance(v, str):
-        s = v.strip()
-        if s:
-            try:
-                p = json.loads(s)
-            except ValueError:
-                p = None
-            if isinstance(p, (dict, list)):
-                return _json_mode_text(p)
-        return v
-    if isinstance(v, dict):
-        if _looks_like_echo(v):
-            inner = v.get("json") if v.get("json") is not None else v.get("data")
-            if inner is not v:
-                return _json_mode_text(inner)
-        if v.get("text") is not None:
-            return str(v["text"])
         try:
-            return json.dumps(v, indent=2)
-        except (TypeError, ValueError):
-            return str(v)
-    if isinstance(v, list):
+            parsed = json.loads(v)
+        except ValueError:
+            return v
+        return _json_mode_text(parsed) if isinstance(parsed, (dict, list)) else v
+    if _looks_like_echo(v):
+        return _json_mode_text(v["json"] if v.get("json") is not None else v.get("data"))
+    if isinstance(v, dict) and v.get("text") is not None:
+        v = v["text"]
+    if isinstance(v, (dict, list)):
+        return indented_json(v)
+    return "" if v is None else js_string(v)
+
+
+def _parse_json_mode(j, _media):
+    if isinstance(j, dict) and (j.get("text") is not None or "data" in j or _looks_like_echo(j)):
+        return {"text": _json_mode_text(j if j.get("text") is not None or _looks_like_echo(j) else j["data"])}
+    raise _unusable('json mode expected { "text" } or { "data": ... } — not a chat/completions wrapper')
+
+
+_PARSERS = {"chat": _parse_chat, "image": _parse_image, "video": _parse_video, "audio": _parse_audio_json,
+            "json": _parse_json_mode}
+
+
+def endpoint_parse_response(mode, resp, engine, address):
+    """The step's output. ``address`` is the endpoint's own, which its relative links belong to."""
+    def media(link):
         try:
-            return json.dumps(v, indent=2)
-        except (TypeError, ValueError):
-            return str(v)
-    return "" if v is None else str(v)
+            url = link if is_data_url(link) else urljoin(address, link.strip())
+        except ValueError:
+            url = None
+        if url is None or (not is_data_url(url) and origin_of(url) is None):
+            raise NanoodleError("the endpoint answered with a link that is not http(s)", code="download")
+        return engine._media_ref(url)
 
-
-def _parse_json_mode(j):
-    if isinstance(j, dict) and j.get("text") is not None and not _looks_like_echo(j):
-        return {"text": str(j["text"])}
-    if _looks_like_echo(j):
-        inner = j.get("json") if j.get("json") is not None else j.get("data")
-        return {"text": _json_mode_text(inner)}
-    if isinstance(j, dict) and "data" in j:
-        return {"text": _json_mode_text(j.get("data"))}
-    raise NanoodleError(
-        'json mode expected { "text" } or { "data": ... } — not a chat/completions wrapper')
-
-
-def endpoint_parse_response(mode, resp, engine):
     ct = resp.header("content-type") or ""
-    if mode == "audio" and not re.search(r"json", ct, re.I):
-        mime = ct.split(";")[0].strip().lower()
-        if not mime or mime in ("application/octet-stream", "binary/octet-stream"):
-            mime = "audio/mpeg"
-        return {"audio": MediaRef(make_data_url(resp.body, mime), mime=mime,
-                                  fetcher=engine.fetch_media)}
-    raw = resp.text()
-    if not str(raw).strip():
-        raise NanoodleError("empty response — the endpoint returned no body; check the URL and mode")
+    mime = media_type(ct)
+    if mode == "audio" and "json" not in ct.lower() and not is_page_type(mime):
+        if not resp.body:
+            raise _unusable("no audio in response — the endpoint returned no body")
+        mime = mime or "audio/mpeg"
+        return {"audio": MediaRef(make_data_url(resp.body, mime), mime=mime, fetcher=engine.fetch_media)}
+    raw = resp.text().removeprefix("\ufeff")
+    if not raw.strip():
+        raise _unusable("empty response — the endpoint returned no body; check the URL and mode")
     try:
-        j = json.loads(raw)
+        answer = json.loads(raw)
     except ValueError:
-        raise NanoodleError(_not_json(mode, ct, raw))
-    if mode == "chat":
-        return _parse_chat(j)
-    if mode == "image":
-        return _parse_image(j, engine)
-    if mode == "video":
-        return _parse_video(j, engine)
-    if mode == "audio":
-        return _parse_audio_json(j, engine)
-    return _parse_json_mode(j)
+        raise _unusable(_not_json(mode, ct, raw)) from None
+    return _PARSERS[mode](answer, media)
 
 
-def endpoint_fetch_error(exc, url):
-    msg = str(exc or "")
-    opaque = bool(re.match(r"^(TypeError: )?(Failed to fetch|Load failed|NetworkError)", msg.strip(), re.I))
-    opaque = opaque or msg.startswith("could not reach")
-    if not opaque:
-        return msg
-    if not endpoint_url_is_local(url):
-        return "blocked by CORS — your server needs Access-Control-Allow-Origin"
-    return "blocked — CORS (Access-Control-Allow-Origin + OPTIONS) or the host refused the connection"
+def endpoint_may_follow(status, url, target):
+    """The graph's data and the Authorization field go to the address the user
+    typed. A server may move the request within its own host and nowhere else."""
+    return status in (307, 308) and same_origin(url, target)

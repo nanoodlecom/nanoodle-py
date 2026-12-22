@@ -1,6 +1,7 @@
 """Conditional routing, in parity with nanoodle-js src/branches.mjs."""
 
 from .errors import NanoodleError
+from .fields import is_true
 
 PORTS = ("yes", "no")
 
@@ -11,7 +12,7 @@ def potentially_skipped_nodes(graph, links):
     gates = {
         node.id for node in graph.nodes.values()
         if node.type == "decide" and node.fields.get("branch") is not True
-        and (node.fields.get("gate") in (True, "true") or (node.id, "gate") in fed)
+        and (is_true(node.fields.get("gate")) or (node.id, "gate") in fed)
         and (node.fields.get("mode") == "yesno" or (node.id, "mode") in fed)
     }
     downstream = {}
@@ -32,24 +33,23 @@ def potentially_skipped_nodes(graph, links):
     return skipped
 
 
-def plan_branches(graph, order):
+def plan_branches(graph, order, wires):
     """Return a per-run function selecting today's inbound links, or None for legacy graphs."""
     direct = set()
-    for link in graph.links:
+    for link in wires.links:
         source = graph.node(link.from_node)
         if source.type != "decide" or link.from_port not in PORTS:
             continue
         if source.fields.get("branch") is not True:
             raise NanoodleError("node %s: enable branching on Decide to wire %s"
-                                % (source.id, link.from_port))
+                                % (source.id, link.from_port), code="decide-branch")
         direct.add(link)
     if not direct:
         return None
 
-    inbound = {nid: graph.inbound(nid) for nid in order}
     selectors = {}
     for nid in order:
-        links = inbound[nid]
+        links = wires.inbound(nid)
         controls = ([link for link in links if link in direct]
                     or [link for link in links if link.from_node in selectors])
         if controls:
@@ -69,6 +69,6 @@ def plan_branches(graph, order):
         if controls and all(closed(link) for link in controls):
             skipped.add(nid)
             return None
-        return [link for link in inbound[nid] if not closed(link)]
+        return [link for link in wires.inbound(nid) if not closed(link)]
 
     return active_links

@@ -4,12 +4,13 @@ Pure question/merge/output logic runs without ffmpeg; the image path (fit_image_
 Gate semantics: a closed yes/no gate is status "gated" (not an error), downstream "skipped".
 """
 
-import base64
 import json
 import shutil
 import tempfile
+import threading
 import os
 import unittest
+import unittest.mock
 
 from tests._util import MockedTest
 from tests.harness import chat_response, error_response
@@ -224,16 +225,28 @@ class DecideRunTest(MockedTest):
             {"id": "l1", "from": {"node": "a", "port": "image"}, "to": {"node": "d", "port": "img1"}},
             {"id": "l2", "from": {"node": "b", "port": "image"}, "to": {"node": "d", "port": "img2"}},
         ]}
-        with self.assertRaises(RunError) as cm:
+        with self.assertRaises(NanoodleError) as cm:
             self.wf_dict(g, catalog=catalog).run()
-        self.assertIn("can’t see images", cm.exception.result.nodes["d"].error)
+        self.assertIn("can’t see images", str(cm.exception))
+        self.assertEqual(cm.exception.code, "unsupported-model-input")
         self.assertEqual(self.mock.requests_to("/api/v1/decisions"), [])
+
+    def test_a_wired_picture_needs_ffmpeg_before_an_earlier_step_is_paid(self):
+        g = {"nodes": [{"id": "i", "type": "image", "fields": {"model": "m", "prompt": "p"}},
+                       {"id": "d", "type": "decide", "fields": {"model": "m", "mode": "yesno"}}],
+             "links": [{"id": "l", "from": {"node": "i", "port": "image"}, "to": {"node": "d", "port": "img1"}}]}
+        with unittest.mock.patch("shutil.which", return_value=None), self.assertRaises(NanoodleError) as cm:
+            self.wf_dict(g).run()
+        self.assertEqual((cm.exception.code, cm.exception.node_id), ("missing-tool", "d"))
+        self.assertEqual(self.mock.requests, [])
 
     @unittest.skipUnless(HAS_FFMPEG, "ffmpeg not on PATH")
     def test_pick_shrinks_wired_images_to_jpeg_within_budget(self):
-        self.mock.script("POST", "/api/v1/decisions", [   # forward, then reversed (slot 1 = orig 2)
-            decision({"type": "choice", "probabilities": {"image_1": 0.3, "image_2": 0.7}}, 0.00001),
-            decision({"type": "choice", "probabilities": {"image_1": 0.4, "image_2": 0.6}}, 0.00001)])
+        # Both questions are asked at once, so either may arrive first: the same answer
+        # to both cancels out, and a tie takes the first picture.
+        both = threading.Barrier(2)
+        self.mock.script("POST", "/api/v1/decisions", dict(
+            decision({"type": "choice", "probabilities": {"image_1": 0.4, "image_2": 0.6}}, 0.00001), barrier=both))
         g = {"nodes": [
             {"id": "a", "type": "upload", "fields": {"image": PNG}},
             {"id": "b", "type": "upload", "fields": {"image": PNG}},
@@ -251,7 +264,7 @@ class DecideRunTest(MockedTest):
             for p in parts:
                 self.assertTrue(p["image_url"]["url"].startswith("data:image/jpeg;base64,"))
                 self.assertLessEqual(len(p["image_url"]["url"]), int(240000 * 0.95 // 2))
-        self.assertEqual(result["Decide"], "image 2")   # orig 1: (0.3+0.6)/2, orig 2: (0.7+0.4)/2
+        self.assertEqual(result["Decide"], "image 1")   # each (0.4+0.6)/2
         self.assertAlmostEqual(result.cost_usd, 0.00002)
         self.assertEqual(result.nodes["d"].out["image"].url, PNG)
 

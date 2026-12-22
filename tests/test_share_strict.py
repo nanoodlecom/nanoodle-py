@@ -325,6 +325,31 @@ class BoundedSalvageTest(unittest.TestCase):
             self.assertEqual((_match_bracket(text, i, got), got[0]), (expected, want[0]),
                              "%r at %d, budget %d" % (text, i, start))
 
+    def test_the_same_links_decode_as_in_javascript(self):
+        graph = {"nodes": [{"id": "a", "type": "text", "fields": {"text": "x"}}], "links": []}
+        text = json.dumps(graph).encode()
+        half = len(text) // 2
+        for name, payload in (("byte-order mark", gzip.compress(b"\xef\xbb\xbf" + text)),
+                              ("two members", gzip.compress(text[:half]) + gzip.compress(text[half:]))):
+            with self.subTest(name):
+                result = decode_share_fragment("#g=" + b64u(payload), salvage=False)
+                self.assertEqual((result["graph"], result.get("recovered")), (graph, None))
+        damaged = "#g=" + b64u(gzip.compress(text) + b"junk")
+        self.assertIs(decode_share_fragment(damaged).get("recovered"), True)
+        nan = "#j=" + b64u(b'{"nodes": [], "links": [], "x": NaN}')
+        for link in (damaged, nan):
+            with self.assertRaises(NanoodleError):
+                decode_share_fragment(link, salvage=False)
+
+    def test_an_odd_last_character_is_dropped_when_salvaging(self):
+        graph = {"nodes": [{"id": "a", "type": "text", "fields": {}}], "links": []}
+        fragment = "#j=" + b64u(json.dumps(graph) + " " * 3)
+        fragment += "A" * ((4 - len(fragment[3:]) % 4) % 4 + 1)
+        self.assertEqual(len(fragment[3:]) % 4, 1)
+        with self.assertRaisesRegex(NanoodleError, "truncated"):
+            decode_share_fragment(fragment, salvage=False)
+        self.assertEqual(decode_share_fragment(fragment)["graph"]["nodes"], graph["nodes"])
+
     def test_bounded_salvage_still_recovers_damaged_links(self):
         # Several damaged "nodes" occurrences before the intact one.
         nodes, links = STARTER["graph"]["nodes"], STARTER["graph"]["links"]

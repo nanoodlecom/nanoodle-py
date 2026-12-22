@@ -84,7 +84,7 @@ class CostPriorityTest(MockedTest):
     def test_wire_truncation_keeps_billing_headers(self):
         self.mock.script("POST", "/api/v1/chat/completions",
                          {"status": 200, "body": b'{"choices":', "headers": {
-                             "Content-Length": "128", "Content-Type": "application/json",
+                             "Content-Length": "128", "Connection": "close", "Content-Type": "application/json",
                              "x-nano-cost": "0.2", "x-remaining-balance": "4.5"}})
         with self.assertRaisesRegex(RunError, "could not read HTTP response body") as ctx:
             self._one_llm().run()
@@ -175,6 +175,12 @@ class HttpErrorMappingTest(MockedTest):
         with self.assertRaises(RunError) as ctx:
             self._one_llm().run()
         self.assertIn("out of balance", str(ctx.exception))
+
+    def test_a_load_balancer_is_not_an_empty_balance(self):
+        self.mock.script("POST", "/api/v1/chat/completions", {"status": 502, "body": b"load balancer error"})
+        with self.assertRaises(RunError) as ctx:
+            self._one_llm().run()
+        self.assertEqual(ctx.exception.result.nodes["n1"].code, "http")
 
     def test_500_maps_to_status_prefixed_error_truncated_to_160(self):
         self.mock.script("POST", "/api/v1/chat/completions",

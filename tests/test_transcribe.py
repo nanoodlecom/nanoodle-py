@@ -94,7 +94,7 @@ class TranscribeTest(MockedTest):
             {"id": "n2", "type": "transcribe", "fields": {}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "audio"},
                       "to": {"node": "n2", "port": "audio"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("pick a model first", str(ctx.exception))
 

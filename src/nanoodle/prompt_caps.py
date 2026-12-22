@@ -35,6 +35,8 @@ copies in nanoodle-js, and in nanoodle's index.html / play.html.
 """
 
 import re
+from collections.abc import Mapping
+from typing import Any, Optional
 
 # Character caps by model id. Mirrors nanoodle-js PROMPT_CAPS verbatim.
 PROMPT_CAPS = {
@@ -131,7 +133,8 @@ def _catalog_max_chars(catalog, model_id):
     return None
 
 
-def prompt_cap(node, catalog=None, learned=None, fields=None):
+def prompt_cap(node: Any, catalog: Optional[Mapping[str, list]] = None, learned: Optional[Mapping[str, int]] = None,
+               fields: Optional[Mapping[str, Any]] = None) -> Optional[int]:
     """The prompt character cap for a node, or None when the model has none / we know none.
 
     ``learned`` (a dict of "kind:id" -> cap) wins over the table: it came from this account
@@ -230,7 +233,7 @@ def _from_units(u):
     return "".join(out)
 
 
-def fit_prompt_text(s, cap):
+def fit_prompt_text(s: Optional[str], cap: int) -> str:
     """Cut to the last sentence end inside the cap, then the last word.
 
     Never mid-word, and never below 70% of the cap, where honouring a boundary would throw
@@ -283,12 +286,12 @@ _PROMPT_TOO_LONG_RE = re.compile(
 _TOO_LONG_MARKER_RE = re.compile(r"prompt_too_long|prompt is too long", re.I)
 
 
-def is_prompt_too_long(msg):
+def is_prompt_too_long(msg: object) -> bool:
     """True when this API message is a prompt-length rejection."""
     return bool(_TOO_LONG_MARKER_RE.search("" if msg is None else str(msg)))
 
 
-def prompt_cap_from_error(msg):
+def prompt_cap_from_error(msg: object) -> Optional[int]:
     """The cap stated by a live rejection, or None."""
     m = _PROMPT_TOO_LONG_RE.search("" if msg is None else str(msg))
     if not m:

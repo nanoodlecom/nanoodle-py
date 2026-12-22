@@ -1,119 +1,237 @@
-# Find the inputs, settings and outputs of a workflow
+# Inputs, settings and outputs
 
-Start with [greeting.json](https://nanoodle.com/guide/greeting.json). Save
-it next to the script. You can also [copy the JSON](SPEC-format.md).
-The example runs locally and does not require a key.
+A workflow has inputs (the content of a run), settings (how a step works) and outputs (the results). `inspect` lists them. This page says which there are, how they are named, and how their values are read. It holds for the JavaScript, Python and Rust executors.
 
-| What you want to change | Where to look | Greeting example |
+The examples use the JavaScript command `nanoodle` and the file [`greeting.json`](SPEC-format.md#a-complete-local-example). In Python the command is `nanoodle-py`, in Rust `nanoodle-rs`. The arguments are the same.
+
+```sh
+nanoodle inspect greeting.json
+nanoodle run greeting.json --input "n2.text=reader!" --set "n3.sep= — "
+```
+
+The second command gives `Hello — reader!`. Overrides last for one run. The file does not change.
+
+| What you want | List | In `greeting.json` |
 | --- | --- | --- |
-| Content for this run | `wf.inputs` | `n1.text` and `n2.text` supply the words |
-| How a step works | `wf.settings` | `n3.sep` separates the words |
-| The final value | `wf.outputs` | `Greeting` names the output of `n3` |
+| Give the run its content | inputs | `Text` (`n1.text`) and `Text 2` (`n2.text`) |
+| Change how a step works | settings | `n3.sep` |
+| Read the result | outputs | `Greeting` (`n3`) |
 
-Save this as `greet.py`. Install `nanoodle` in your Python environment and
-run `python greet.py` from the directory containing the JSON.
+## Which inputs there are
 
-```python
-from nanoodle import Workflow
+A field is an input when callers are meant to fill it and no wire feeds it. Steps marked `locked` have no inputs.
 
-wf = Workflow.load("greeting.json")
-for entries in (wf.inputs, wf.settings, wf.outputs):
-    print(", ".join(entry.key for entry in entries))
-result = wf.run(
-    {"n2.text": "reader!"},
-    settings={"n3.sep": " — "},
-)
-print(result["Greeting"])
-```
-
-You should see four lines.
-
-```text
-Text, Text 2
-n3.sep
-Greeting
-Hello — reader!
-```
-
-Run without overrides and the original `Hello, world!` returns. These
-arguments only affect one run. They leave the saved file untouched.
-
-## Choose a name
-
-The first two inputs share the label `Text`. Their public keys are `Text`
-and `Text 2`. `n2.text` addresses the second field directly. It still works
-after renaming the card, as long as you keep its ID and field.
-
-- **For a form**, display the keys and defaults from `wf.inputs`. A custom
-  card name can become its input key. When labels or IDs collide, the
-  runner makes unique keys. Read the returned list to see the final names.
-- **For a script**, prefer `nodeId.field`. A bare node ID is useful when
-  the node has just one input. A friendly name, label or bare field can
-  be ambiguous. If lookup fails, use the exact public key or address.
-- **For settings**, inspect `wf.settings`. Use the qualified key, especially
-  when two steps have settings called `model`, `duration` or `size`.
-  A setting can change the request, cost or supported inputs.
-
-### How names are resolved
-
-The runner trims surrounding whitespace and usually ignores case. Use the
-original spelling of node IDs, especially if two differ only in case.
-For an input, it tries these forms in order.
-
-1. The public key shown by `inspect`, such as `Text 2`.
-2. A node ID with its field, such as `n2.text`, or the node ID alone
-   when the node exposes just one input.
-3. The node's custom name when it identifies an input.
-4. A unique label or field name.
-
-Here `Text` matches the first public key, but the bare field name `text`
-looks the same to the runner. Use `n2.text` for the second value. A custom
-name usually labels a node's sole required input. Duplicate names get
-suffixes. Settings use a separate lookup. A qualified ID comes first,
-then a display name plus field, then a unique field or label. A wired
-setting cannot be overridden.
-
-See [`iodef.py`](../src/nanoodle/iodef.py) and the
-[name resolution tests](../tests/test_io_interface.py).
-
-## Why a field might be missing
-
-A public input is a field the workflow exposes to its caller. A wire
-already supplying that field usually removes it from the form. For
-example, in the [poster starter](https://github.com/nanoodlecom/nanoodle-js/blob/main/templates/starter-graph.json),
-change the first Text step to supply a different idea. The downstream
-prompts receive values from wires.
-
-| Step | Inputs you can expect when available |
+| Step | Inputs |
 | --- | --- |
-| Text or Choice | `text` or `selected`. Choose a line from the saved `options`. |
-| File input | `image`, `audio`, `video` or `model` for a 3D file |
-| LLM | `prompt` and an optional `system` message |
-| Image, Text→Video, Music, Remix audio or Speech | `prompt` |
-| Inpaint | `prompt` and any unwired `image` and `mask`. White marks the area to repaint. |
-| 3D model | `prompt` or `image`, depending on the selected model, catalog and wires |
-| Custom endpoint | `prompt`, optional when the `text` port already receives a wire |
+| `text` | `text` |
+| `choice` | `selected`: one of the lines in `options` |
+| `upload`, `aupload`, `vupload`, `mupload` | `image`, `audio`, `video`, `model` |
+| `llm` | `prompt`, and `system`, which is optional |
+| `image`, `tvideo`, `music`, `remix`, `tts` | `prompt` |
+| `inpaint` | `prompt`, `image` and `mask`. White in the mask marks what to repaint. |
+| `model3d` | `prompt` or `image` or both, depending on the model |
+| `endpoint` | `prompt`. Optional when the `text` port is wired. |
 
-An author can mark a node's inputs optional with `fields.optional` or
-remove its public inputs with `fields.locked`. Saved values can provide
-defaults. A required field can already be filled. An optional field can
-still be necessary for a particular model or combination of inputs.
+An input is required unless the list says otherwise or the step has `optional: true`. A saved value fills a required input, so you only have to supply what is empty. A required input with no value stops the run with `missing-input` before anything is sent.
 
-## Find the result
+## Input names
 
-A step with output ports and no outgoing links supplies a final result.
-Use the keys in `wf.outputs`. A custom name such as `Greeting` takes
-precedence over the operation's title. Duplicate names receive suffixes.
-You can also retrieve this result by the node ID, `n3`.
+The key in the list is:
 
-Examine `result.nodes` to trace intermediate steps, secondary outputs and
-skipped routes. For example, Video → frames can return `frame1` through
-`frame48`. The first still alone does not tell you how many frames
-actually decoded. A sprite animation may have both a preview image and
-a video. A model can return fewer assets than its list of output ports.
+- the step's custom name, when the step has exactly one required input, or exactly one input in all;
+- otherwise the label of the field, such as `Text` or `System prompt`.
 
-See [the node and port reference](SPEC-format.md#node-types-and-ports) and
-[the runner guide](SPEC-engine.md) before sending any inputs to a service.
-Keep your NanoGPT key outside workflow files. For model calls the runner
-can read `NANOGPT_API_KEY` from the environment. A custom endpoint has its
-own URL and authentication.
+Equal keys get a number: `Text`, `Text 2`, `Text 3`.
+
+You can address an input in these ways. The first that fits wins. Case and outer spaces do not matter, except to tell apart two ids that differ only in case.
+
+1. The key from the list: `Text 2`.
+2. Step id and field, `n2.text`, or the step id alone when the step has one input.
+3. The step's custom name.
+4. The label or field name, when only one input has it.
+
+In a script, use `nodeId.field`. It stays the same when somebody renames a step.
+
+| Problem | Code |
+| --- | --- |
+| Nothing has that name | `unknown-input`. The message lists the names. |
+| The name fits several inputs | `ambiguous-name` |
+| A wire supplies that field | `wired` |
+| The step is locked | `locked` |
+
+If one input is given twice, the last one counts.
+
+## Setting names
+
+Settings are listed as `nodeId.field`. You can also use the step's name and field (`Poster.size`), its title and field (`Image.size`) when it has no name, or the field alone when only one step has it. A wired setting is not in the list. A locked step's settings are listed with `locked: true` and cannot be changed.
+
+The codes are `unknown-setting`, `ambiguous-name`, `wired` and `locked`. An input cannot be set with `--set`.
+
+## How values are read
+
+These rules hold for saved values, for `--input` and `--set`, and for values that arrive by wire.
+
+| Kind | Rule |
+| --- | --- |
+| Text | Kept exactly, with spaces and line breaks. A saved number or yes/no value is written as JavaScript does: `0` is `"0"`, `5.0` is `"5"`, `true` is `"true"`. A saved or supplied list or object is refused with `invalid-input`. One that arrives by wire becomes compact JSON. |
+| Number | JavaScript number syntax. Outer spaces are fine. `0.5`, `.5`, `1e-1` and `0x10` are numbers. `50px`, `0,5`, `1_000`, `Infinity` and `NaN` are not. |
+| Yes/no | `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, in any case. |
+| Choice from a fixed list | One of the options, in any case. Lists marked "suggested" accept other values too. |
+| Option of a `choice` step | Exactly one of its lines. Case and spaces count. |
+| File | A `data:` URL, an `http(s)` URL, or a file read with `@`. Other text is refused with `invalid-input`. |
+
+What happens to a value that cannot be used:
+
+| Where it comes from | Number, yes/no or choice that cannot be read | Number outside its limits |
+| --- | --- | --- |
+| Saved in the file | A number counts as not set, and the default applies | Refused with `invalid-setting` |
+| `--set` or the library | Refused with `invalid-setting` before anything is sent | The same |
+| A wire | A number fails the step with `invalid-setting` before it sends anything | The same |
+
+`--set` always accepts the value that is already saved.
+
+### Blank values
+
+- A blank setting means "not set". The default applies.
+- A blank value for a required input keeps the saved one. A blank value for an optional input clears it.
+- A saved `system` message that is missing or `""` becomes `You are a helpful, concise assistant.` A message of spaces, or a blank value from a caller or a wire, means no system message.
+- For lengths, sizes and token limits, zero also means "not set": the empty text, `false`, `0`, `"0"`, and anything that is not text or a number. The step then uses its default or sends nothing. See [requests](SPEC-engine.md#empty-lengths-and-sizes).
+
+### Files and the `@` sign
+
+| Written | Meaning |
+| --- | --- |
+| `--input Photo=@cat.jpg` | Read the file. |
+| `--input Text=@notes.txt` | Read the file as UTF-8 text. |
+| `--input "Text=@@home"` | The text `@home`. |
+
+The input decides how the file is read, not the file's name: text for a text input, bytes for a picture, sound, video or 3D input. The type of a file is recognised by its first bytes. `--set` reads files in the same way.
+
+A missing file has the code `file-not-found`. A folder or an unreadable file has `file-unreadable`. A file for a text input that is not UTF-8 has `invalid-input`, and for a text setting `invalid-setting`.
+
+## Outputs
+
+An output is a step with output ports and no outgoing wire. A comment is never an output.
+
+- Its key is the step's custom name, or the title of its type: `Greeting`, `Image`. Equal keys get a number, in the order of the run.
+- The library also finds an output by step id.
+- The value is the step's first output port. Text is always a string. Other ports, such as the frames of `vframes` or the video of an animated sprite, are reported beside it. See [the report](SPEC-report.md#files).
+- For the result of a step in the middle of the workflow, use `--save-step ID`.
+- An output behind a closed gate or on a route that was not taken has no value. That is not an error.
+
+## Defaults and limits
+
+`blank` is an empty text. "Suggested" lists are open: the model decides which values work. A `—` under Default means that nothing is set.
+
+`model` has no default, except `tripo3d/v2.5` for `model3d`, `elevenlabs/audio-isolation` for `cleanvoice` and `local` for `endpoint`.
+
+| Step | Setting | Kind | Default | Allowed |
+| --- | --- | --- | --- | --- |
+| `cleanvoice` | url | text | — | — |
+| `combine` | dedup | boolean | `true` | true, false |
+| `composite` | layout | select | `over` | over, row, grid |
+| `composite` | gap | number | `0` | — |
+| `composite` | background | select | `transparent` | transparent, dark, light |
+| `decide` | mode | select | `pick` | pick, choose, score, yesno |
+| `decide` | question | textarea | — | — |
+| `decide` | options | textarea | — | — |
+| `decide` | levels | textarea | `poor\nokay\ngood\ngreat` | — |
+| `decide` | gate | boolean | — | true, false |
+| `depthshift` | shiftX | number | `24` | — |
+| `depthshift` | shiftY | number | `0` | — |
+| `depthshift` | frames | number | `24` | — |
+| `depthshift` | fps | number | `24` | — |
+| `edit` | prompt | textarea | — | — |
+| `edit` | size | select | `1024x1024` | suggested: 1024x1024, 1024x1536, 1536x1024, auto |
+| `edit` | seed | number | — | — |
+| `endpoint` | url | text | `http://127.0.0.1:8787/v1/chat/completions` | — |
+| `endpoint` | mode | select | `chat` | suggested: chat, image, video, audio, json |
+| `endpoint` | model | text | `local` | — |
+| `endpoint` | auth | text | blank | — |
+| `extractaudio` | start | number | `0` | — |
+| `extractaudio` | length | number | — | — |
+| `image` | size | select | `1024x1024` | suggested: 1024x1024, 1024x1536, 1536x1024, auto |
+| `image` | variations | number | `1` | — |
+| `image` | seed | number | — | — |
+| `image` | customCivitaiAir | text | blank | — (when model is custom-civitai) |
+| `inpaint` | size | select | `1024x1024` | suggested: 1024x1024, 1024x1536, 1536x1024, auto |
+| `inpaint` | seed | number | — | — |
+| `ivideo` | prompt | textarea | — | — |
+| `ivideo` | resolution | select | blank | — |
+| `ivideo` | aspect | select | `16:9` | suggested: 16:9, 9:16, 1:1, 4:3, 3:4 |
+| `ivideo` | duration | select | `5` | suggested: 5, 10 |
+| `join` | sep | text | ` ` | — |
+| `lipsync` | prompt | textarea | — | — |
+| `lipsync` | resolution | select | blank | — |
+| `llm` | temperature | number | `0.8` | — |
+| `llm` | maxTokens | number | — | — |
+| `llm` | format | select | `Text` | Text, JSON |
+| `llm` | reasoningEffort | select | `default` | suggested: default, low, medium, high |
+| `llm` | showThinking | boolean | — | true, false |
+| `music` | lyrics | textarea | — | — |
+| `music` | instrumental | boolean | — | true, false |
+| `music` | duration | number | — | — |
+| `music` | negative_prompt | textarea | — | — |
+| `music` | seed | number | — | — |
+| `remix` | lyrics | textarea | — | — |
+| `remix` | duration | number | — | — |
+| `render3d` | mode | select | `image` | image, video |
+| `render3d` | azimuth | number | `35` | — |
+| `render3d` | elevation | number | `18` | — |
+| `render3d` | distance | number | `1.9` | — |
+| `render3d` | width | number | `800` | — |
+| `render3d` | height | number | `600` | — |
+| `render3d` | background | select | `dark` | dark, light, transparent |
+| `render3d` | clipAxis | select | `none` | none, x, y, z |
+| `render3d` | clipPos | number | `0` | — |
+| `render3d` | clipSweep | boolean | — | true, false |
+| `render3d` | explode | number | `0` | — |
+| `render3d` | isolate | text | — | — |
+| `render3d` | animClip | text | — | — |
+| `render3d` | animTime | number | `0` | — |
+| `render3d` | turntable | number | `360` | — |
+| `render3d` | duration | number | `2` | — |
+| `render3d` | fps | number | `24` | — |
+| `resize` | mode | select | `fit` | fit, fill, exact |
+| `resize` | width | number | — | — |
+| `resize` | height | number | — | — |
+| `slice-3d` | preset | select | `default` | default, character |
+| `slice-3d` | clip | text | blank | — |
+| `slice-3d` | frames | number | `1` | 1 to 64 |
+| `slice-3d` | slices | number | `48` | 8 to 128 |
+| `slice-3d` | resolution | number | `48` | 16 to 128 |
+| `slice-3d` | palette | number | `16` | 0 to 64 |
+| `slice-3d` | outline | boolean | `true` | true, false |
+| `slice-3d` | upAxis | select | `auto` | auto, x, y, z |
+| `soundtrack` | loop | boolean | `false` | true, false |
+| `sprite-stack-render` | yaw | number | `35` | — |
+| `sprite-stack-render` | pitch | number | `30` | 0 to 90 |
+| `sprite-stack-render` | spacing | number | `1` | 0 to 4 |
+| `sprite-stack-render` | scale | number | `3` | 1 to 8 |
+| `sprite-stack-render` | turntable | boolean | `false` | true, false |
+| `sprite-stack-render` | duration | number | `3` | 0.25 to 30 |
+| `sprite-stack-render` | fps | number | `24` | 1 to 60 |
+| `sprite-stack-render` | yawStart | number | `0` | — |
+| `sprite-stack-render` | yawEnd | number | `360` | — |
+| `transcribe` | language | text | `auto` | — |
+| `trim` | start | number | `0` | — |
+| `trim` | length | number | `30` | — |
+| `tts` | voice | text | — | — |
+| `tts` | speed | number | `1` | — |
+| `tts` | instructions | textarea | — | — |
+| `tvideo` | resolution | select | blank | — |
+| `tvideo` | aspect | select | `16:9` | suggested: 16:9, 9:16, 1:1, 4:3, 3:4 |
+| `tvideo` | duration | select | `5` | suggested: 5, 10 |
+| `vedit` | prompt | textarea | — | — |
+| `vedit` | resolution | select | blank | — |
+| `vframes` | dir | select | `end` | end, start |
+| `vframes` | frames | number | `1` | 1 to 48 |
+| `vframes` | gap | number | `0.5` | — |
+| `vframes` | stride | number | — | 1 or more |
+| `vframes` | startSec | number | — | — |
+| `vframes` | endSec | number | — | — |
+| `vision` | q | textarea | `Describe this image.` | — |
+
+With `preset` set to `character`, `slice-3d` uses resolution 128, 80 slices, palette 0 (all source colours) and an outline. Values that you set still win over the preset.
+
+[`conformance/nodes.json`](../conformance/nodes.json) has this table for programs. A test keeps the two equal.

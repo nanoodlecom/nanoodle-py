@@ -5,6 +5,7 @@ from math import ceil, exp, floor, inf, isfinite
 from struct import iter_unpack
 
 from .errors import NanoodleError
+from .fields import number_within
 from .sprite_model import read_model_poses
 
 _AXES = {"x": (1, 2, 0, -1), "y": (0, 2, 1, 1), "z": (0, 1, 2, -1)}
@@ -15,23 +16,12 @@ _LINEAR = tuple(
 )
 
 
-def _integer(fields, key, default, low, high):
-    raw = fields.get(key)
-    try:
-        value = default if raw is None or raw == "" else float(raw)
-        if low <= value <= high and int(value) == value:
-            return int(value)
-    except (TypeError, ValueError, OverflowError):
-        pass
-    raise NanoodleError(f"{key} must be an integer between {low} and {high}.")
-
-
 class _Grid:
     def __init__(self, kind, primitives, axis, size, layers):
         try:
             self.u, self.v, self.h, self.sign = _AXES[axis]
         except (KeyError, TypeError):
-            raise NanoodleError("Up axis must be auto, x, y or z.") from None
+            raise NanoodleError("Up axis must be auto, x, y or z.", code="invalid-setting") from None
         self.size = size
         self.layers = layers
         self.low, self.high = [inf] * 3, [-inf] * 3
@@ -409,13 +399,17 @@ def _rasterize(kind, primitives, grid, palette_image, limit, outline, check_canc
     return bytes(rgba)
 
 
+def slice_settings(fields):
+    """(tile size, slices, palette colours, pose frames), checked."""
+    fields = preset_fields(fields)
+    return tuple(number_within(fields, key, default, low, high, integer=True) for key, default, low, high in (
+        ("resolution", 48, 16, 128), ("slices", 48, 8, 128), ("palette", 16, 0, 64), ("frames", 1, 1, 64)))
+
+
 def slice_sequence(model_bytes, fields, palette_image, decode_image, *, check_cancel=None):
     """Return a shared layout and an iterator of packed full-size RGBA layer atlases."""
+    size, layers, limit, count = slice_settings(fields)
     fields = preset_fields(fields)
-    size = _integer(fields, "resolution", 48, 16, 128)
-    layers = _integer(fields, "slices", 48, 8, 128)
-    limit = _integer(fields, "palette", 16, 0, 64)
-    count = _integer(fields, "frames", 1, 1, 64)
     kind, clip, start, duration, pose_at = read_model_poses(
         model_bytes, decode_image, fields.get("clip") or "", count, check_cancel=check_cancel)
     axis = fields.get("upAxis") or "auto"

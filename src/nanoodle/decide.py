@@ -6,9 +6,14 @@ outputs. Only the image shrink differs from the browser: ffmpeg (fit_image_jpeg)
 of canvas — text-only decisions need no ffmpeg at all.
 """
 
+import math
 import re
+from functools import partial
 
 from .errors import NanoodleError
+from .fields import is_true, number_of
+from .steps import as_dict
+from .unset import js_string
 
 DECIDE_ENDPOINT = "/api/v1/decisions"
 DECIDE_DEFAULT_MODEL = "perplexity/pplx-decider-v1.2"
@@ -38,7 +43,6 @@ class DecideGateClosed(NanoodleError):
 
 def _js_round(x):
     """Math.round: half rounds up (Python's round() is banker's)."""
-    import math
     return int(math.floor(x + 0.5))
 
 
@@ -48,6 +52,8 @@ def _num(v):
         f = float(v)
     except (TypeError, ValueError):
         return 0.0
+    except OverflowError:       # a whole number no float can hold
+        return math.inf if v > 0 else -math.inf
     return f if f == f else 0.0
 
 
@@ -91,7 +97,8 @@ def decide_question_for(mode, f, n_imgs):
     q = str(f.get("question") or "").strip() or decide_default_question(mode)
     if mode == "pick":
         if n_imgs < 2:
-            raise NanoodleError("pick needs at least two images — wire 2 or more into the image ports")
+            raise NanoodleError("pick needs at least two images — wire 2 or more into the image ports",
+                                code="missing-input")
         return {"type": "choice", "instructions": q,
                 "criteria": {"image_%d" % i: "image %d" % i for i in range(1, n_imgs + 1)}}
     if mode == "choose":
@@ -100,15 +107,16 @@ def decide_question_for(mode, f, n_imgs):
             if x not in labels:
                 labels.append(x)
         if len(labels) < 2:
-            raise NanoodleError("add at least two labels to choose from (one per line)")
+            raise NanoodleError("add at least two labels to choose from (one per line)", code="missing-input")
         if len(labels) > 255:
-            raise NanoodleError("too many labels — 255 at most")
+            raise NanoodleError("too many labels — 255 at most", code="invalid-input")
         return {"type": "choice", "instructions": q, "criteria": {x: None for x in labels}}
     if mode == "score":
         raw = f.get("levels")
         lv = decide_lines(raw if (raw is not None and str(raw).strip()) else DECIDE_SCALE_DEFAULT)
         if len(lv) < 2 or len(lv) > 10:
-            raise NanoodleError("the scale needs 2 to 10 levels, worst first (one per line)")
+            raise NanoodleError("the scale needs 2 to 10 levels, worst first (one per line)",
+                                code="missing-input" if len(lv) < 2 else "invalid-setting")
         return {"type": "score", "instructions": q, "criteria": lv}
     return {"type": "noul", "instructions": q}
 
@@ -128,19 +136,40 @@ def decide_state(text, imgs):
 
 
 def _fmt_score(x):
+    if not math.isfinite(x):
+        return js_string(x)
     r = _js_round(x * 100) / 100.0
     return str(int(r)) if r == int(r) else repr(r)
 
 
+def _is_figure(value):
+    """A number, or text that holds one."""
+    return number_of(value) is not None
+
+
+def _is_usable(mode, ans):
+    """Whether the answer holds what its mode reads: else a made-up verdict would go downstream."""
+    if not isinstance(ans, dict) or not ans.get("type"):
+        return False
+    if mode in ("pick", "choose"):
+        choice = ans.get("choice")
+        return isinstance(choice, (str, int, float)) and not isinstance(choice, bool) and choice != ""
+    return _is_figure(ans.get("score" if mode == "score" else "noul"))
+
+
+def _no_answer():
+    return NanoodleError("the decision model returned no answer", code="empty-result")
+
+
 def decide_outputs(mode, ans, q, imgs, usage, model):
     """API answer -> node outputs: text, image (pick: the winner; else the first image), decision."""
-    if not isinstance(ans, dict) or not ans.get("type"):
-        raise NanoodleError("the decision model returned no answer")
-    cost = (usage or {}).get("cost")
+    if not _is_usable(mode, ans):
+        raise _no_answer()
+    cost = as_dict(usage).get("cost")
     d = {"mode": mode, "model": model,
          "cost": cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
          "rows": []}
-    probs = ans.get("probabilities") or {}
+    probs = as_dict(ans.get("probabilities"))
     first = imgs[0] if imgs else ""
     if mode == "pick":
         k = str(ans.get("choice") or "")
@@ -184,12 +213,13 @@ def decide_merge_orders(js, orders):
     total = [0.0] * n
     cost, cost_known = 0.0, True
     for r, j in enumerate(js):
-        a = ((j or {}).get("answers") or {}).get("answer")
-        if not isinstance(a, dict) or not a.get("probabilities"):
-            raise NanoodleError("the decision model returned no answer")
+        a = as_dict(as_dict(j).get("answers")).get("answer")
+        probabilities = as_dict(as_dict(a).get("probabilities"))
+        if not any(map(_is_figure, probabilities.values())):
+            raise _no_answer()
         for k, orig in enumerate(orders[r]):
-            total[orig] += _num(a["probabilities"].get("image_%d" % (k + 1))) / len(js)
-        c = ((j or {}).get("usage") or {}).get("cost")
+            total[orig] += _num(probabilities.get("image_%d" % (k + 1))) / len(js)
+        c = as_dict(j.get("usage")).get("cost")
         if isinstance(c, (int, float)) and not isinstance(c, bool):
             cost += c
         else:
@@ -205,20 +235,32 @@ def decide_merge_orders(js, orders):
             "usage": {"cost": cost if cost_known else None}, "runs": len(js)}
 
 
-def decide_run(f, model, text, imgs, lim, send, fit):
+def check_decide_images(count, lim):
+    """Refuse pictures the model cannot take: it would bill them and judge without them."""
+    if count and not lim:
+        raise NanoodleError("this decision model can’t see images — pick one that can (e.g. PPLX Decider or Clef)",
+                            code="unsupported-model-input")
+    if lim and count > lim["maxImages"]:
+        raise NanoodleError("this decision model takes at most %d images — unwire the extras" % lim["maxImages"],
+                            code="unsupported-model-input")
+
+
+def _one_by_one(calls):
+    return [call() for call in calls]
+
+
+def decide_run(f, model, text, imgs, lim, send, fit, together=_one_by_one):
     """The whole run. send(body) POSTs /api/v1/decisions and returns the JSON;
-    fit(url, max_dim, budget) returns a data: URL that fits (inlining remote URLs)."""
+    fit(url, max_dim, budget) returns a data: URL that fits (inlining remote URLs);
+    together(calls) makes independent calls and returns their results in order."""
     f = f or {}
     mode = decide_mode(f)
     text = str("" if text is None else text).strip()
     imgs = [u for u in (imgs or []) if u]
-    if imgs and not lim:
-        raise NanoodleError("this decision model can’t see images — pick one that can (e.g. PPLX Decider or Clef)")
-    if lim and len(imgs) > lim["maxImages"]:
-        raise NanoodleError("this decision model takes at most %d images — unwire the extras" % lim["maxImages"])
+    check_decide_images(len(imgs), lim)
     q = decide_question_for(mode, f, len(imgs))
     if not text and not imgs and not str(f.get("question") or "").strip():
-        raise NanoodleError("nothing to judge — wire text or an image into Decide")
+        raise NanoodleError("nothing to judge — wire text or an image into Decide", code="missing-input")
     sent = []
     if imgs:
         budget = int(lim["maxEncodedBytes"] * 0.95 // len(imgs))
@@ -228,25 +270,25 @@ def decide_run(f, model, text, imgs, lim, send, fit):
         # decision models lean toward the first image they see: ask in order and reversed, average
         fwd = list(range(len(sent)))
         rev = fwd[::-1]
-        both = [send({"model": model, "state": decide_state(text, [sent[i] for i in order]),
-                      "questions": {"answer": q}}) for order in (fwd, rev)]
+        both = together([partial(send, {"model": model, "state": decide_state(text, [sent[i] for i in order]),
+                                        "questions": {"answer": q}}) for order in (fwd, rev)])
         j = decide_merge_orders(both, [fwd, rev])
     else:
         j = send({"model": model, "state": decide_state(text, sent), "questions": {"answer": q}})
-    j = j or {}
-    answer = (j.get("answers") or {}).get("answer")
+    j = as_dict(j)
+    answer = as_dict(j.get("answers")).get("answer")
     branching = f.get("branch") is True
     if branching:
         probability = answer.get("noul") if isinstance(answer, dict) else None
         if (type(probability) not in (int, float) or not 0 <= probability <= 1
                 or answer.get("type") != "noul"):
-            raise NanoodleError("Decide needs a valid yes/no answer to select a branch")
+            raise NanoodleError("Decide needs a valid yes/no answer to select a branch", code="decide-branch")
     out = decide_outputs(mode, answer, q, imgs, j.get("usage"), model)
     if branching:
         branch = out["text"]
         out["decision"]["branch"] = branch
         out[branch] = text or branch
         return out
-    if mode == "yesno" and f.get("gate") in (True, "true") and out["decision"]["yes"] < 0.5:
+    if mode == "yesno" and is_true(f.get("gate")) and out["decision"]["yes"] < 0.5:
         raise DecideGateClosed(out["decision"], out)
     return out

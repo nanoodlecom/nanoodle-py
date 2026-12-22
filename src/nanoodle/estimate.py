@@ -43,8 +43,11 @@ import json
 import math
 import re
 import threading
+from collections.abc import Hashable, Mapping
+from typing import Any, Optional, Union
 
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_PORT_RE, Graph, Node, is_input_port
+from .models import SONG_COUNT_RE, audio_dropped_keys
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 
 # Billable node type → catalog kind. A type absent here is free and local.
@@ -118,6 +121,8 @@ _ON = (True, "true", 1, "1", "on", "yes")
 _OFF = (False, "false", 0, "0", "off", "no")
 
 MODEL3D_IMAGE_DEFAULT = "tripo3d/v2.5"
+# Every key a 3D request can carry a source picture under.
+MODEL3D_IMAGE_KEYS = ("images", "image_urls", "imageDataUrl", "image_url")
 MODEL3D_TEXT_DEFAULT = "wavespeed-ai/hunyuan-3d-v3.1-rapid"
 
 
@@ -133,7 +138,8 @@ class Estimate(object):
 
     __slots__ = ("usd", "exact", "priced", "unpriced", "guessed", "items")
 
-    def __init__(self, usd, exact, priced, unpriced, guessed=0, items=None):
+    def __init__(self, usd: float, exact: bool, priced: int, unpriced: int, guessed: int = 0,
+                 items: Optional[list[dict]] = None) -> None:
         self.usd = usd
         self.exact = exact
         self.priced = priced
@@ -326,29 +332,40 @@ def _to(link):
     return to.get("node"), to.get("port")
 
 
-def _node_by_id(graph, nid):
-    if isinstance(graph, dict):
-        for n in graph.get("nodes") or []:
-            if isinstance(n, dict) and n.get("id") == nid:
-                return n
+class _Wiring(object):
+    """The graph as the price functions ask about it: which wires reach a node, and from
+    what. Built once per estimate, so its time grows with nodes plus wires, not their product."""
+
+    def __init__(self, graph):
+        self._by_id = {}
+        for node in _nodes(graph):
+            nid = _nid(node)
+            if isinstance(nid, Hashable):
+                self._by_id.setdefault(nid, node)
+        self._into = {}
+        for link in _links(graph):
+            nid = _to(link)[0]
+            if isinstance(nid, Hashable):
+                self._into.setdefault(nid, []).append(link)
+
+    def into(self, node):
+        """The wires that end at ``node``, in graph order."""
+        return self._into.get(_nid(node), ())
+
+    def ports(self, node, rx):
+        """Ports of ``node`` that a wire feeds and ``rx`` matches."""
+        return [port for (_id, port) in map(_to, self.into(node)) if port is not None and rx.match(str(port))]
+
+    def feeds(self, node, port):
+        return any(_to(link)[1] == port for link in self.into(node))
+
+    def source(self, node, port):
+        """The node wired into ``port`` first, or None."""
+        for link in self.into(node):
+            if _to(link)[1] == port:
+                nid = (link.get("from") or {}).get("node")
+                return self._by_id.get(nid) if isinstance(nid, Hashable) else None
         return None
-    nodes = getattr(graph, "nodes", None)
-    if isinstance(nodes, dict):
-        return nodes.get(nid)
-    return None
-
-
-def _wired_to(graph, nid, rx):
-    """Ports of ``nid`` that a link feeds and ``rx`` matches."""
-    return [port for (to_node, port) in (_to(l) for l in _links(graph))
-            if to_node == nid and port is not None and rx.match(str(port))]
-
-
-def _source_of(graph, nid, port):
-    for link in _links(graph):
-        if _to(link) == (nid, port):
-            return _node_by_id(graph, (link.get("from") or {}).get("node"))
-    return None
 
 
 # ---- guesses and read tracking ---------------------------------------------------
@@ -1590,9 +1607,9 @@ def audio_unit_usd(pricing, chars=None, seconds=None, by_length=False):
 
 def _audio_sent_length(sp, fields, node_type, pricing):
     """The length a Music or Remix step's own duration field sends
-    (engine._collect_audio_params), or None when it sends none. The runner asks
+    (audio_nodes.audio_params), or None when it sends none. The runner asks
     the catalog entry first, with the same test as here
-    (engine._sends_audio_length): Music sends the length when
+    (audio_nodes._sends_length): Music sends the length when
     supported_parameters gives min_duration and max_duration, Remix only when
     the model also bills per second, and both send it unchecked when the entry
     has no supported_parameters (missing, or None, False, 0 or ""). Neither
@@ -1613,15 +1630,8 @@ def _audio_sent_length(sp, fields, node_type, pricing):
     return d if math.isfinite(d) else None
 
 
-# The song-count keys the runner drops from a Music or Remix request, read as
-# the runner reads them (see engine._SONG_COUNT_RE).
-_SONG_COUNT_RE = re.compile(
-    r"^(number_of_songs|n|num_songs|song_count|generation_count|generation_count_parameter)\Z", re.I | re.ASCII)
-_SONG_COUNT_LOOSE_RE = re.compile(r"generation_count|num_?songs|song_?count", re.I | re.ASCII)
-
-
 def _is_song_count_key(k):
-    return bool(_SONG_COUNT_RE.match(k) or _SONG_COUNT_LOOSE_RE.search(k))
+    return bool(SONG_COUNT_RE.fullmatch(k))
 
 
 def _multiplier_param(pricing):
@@ -1674,7 +1684,7 @@ def _sample_count(pricing, model, sent):
 
 # Free-form settings go out as written, after the step's own: a video or 3D
 # step's modelOpts, an image step's modelOpts (less the keys
-# engine._image_model_opts keeps for the request itself), a Music, Speech or
+# image_nodes.image_model_opts keeps for the request itself), a Music, Speech or
 # Remix step's extraJson (less the song counts the runner drops). The pricing
 # reads some of their keys (a length, a resolution, an audio switch, a tier, a
 # sample count). A key whose name matches one of the patterns below makes the
@@ -1767,8 +1777,8 @@ def _free_form_guesses(opts, where, c):
     what matters for this step: ``model`` (the step's own), ``handled`` (keys
     the pricing reads), ``count_param``, ``length_matters``, ``size_re`` and
     ``consumed``, ``media`` and ``lora`` (whether a key still goes out), and
-    ``text_matters``. Only a dict is merged into a request (engine._gen_video,
-    engine._collect_audio_params), so nothing else is read."""
+    ``text_matters``. Only a dict is merged into a request (video_nodes._submit,
+    audio_nodes.audio_params), so nothing else is read."""
     if not isinstance(opts, dict):
         return
     handled = c.get("handled") or ()
@@ -1929,28 +1939,18 @@ def image_usd(pricing, size, count, refs=0, opts=None):
     return v * (count or 1)
 
 
-def _image_ref_count(node, model, graph):
+def _image_ref_count(node, model, wiring):
     """Source images an Edit sends: image, image2, … (the first may come from an
-    input rather than a wire). Inpaint sends its one source; Image sends none.
-
-    This runner sends every wired source (engine._run_edit) and does not cap
-    them at the model's max_input_images, so every one is priced: capping here
-    would quote less than the provider bills for the images that go out.
+    input rather than a wire), at most as many as the model takes, as
+    image_nodes.run_edit cuts them. Inpaint sends its one source; Image sends none.
     """
+    from .catalog import image_limit
     ntype = _ntype(node)
     if ntype == "inpaint":
         return 1
     if ntype != "edit":
         return 0
-    return len({"image"} | set(_wired_to(graph, _nid(node), EDIT_IMG_RE)))
-
-
-def _asked_variations(v):
-    """Images an Image step asks for, read as the runner reads its variations field."""
-    try:
-        return max(1, int(float(v or 1)))
-    except (TypeError, ValueError, OverflowError):
-        return 1
+    return min(len({"image"} | set(wiring.ports(node, EDIT_IMG_RE))), image_limit(model, "max_input_images"))
 
 
 # ---- catalogs and 3D --------------------------------------------------------------------
@@ -2013,6 +2013,21 @@ def model3d_input_mods(model_id, catalogs=None):
     return {"image": True, "text": True, "mesh": False}
 
 
+def model3d_view_spec(catalogs, model_id):
+    """How this 3D model takes several views: {"key", "min", "cap"}, or None when the
+    catalog lists no such input. ``key`` names a list in the request."""
+    item = cat_item(catalogs, "model3d", model_id) or {}
+    params = item.get("supported_parameters") or {}
+    params = params.get("parameters") or params if isinstance(params, dict) else {}
+    for key in ("images", "image_urls"):
+        spec = params.get(key)
+        if isinstance(spec, dict) and spec.get("type") == "array":
+            cap = spec["maxItems"] if type(spec.get("maxItems")) is int else 4
+            least = max(1, spec["minItems"]) if type(spec.get("minItems")) is int else 2
+            return {"key": key, "min": least, "cap": cap} if cap >= max(2, least) else None
+    return None
+
+
 def model3d_has_span(pricing, fields, defaults):
     """True when per_run_by_variant spans and a knob has left the catalog default."""
     by = (pricing or {}).get("per_run_by_variant")
@@ -2061,15 +2076,15 @@ def _model3d_variant_price(model, fields):
     return _num(by[key]) if key in by else None
 
 
-def _model3d_input_price(model, node, graph):
+def _model3d_input_price(model, node, wiring):
     """Variant tables keyed "<input>:<quality>" (Tripo P1: text:standard, image:standard)
     are priced for the input the run sends: two or more wired views are multiview,
     a wired or stored image is image, else text. The quality part is the catalog
     default, or a modelOpts value naming one. A model with no variants for that
     input falls back to per_run.
 
-    The runner sends one image at most (_model3d_inputs), and that only to a
-    model that takes images. Where that differs from what is wired, the dearer
+    The runner sends views only as _model3d_inputs says; else the one image, and
+    that only to a model that takes images. Where that differs from what is wired, the dearer
     of the two inputs is a guess. A wired input with no variant of its own was
     priced as the run price (per_run, or the dearest variant), so that price
     still stands where it is the dearer."""
@@ -2081,7 +2096,7 @@ def _model3d_input_price(model, node, graph):
     if not any(re.match(r"(?:text|image|multiview):", k) for k in keys):
         return None
     f = _fields(node)
-    sends = _model3d_inputs(model, node, graph)
+    sends = _model3d_inputs(model, node, wiring)
     views = sends["views"]
     if len(views) > 1:
         wired = "multiview"
@@ -2089,7 +2104,10 @@ def _model3d_input_price(model, node, graph):
         wired = "image"
     else:
         wired = "text"
-    inp = "text" if not sends["mods"]["image"] or wired == "text" else "image"
+    if not sends["mods"]["image"] or wired == "text":
+        inp = "text"
+    else:
+        inp = "multiview" if sends["views_go"] else "image"
     if inp == wired:
         return _model3d_input_table(model, f, inp)
     sent = _model3d_input_table(model, f, inp)
@@ -2109,26 +2127,28 @@ def _model3d_input_price(model, node, graph):
     return as_wired
 
 
-def _model3d_inputs(model, node, graph):
-    """What the 3D runner does with the wired inputs (engine._run_model3d): a
+def _model3d_inputs(model, node, wiring):
+    """What the 3D runner does with the wired inputs (video_nodes.run_model3d): a
     wired mesh goes out only to a model that takes one, after modelOpts, so it
-    replaces a saved model_url. The image goes out only to a model that takes
-    images, before modelOpts, so a saved image key stays. This runner sends no
-    list of views, so wired views never go out as one. A text wire into the
+    replaces a saved model_url. Wired views go out as one list only to a model
+    that takes images and lists such an input (model3d_view_spec), and not
+    beside a mesh; that list replaces every saved image key. Else one image goes
+    out, before modelOpts, so a saved image key stays. A text wire into the
     model port picks the model (graph.classify_inbound); it is no mesh."""
-    nid = _nid(node)
     views = set()
     mesh_wired = False
-    for l in _links(graph):
-        to_node, port = _to(l)
-        if to_node != nid:
-            continue
+    for l in wiring.into(node):
+        port = _to(l)[1]
         if port is not None and EDIT_IMG_RE.match(str(port)):
             views.add(port)
         if port == "model" and (l.get("from") or {}).get("port") != "text":
             mesh_wired = True
-    mods = model3d_input_mods(model.get("id"), {"model3d": [model]})
-    return {"views": views, "mods": mods, "mesh_goes": bool(mods.get("mesh")) and mesh_wired}
+    catalogs = {"model3d": [model]}
+    mods = model3d_input_mods(model.get("id"), catalogs)
+    mesh_goes = bool(mods.get("mesh")) and mesh_wired
+    spec = model3d_view_spec(catalogs, model.get("id"))
+    views_go = mods["image"] and spec is not None and len(views) >= max(2, spec["min"]) and not mesh_goes
+    return {"views": views, "mods": mods, "mesh_goes": mesh_goes, "views_go": views_go}
 
 
 def _model3d_input_table(model, f, inp):
@@ -2236,12 +2256,12 @@ def avatar_clamp_secs(model, secs, pricing):
     return min(hi, max(lo, secs))
 
 
-def _lipsync_audio_seconds(node, graph):
+def _lipsync_audio_seconds(node, wiring):
     """Seconds the wired audio of an Avatar step will run, from the static graph."""
-    src = _source_of(graph, _nid(node), "audio")
+    src = wiring.source(node, "audio")
     if src is None:
         return None
-    ts = _source_of(graph, _nid(src), "prompt")
+    ts = wiring.source(src, "prompt")
     txt = ""
     if ts is not None:
         out = ts.get("out") if isinstance(ts, dict) else None
@@ -2371,7 +2391,7 @@ _NOT_PLAIN = "the catalog does not say how the provider reads a length that is n
 
 
 def _video_request_fields(model, f, node_type):
-    """The resolution and duration a video request sends (engine._video_dims):
+    """The resolution and duration a video request sends (video_nodes._video_dims):
     fields.resolution only when the catalog lists a resolution parameter, else a
     modelOpts copy, else nothing, and the provider bills its default. A blank
     duration goes out as the duration parameter's default; a shorter one than
@@ -2510,29 +2530,23 @@ def _video_request_fields(model, f, node_type):
     return out
 
 
-def _video_free_form(node, m, graph, lp, dims0):
+def _video_free_form(node, m, wiring, lp, dims0):
     """The check of a video step's modelOpts (_free_form_guesses), to call with
     whether the length matters. Keys that never go out as saved are no media:
-    the dims the runner sends over a modelOpts copy (engine._video_dims), wired
+    the dims the runner sends over a modelOpts copy (video_nodes._video_dims), wired
     reference images under the key the runner sends them by
-    (engine._video_references), and on a video edit the background image or
+    (video_nodes._video_references), and on a video edit the background image or
     keyframes it drops where its entry does not take them, or replaces with a
-    wired one, and the character image a wire replaces (engine._run_vedit).
+    wired one, and the character image a wire replaces (video_nodes.run_vedit).
     Each is read from the entry as the runner reads it."""
-    from .engine import _video_dims
+    from .video_nodes import _video_dims
     f = _fields(node)
     ntype = _ntype(node)
-    nid = _nid(node)
-    links = _links(graph)
-
-    def wired(port):
-        return any(_to(l) == (nid, port) for l in links)
-
     sp_run = m.get("supported_parameters") or {}
     params_run = (sp_run.get("parameters") or sp_run) if isinstance(sp_run, dict) else {}
     pp_run = _dict(params_run)
-    gone = set(_video_dims(Node(nid, ntype, f), {"video": [m]}))
-    if ntype in ("tvideo", "vedit") and _wired_to(graph, nid, REF_PORT_RE):
+    gone = set(_video_dims(Node(_nid(node), ntype, f), {"video": [m]}))
+    if ntype in ("tvideo", "vedit") and wiring.ports(node, REF_PORT_RE):
         key = next((k for k in _VIDEO_REFERENCE_KEYS if k in pp_run), None)
         modes = _dict(pp_run.get("mode")).get("options")
         if key is None and (pricing_advertises_refs(_dict(untracked(m.get("pricing")))) or any(
@@ -2543,16 +2557,16 @@ def _video_free_form(node, m, graph, lp, dims0):
             gone.add(key)
     if ntype == "vedit":
         listed = isinstance(params_run, (dict, list, tuple, str)) and "background_image" in params_run
-        if not listed or wired("background"):
+        if not listed or wiring.feeds(node, "background"):
             gone.add("background_image")
         kf = pp_run.get("keyframes")
-        if not (isinstance(kf, dict) and kf.get("type") == "array") or wired("keyframe"):
+        if not (isinstance(kf, dict) and kf.get("type") == "array") or wiring.feeds(node, "keyframe"):
             gone.add("keyframes")
         arch = _dict(m.get("architecture"))
         mods = arch.get("input_modalities")
         if not isinstance(mods, list):
             mods = str(arch.get("modality") or "").split("->")[0].split("+")
-        if wired("image") and "image" in mods and "video" in mods and "text" not in mods:
+        if wiring.feeds(node, "image") and "image" in mods and "video" in mods and "text" not in mods:
             gone.add("imageDataUrl")
     handled = {"seconds" if (dims0 is not None and not _truthy(dims0.get("duration")) and _truthy(dims0.get("seconds")))
                else "duration"}
@@ -2589,7 +2603,7 @@ def _param_ctx(model):
 
 # ---- one node ------------------------------------------------------------------------------
 
-def _node_unit_usd(node, m, graph):
+def _node_unit_usd(node, m, wiring):
     """One node's USD per run from its chosen model and settings. ``m`` is the
     catalog row for fields.model (None → unpriceable)."""
     ntype = _ntype(node)
@@ -2602,20 +2616,19 @@ def _node_unit_usd(node, m, graph):
         return None
     pricing = m.get("pricing")
     pg = pricing if isinstance(pricing, dict) else {}
-    nid = _nid(node)
-    links = _links(graph)
     if kind == "image":
+        from .catalog import image_limit
+        from .image_nodes import asked_variations, image_model_opts
         sp = _dict(m.get("supported_parameters"))
-        max_out = _num(sp.get("max_output_images") or m.get("maxOut")) or 1
-        fixed = _num(sp.get("fixed_image_count") or m.get("fixedCount")) or 0
+        fixed = _num(sp.get("fixed_image_count")) or 0
         # Only the Image step asks for variations (n). Edit and Inpaint request one image: the runner sends n=1.
-        asked = _asked_variations(f.get("variations")) if ntype == "image" else 1
-        # fixed > 1 = the model dictates the count. Otherwise this runner sends n as
-        # asked: it does not cut it to the most the catalog says the model returns.
-        count = fixed if fixed > 1 else asked
+        asked = asked_variations(f.get("variations")) if ntype == "image" else 1
+        # fixed > 1 = the model dictates the count. Otherwise n goes out, cut to
+        # the most the model returns (image_nodes.run_image).
+        count = fixed if fixed > 1 else min(asked, image_limit(m, "max_output_images"))
         # The size the run sends: the node's, else (blank or zero, is_unset) the runner's 1024x1024.
         size = "1024x1024" if is_unset(f.get("size")) else f.get("size")
-        refs = _image_ref_count(node, m, graph)
+        refs = _image_ref_count(node, m, wiring)
         opts = _opts(f)
         # A size or quality in modelOpts is priced only where it selects a variant
         # table; an aspect ratio or a scale is no guess where every size bills alike.
@@ -2636,21 +2649,14 @@ def _node_unit_usd(node, m, graph):
                                                 is True for t in everything))
                     or bool(_IMAGE_SHAPE_KEY_RE.search(_snake_key(k)) and not size_matters()))
 
-        from .engine import _image_model_opts
         sent = f.get("modelOpts")
         if isinstance(sent, dict):
             # A key that is not text stops the run in the runner's filter; read
             # as text here, it cannot stop the estimate.
             sent = {(k if isinstance(k, str) else js_string(k)): v for k, v in sent.items()}
-        _free_form_guesses(_image_model_opts(sent), "modelOpts",
+        _free_form_guesses(image_model_opts(sent), "modelOpts",
                            {"size_re": _IMAGE_SIZE_KEY_RE, "media": lambda k: True, "consumed": consumed})
-        usd = image_usd(pricing, size, count, refs, opts)
-        if not fixed > 1 and asked > max_out and usd:
-            # The provider may bill every image asked for, or only the most it
-            # returns (1 when the catalog lists none): all are priced, as a guess.
-            _guess("the run asks for %d images, and the catalog does not say the model returns more than %s"
-                   % (asked, js_string(max_out)))
-        return usd
+        return image_usd(pricing, size, count, refs, opts)
     if kind == "video":
         sp = _dict(m.get("supported_parameters"))
         pp = _dict(sp.get("parameters") if _truthy(sp.get("parameters")) else sp)
@@ -2659,27 +2665,27 @@ def _node_unit_usd(node, m, graph):
         # Text→Video and Video edit send wired references.
         ref_count = 0
         if ntype in ("tvideo", "vedit") and _video_model_takes_refs(m):
-            ref_count = len(_wired_to(graph, nid, REF_PORT_RE))
+            ref_count = len(wiring.ports(node, REF_PORT_RE))
         opts = _opts(f)
-        # modelOpts goes out after the step's own settings (engine._gen_video). The
+        # modelOpts goes out after the step's own settings (video_nodes._submit). The
         # length under the model's wire name (_video_request_fields), a resolution,
         # an audio switch, a tier and the sample count are priced; see
         # _free_form_guesses for the rest.
         lp = _dict(untracked(pricing))
         dims0 = sp.get("parameters") if isinstance(sp.get("parameters"), dict) else None
-        free_form = _video_free_form(node, m, graph, lp, dims0)
+        free_form = _video_free_form(node, m, wiring, lp, dims0)
         mode = _first(opts.get("mode"), _dict(sp.get("defaults")).get("mode"), _dict(pp.get("mode")).get("default"), "auto")
         if (pg.get("duration_meter") == "requested_whole_seconds"
                 and (_truthy(pg.get("text_to_video_per_duration")) or _truthy(pg.get("image_to_video_per_duration")))
                 and not ref_count and mode != "reference-to-video" and ntype in ("tvideo", "ivideo")
                 and not _has_authored_video_refs(f.get("modelOpts"))):
             # A runtime wire can replace the stored duration after a forecast is made.
-            if any(_to(l) == (nid, "duration") for l in links):
+            if wiring.feeds(node, "duration"):
                 return None
             image = ntype == "ivideo"
             if mode != "auto" and mode != ("image-to-video" if image else "text-to-video"):
                 return None
-            has_end_frame = image and any(_to(l) == (nid, "endframe") for l in links)
+            has_end_frame = image and wiring.feeds(node, "endframe")
             # Both image tables are considered: an end frame bills the first/last-frame one instead.
             if image:
                 image_rates = pg.get("image_to_video_per_duration")
@@ -2701,10 +2707,10 @@ def _node_unit_usd(node, m, graph):
             return _num(rates.get(js_string(seconds))) if isinstance(rates, dict) else None
         params_c, defaults_c = _param_ctx(m)
         audio_ctx = {"params": params_c, "defaults": defaults_c, "sp": sp}
-        source = _source_of(graph, nid, "video")
+        source = wiring.source(node, "video")
         quote = _input_video_price_fields(pricing, _video_request_fields(m, f, ntype), source, None)
         if ntype == "lipsync":
-            secs = _lipsync_audio_seconds(node, graph)
+            secs = _lipsync_audio_seconds(node, wiring)
             if secs is not None:
                 quote = dict(quote, duration=avatar_clamp_secs(model_id, secs, pricing), lengthHint=False)
         if quote.get("lengthHint"):
@@ -2715,8 +2721,8 @@ def _node_unit_usd(node, m, graph):
             quote = dict(quote, duration=assumed["seconds"])
         # Still images the request carries: Image→Video's start frame (wired or an input) and end frame.
         stills = {"image"} if ntype == "ivideo" else set()
-        for to_node, port in (_to(l) for l in links):
-            if to_node == nid and port in ("image", "endframe"):
+        for port in (_to(l)[1] for l in wiring.into(node)):
+            if port in ("image", "endframe"):
                 stills.add(port)
         end_frame = "endframe" in stills
 
@@ -2812,7 +2818,7 @@ def _node_unit_usd(node, m, graph):
         # OpenJutsu's primary character/object image is the image port, not a refN.
         # Count only inputs that this runner forwards, not arbitrary stale ref wires.
         if u is not None and pg.get("unit") == "per_verified_source_second_plus_image":
-            image_count = sum(1 for l in links if _to(l) == (nid, "image"))
+            image_count = sum(1 for l in wiring.into(node) if _to(l)[1] == "image")
             u += image_count * (_num(pg.get("per_image")) or 0)
         return u if _finite(u) else None
     if kind == "model3d":
@@ -2820,21 +2826,23 @@ def _node_unit_usd(node, m, graph):
         # one's guess is not recorded for a node the earlier one priced.
         variant = _model3d_variant_price(m, f)
         if variant is None:
-            variant = _model3d_input_price(m, node, graph)
+            variant = _model3d_input_price(m, node, wiring)
         if variant is None:
             variant = _model3d_options_price(m, f)
         per_run = _model3d_run_price(pricing, variant is None)   # the price of the default variant
-        # modelOpts goes out after the step's own settings (engine._gen_video). Media
+        # modelOpts goes out after the step's own settings (video_nodes._submit). Media
         # there matters where the variants bill inputs differently, unless the
-        # mesh the runner sends replaces it.
+        # views or the mesh the runner sends replace it.
         raw = _dict(untracked(pricing))
         by = raw.get("per_run_by_variant")
         listed = list(by.values()) if isinstance(by, dict) else (by if isinstance(by, list) else [])
         vals = [v for v in (_num(x) for x in listed) if v is not None]
-        sends = _model3d_inputs(m, node, graph)
+        sends = _model3d_inputs(m, node, wiring)
         # With one price for every input and the run, media cannot change the price.
         one_price = len(_distinct([v for v in vals + [_num(raw.get("per_run"))] if v is not None])) <= 1
         replaced = {"model_url"} if sends["mesh_goes"] else set()
+        if sends["views_go"]:
+            replaced.update(MODEL3D_IMAGE_KEYS)
         differ = bool(vals) and min(vals) != max(vals)
         _free_form_guesses(f.get("modelOpts"), "modelOpts", {
             "model": model_id,
@@ -2843,7 +2851,7 @@ def _node_unit_usd(node, m, graph):
     if ntype == "decide":
         from .decide import decide_mode
         # input tokens only (twin of the editor's Decide estimate); pick asks twice (in order + reversed)
-        imgs = len(_wired_to(graph, nid, IMG_PORT_RE))
+        imgs = len(wiring.ports(node, IMG_PORT_RE))
         lens = [_text_len(f.get(k)) for k in ("question", "options", "levels")]
         if None in lens:
             return None
@@ -2859,7 +2867,7 @@ def _node_unit_usd(node, m, graph):
         in_tok = _jmax(200, _round(sum(lens) / 4.0) + 200)
         # An explicit maxTokens cap prices the output at the cap (D1 ruling);
         # absent, the default estimate applies. A blank or zero cap is not sent
-        # (engine._run_llm), so it is no cap here either.
+        # (chat_nodes.run_llm), so it is no cap here either.
         cap = f.get("maxTokens")
         n = js_number(cap)
         out_tok = int(n) if (not is_unset(cap) and math.isfinite(n)) else EST["llmOutTokens"]
@@ -2873,15 +2881,15 @@ def _node_unit_usd(node, m, graph):
         if ntype == "cleanvoice":
             from .cleanvoice import clean_voice_est_seconds
             # The run cleans wired audio before wired video. Price that same source.
-            src = _source_of(graph, nid, "audio")
+            src = wiring.source(node, "audio")
             if src is None:
-                src = _source_of(graph, nid, "video")
+                src = wiring.source(node, "video")
             u = audio_unit_usd(pricing, None, clean_voice_est_seconds(_fields(src)))
             return u * _sample_count(pricing, m, None) if _finite(u) else None
         chars = None if ntype == "transcribe" else (_text_len(f.get("prompt")) or EST["ttsChars"])
         # extraJson goes out last, over the step's own settings, and the runner
         # then drops every song-count key from a Music or Remix request. Read as
-        # the runner reads it (engine._collect_audio_params).
+        # the runner reads it (audio_nodes.audio_params).
         sent = None
         extra = str(f.get("extraJson") or "").strip()
         if ntype in ("music", "tts", "remix") and extra:
@@ -2890,12 +2898,7 @@ def _node_unit_usd(node, m, graph):
             except ValueError:
                 sent = None   # the run refuses invalid JSON
             if not isinstance(sent, dict):
-                # The runner merges it with dict.update: a list of pairs sets
-                # those keys, and anything else stops the run.
-                try:
-                    sent = dict(sent)
-                except (TypeError, ValueError):
-                    sent = None
+                sent = None   # and refuses anything but an object
             if isinstance(sent, dict) and ntype != "tts":
                 sent = {k: v for k, v in sent.items() if not _is_song_count_key(str(k))}
         sp = m.get("supported_parameters")
@@ -2973,11 +2976,9 @@ def _node_unit_usd(node, m, graph):
                         "default, so %d s is priced" if out is None else
                         "the catalog does not say how long the provider makes it by default, so %d s is priced")
                        % EST["audioSeconds"])
-        # A Music model that takes the text as prompt never gets an input: the
-        # runner deletes that key before sending (engine._gen_audio), so it cannot
-        # change the price.
-        from .engine import _AUDIO_PROMPT_MODEL_RE
-        dropped = ["input"] if isinstance(model_id, str) and _AUDIO_PROMPT_MODEL_RE.search(model_id.strip()) else []
+        # A model that takes the text as prompt or style never gets the keys the
+        # runner deletes before sending, so those cannot change the price.
+        dropped = audio_dropped_keys(js_string(model_id).strip())
         _free_form_guesses(sent, "extraJson", {
             "model": model_id, "count_param": _multiplier_param(raw), "handled": {"duration", *dropped},
             "length_matters": length_matters,
@@ -3020,16 +3021,15 @@ def _is_price_field(k, v):
             and _price_like(v))
 
 
-def _field_applies(node, model, graph):
+def _field_applies(node, model, wiring):
     """Whether a price field can apply to this node's request (see _video_field_applies)."""
     ntype = _ntype(node)
     kind = PRICE_KIND.get(ntype)
     f = _fields(node)
-    nid = _nid(node)
     opts = _opts(f)
 
     def wired(rx):
-        return bool(_wired_to(graph, nid, rx))
+        return bool(wiring.ports(node, rx))
 
     # The graph's own keys: matched ASCII only when ignoring case, as in
     # JavaScript, so "web_ſearch" does not mention "search" (see _AUDIO_KEY).
@@ -3061,9 +3061,9 @@ def _field_applies(node, model, graph):
 
         # A variant table applies only to a request whose modelOpts selects it. A
         # LoRA price applies when modelOpts sends a LoRA, or the node's LoRA rows
-        # do (engine._lora_params sends them to a model that takes one).
-        from .engine import _model_takes_lora
-        rows_go = video_lora_on(f) and _model_takes_lora("image", f.get("model"))
+        # do (lora.lora_params sends them to a model that takes one).
+        from .lora import model_takes_lora
+        rows_go = video_lora_on(f) and model_takes_lora("image", f.get("model"))
 
         def image_applies(k):
             selected = _image_variant_selected(p.get(k), opts)
@@ -3099,7 +3099,7 @@ def _promo_reference(p, k):
     return k == "standard_per_second" and p.get("promotion") is not None
 
 
-def _priced_node(node, model, graph):
+def _priced_node(node, model, wiring):
     """Price one node and say why it is a guess, if it is one. Returns (usd, guesses)."""
     read = set()
     saved = getattr(_state, "guesses", None)
@@ -3107,10 +3107,10 @@ def _priced_node(node, model, graph):
     try:
         tracked = dict(model)
         tracked["pricing"] = _track(model.get("pricing"), read)
-        usd = _node_unit_usd(node, tracked, graph)
+        usd = _node_unit_usd(node, tracked, wiring)
         p = model.get("pricing")
         if _finite(usd) and isinstance(p, dict):
-            applies = _field_applies(node, model, graph)
+            applies = _field_applies(node, model, wiring)
             # Listed in JavaScript's key order, so the reasons come in the same order.
             for k in _js_keys(p):
                 if k not in read and not _promo_reference(p, k) and _is_price_field(str(k), p[k]) and applies(str(k)):
@@ -3125,7 +3125,7 @@ def _priced_node(node, model, graph):
         _state.guesses = saved
 
 
-# The runner reads the first catalog entry with a model's id (engine._catalog_item),
+# The runner reads the first catalog entry with a model's id (catalog.catalog_item),
 # and so does the estimate. Where the catalog lists the id again with another
 # entry, which one the provider bills by is not known: each is priced, and the
 # dearest is a guess.
@@ -3176,10 +3176,10 @@ def _entries_by_kind(catalogs):
 _LISTED_TWICE = "the catalog lists this model more than once, with different entries"
 
 
-def _price_entries(node, kind, model_id, entries, graph):
+def _price_entries(node, kind, model_id, entries, wiring):
     """(usd, guesses) for the first entry, or for the dearest of the distinct
     entries listed for the id, as a guess."""
-    first = _priced_node(node, _pricing_row(kind, model_id, entries[0]), graph)
+    first = _priced_node(node, _pricing_row(kind, model_id, entries[0]), wiring)
     seen = {_entry_key(entries[0])}
     others = []
     for e in entries[1:]:
@@ -3189,7 +3189,7 @@ def _price_entries(node, kind, model_id, entries, graph):
             others.append(e)
     if not others:
         return first
-    priced = [r for r in [first] + [_priced_node(node, _pricing_row(kind, model_id, e), graph) for e in others]
+    priced = [r for r in [first] + [_priced_node(node, _pricing_row(kind, model_id, e), wiring) for e in others]
               if _finite(r[0]) and r[0] >= 0]
     top = first
     if priced:
@@ -3206,15 +3206,14 @@ def _price_entries(node, kind, model_id, entries, graph):
 def _runner_finds_another(node, kind, entries, catalogs):
     """Whether the run's own catalog checks (a length, a resolution, a
     reference or keyframe limit, the 3D inputs) read another entry, or none.
-    Each runner looks the model up by the field as written: a video step and a
-    Music or Remix step through engine._catalog_item (the first entry, matched
-    with ==), a 3D step through model3d_input_mods (cat_item, the last entry).
-    An image step and Speech read no catalog."""
+    The run looks the model up through catalog.catalog_item (the first entry,
+    matched with ==), a 3D step through model3d_input_mods (cat_item, the last
+    entry). Inpaint reads no catalog."""
     ntype = _ntype(node)
     model = _fields(node).get("model")
-    if ntype in ("tvideo", "ivideo", "vedit", "lipsync", "music", "remix"):
-        from .engine import _catalog_item
-        found = _catalog_item(catalogs, kind, model)
+    if ntype in ("image", "edit", "tvideo", "ivideo", "vedit", "lipsync", "music", "tts", "remix"):
+        from .catalog import catalog_item
+        found = catalog_item(catalogs, kind, model)
     elif ntype == "model3d":
         found = cat_item(catalogs, kind, model)
     else:
@@ -3232,12 +3231,11 @@ _PRICED_SETTINGS = frozenset(("model", "duration", "resolution", "size", "variat
                               "inputVideoSeconds"))
 
 
-def _wired_setting(node, graph):
-    nid = _nid(node)
-    as_node = Node(nid, _ntype(node), _fields(node))
-    for l in _links(graph):
-        to_node, port = _to(l)
-        if to_node != nid or port not in _PRICED_SETTINGS:
+def _wired_setting(node, wiring):
+    as_node = Node(_nid(node), _ntype(node), _fields(node))
+    for l in wiring.into(node):
+        port = _to(l)[1]
+        if port not in _PRICED_SETTINGS:
             continue
         if (not is_input_port(as_node, port)
                 or (as_node.type == "model3d" and port == "model" and (l.get("from") or {}).get("port") == "text")):
@@ -3289,11 +3287,12 @@ def node_unit_usd(node, catalogs=None, graph=None):
     entries = _entries_by_kind(catalogs).get(kind, {}).get(str(model_id)) if model_id else None
     if not entries:
         return None
-    usd, _guesses = _price_entries(node, kind, model_id, entries, graph)
+    usd, _guesses = _price_entries(node, kind, model_id, entries, _Wiring(graph))
     return usd if _finite(usd) and usd >= 0 else None
 
 
-def estimate_graph_cost(graph, catalogs=None, strict=False):
+def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Optional[Mapping[str, list]] = None,
+                        strict: bool = False) -> Estimate:
     """Sum a graph's per-run forecast.
 
     ``catalogs`` is ``{"chat": [...], "image": [...], "video": [...], "audio": [...],
@@ -3312,6 +3311,7 @@ def estimate_graph_cost(graph, catalogs=None, strict=False):
     catalogs = catalogs or {}
     strict = bool(strict)
     maps = _entries_by_kind(catalogs)
+    wiring = _Wiring(graph)
     usd = 0.0
     priced = unpriced = guessed = 0
     exact = True
@@ -3325,10 +3325,10 @@ def estimate_graph_cost(graph, catalogs=None, strict=False):
         entries = maps.get(kind, {}).get(str(model_id)) if model_id else None
         model = entries[0] if entries else None
         if model is not None:
-            u, guesses = _price_entries(node, kind, model_id, entries, graph)
+            u, guesses = _price_entries(node, kind, model_id, entries, wiring)
             if _runner_finds_another(node, kind, entries, catalogs):
                 guesses.append("the run's catalog checks find another entry for this model, or none")
-            if _wired_setting(node, graph):
+            if _wired_setting(node, wiring):
                 guesses.append("a wire sets this step's settings at run time, which the estimate does not know")
         else:
             u, guesses = None, []

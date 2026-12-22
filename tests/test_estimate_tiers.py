@@ -154,13 +154,11 @@ class TiersTest(unittest.TestCase):
                       links=l9, extra_nodes=sources(l9)).usd, 0.07)    # 0.03 + 8 × 0.005
         l4 = l9[:4]
         self.near(one("edit", "minimax-h3-image", {"prompt": "x"}, links=l4, extra_nodes=sources(l4)).usd, 0.064)
-        # This runner sends every wired source, even past max_input_images, so
-        # each one is priced (the JS runner drops the extras, and its estimate
-        # prices 1.01 here).
+        # Sources past max_input_images are not sent, so they cost nothing.
         cats = {"image": [{"id": "cap", "pricing": {"per_image": {"1024x1024": 0.01}, "extra_reference_image_per_output": 1,
                                                     "included_reference_images": 1},
                            "supported_parameters": {"max_input_images": 2}}]}
-        self.near(one("edit", "cap", {"prompt": "x"}, links=l9, extra_nodes=sources(l9), cats=cats).usd, 8.01)
+        self.near(one("edit", "cap", {"prompt": "x"}, links=l9, extra_nodes=sources(l9), cats=cats).usd, 1.01)
         # A usage-billed edit cannot price what its references add.
         self.assertEqual(one("edit", "gpt-image-2.6-flare", {"prompt": "x", "size": "1k"},
                              links=l1, extra_nodes=sources(l1)).item["basis"], "guess")

@@ -1,11 +1,12 @@
 """Local Render 3D. No provider, public server or model generation."""
 import io
 import os
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from nanoodle import NanoodleError, Workflow, media_from_file
-from nanoodle.render3d import _check_model, _plan, _serve_asset
+from nanoodle.render3d import _browser, _check_model, _serve_asset, render_plan
 from tests import fixture
 from tests._util import tripwire_http
 
@@ -37,6 +38,20 @@ class Render3DTest(unittest.TestCase):
             with self.assertRaisesRegex(NanoodleError, "ffmpeg"):
                 workflow(paid=True).run(settings={"r.mode": "video"})
 
+    def test_chromium_on_the_path_is_found(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = os.path.join(folder, "google-chrome")
+            with open(program, "w", encoding="utf-8") as file:
+                file.write("#!/bin/sh\n")
+            os.chmod(program, 0o755)
+            with patch.dict(os.environ, {"PATH": folder}):
+                os.environ.pop("NANOODLE_CHROME", None)
+                os.environ.pop("CHROME_PATH", None)
+                self.assertEqual(_browser(Mock(chromium=Mock(executable_path="/none"))), program)
+                os.environ["PATH"] = os.path.join(folder, "empty")
+                with self.assertRaises(NanoodleError):
+                    _browser(Mock(chromium=Mock(executable_path="/none")))
+
     def test_only_scene_code_uses_playwright_routes(self):
         # The GLB must stay off Playwright's base64 control channel. Combined
         # with the real render below, this also exercises local file loading.
@@ -61,14 +76,14 @@ class Render3DTest(unittest.TestCase):
             external = ('{"%s":[{"uri":"https://other.invalid/file.png"}]}' % key).encode()
             with self.assertRaisesRegex(NanoodleError, "external assets"):
                 _check_model(external)
-        for invalid in ({"width": "2049"}, {"duration": "inf"}, {"fps": "0"},
+        for invalid in ({"width": "2049"}, {"duration": "11"}, {"fps": "0"},
                         {"width": "301"}, {"fps": 30, "duration": 9}, {"height": 2048, "width": 2048}):
             with self.subTest(invalid=invalid), self.assertRaises(NanoodleError):
-                _plan({"mode": "video", **invalid})
+                render_plan({"mode": "video", **invalid})
 
     def test_plan_article_shots(self):
         for width, height, duration, fps, count in [(720, 720, 6, 24, 144), (1184, 880, 2, 12, 24)]:
-            plan = _plan({"mode": "video", "width": width, "height": height,
+            plan = render_plan({"mode": "video", "width": width, "height": height,
                           "duration": duration, "fps": fps, "isolate": "2", "animClip": "Idle"})
             self.assertEqual(plan[3], count)
             self.assertEqual(plan[0]["isolate"], 2)

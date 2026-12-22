@@ -12,13 +12,11 @@ import json
 import time
 import unittest
 
-from tests._util import tripwire_http
-from nanoodle import Workflow
-from nanoodle.engine import Engine
+from nanoodle import Workflow, billing
 from nanoodle.transport import HttpResponse
 
-cost_from_json = Engine._cost_from_json
-cost_from_headers = Engine._cost_from_headers
+cost_from_json = billing.cost_from_json
+cost_from_headers = billing.cost_from_headers
 
 
 def res(headers=None):
@@ -61,8 +59,7 @@ class CostSanityTest(unittest.TestCase):
         self.assertIsNone(usd_of_headers({"x-nano-cost": "-3"}))
         self.assertEqual(usd_of_headers({"x-cost": "0"}), 0)
         # A bad JSON figure no longer hides a good header figure.
-        engine = Engine("test-key", "https://api.invalid", tripwire_http)
-        usd, _balance = engine._cost_with_headers({"x_nanogpt_pricing": {"costUsd": -1}}, res({"x-cost": "0.02"}))
+        usd, _balance = billing.cost_of({"x_nanogpt_pricing": {"costUsd": -1}}, res({"x-cost": "0.02"}))
         self.assertEqual(usd, 0.02)
 
     def test_cost_not_written_as_a_plain_decimal_is_unknown(self):

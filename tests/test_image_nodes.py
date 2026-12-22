@@ -2,13 +2,26 @@
 sniffing, multi-reference shapes, and the local media-size guards."""
 
 import base64
+import io
 import unittest
+
+from PIL import Image
 
 from tests._util import MockedTest
 from tests.harness import image_response
 
-from nanoodle import RunError
+from nanoodle import NanoodleError, RunError
+from nanoodle.media import make_data_url, parse_data_url
 
+
+
+def png(color, size=(4, 3), mode="RGB"):
+    out = io.BytesIO()
+    Image.new(mode, size, color).save(out, "PNG")
+    return make_data_url(out.getvalue(), "image/png")
+
+
+SOURCE, MASK = png("red"), png("white")
 BIG_DATA_URL = "data:image/png;base64," + "A" * (4_700_000)   # > 4.4MB inline cap
 
 
@@ -56,7 +69,7 @@ class ImageNodeTest(MockedTest):
     def test_missing_model_error_before_network(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "image", "fields": {"prompt": "p"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("pick a model first", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -92,7 +105,7 @@ class ImageNodeTest(MockedTest):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "image",
              "fields": {"model": "custom-civitai", "prompt": "p"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("select an AIR model", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])   # never charged
@@ -102,7 +115,7 @@ class ImageNodeTest(MockedTest):
             {"id": "n1", "type": "image",
              "fields": {"model": "custom-civitai", "prompt": "p",
                         "customCivitaiAir": "urn:air:sdxl:ckpt@1"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("AIR must look like", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -167,7 +180,7 @@ class EditNodeTest(MockedTest):
     def test_no_image_input_errors(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "edit", "fields": {"model": "m", "prompt": "p"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no image input", str(ctx.exception))
 
@@ -177,7 +190,7 @@ class EditNodeTest(MockedTest):
             {"id": "n2", "type": "edit", "fields": {"model": "nano-banana-2", "prompt": ""}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "image"},
                       "to": {"node": "n2", "port": "image"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no edit instruction", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -220,7 +233,7 @@ class EditInputRoleTest(MockedTest):
         return self.wf_dict({"nodes": nodes, "links": links})
 
     def test_missing_garment_is_refused_before_any_paid_call(self):
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             self._wf(["image"]).run()
         self.assertIn("flux-pro/v1/vto needs 2 images: person (image), garment (image2)"
                       " — 1 wired (missing: garment)", str(ctx.exception))
@@ -229,7 +242,7 @@ class EditInputRoleTest(MockedTest):
     def test_only_image2_wired_is_refused_not_silently_promoted(self):
         # _collect_ports compacts, so the garment would land in the person slot and buy a
         # silently wrong (but charged) result — the guard reads the RAW port keys instead.
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             self._wf(["image2"]).run()
         self.assertIn("missing: person", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -285,8 +298,8 @@ class ExtraImagesSurfaceTest(MockedTest):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "inpaint",
              "fields": {"model": "higgsfield-soul", "prompt": "a hat",
-                        "image": "data:image/png;base64,SRC=",
-                        "mask": "data:image/png;base64,MASK="}}]})
+                        "image": SOURCE,
+                        "mask": MASK}}]})
         events = []
         result = wf.run(on_progress=events.append)
         self.assertEqual([e for e in events if e["type"] == "node-note"], [])
@@ -306,24 +319,28 @@ class ExtraImagesSurfaceTest(MockedTest):
 
 
 class InpaintNodeTest(MockedTest):
+    def assert_white_mask(self, url, size=(4, 3)):
+        image = Image.open(io.BytesIO(parse_data_url(url)[1]))
+        self.assertEqual((image.format, image.size, image.getextrema()), ("PNG", size, ((255, 255),) * 3))
+
     def test_field_source_and_mask_pass_through(self):
         self.mock.script("POST", "/v1/images/generations", image_response(urls=["https://x/o.png"]))
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "inpaint",
              "fields": {"model": "m", "prompt": "a hat",
-                        "image": "data:image/png;base64,SRC=",
-                        "mask": "data:image/png;base64,MASK="}}]})
+                        "image": SOURCE,
+                        "mask": MASK}}]})
         wf.run()
         req = self.mock.requests_to("/v1/images/generations")[0]
-        self.assertEqual(req.json["imageDataUrl"], "data:image/png;base64,SRC=")
-        self.assertEqual(req.json["maskDataUrl"], "data:image/png;base64,MASK=")
+        self.assertEqual(req.json["imageDataUrl"], SOURCE)
+        self.assert_white_mask(req.json["maskDataUrl"])
         self.assertEqual(req.json["prompt"], "a hat")
 
     def test_wired_source_and_mask_win_over_fields(self):
         self.mock.script("POST", "/v1/images/generations", image_response(urls=["https://x/o.png"]))
         wf = self.wf_dict({"nodes": [
-            {"id": "n1", "type": "upload", "fields": {"image": "data:image/png;base64,WSRC"}},
-            {"id": "n2", "type": "upload", "fields": {"image": "data:image/png;base64,WMASK"}},
+            {"id": "n1", "type": "upload", "fields": {"image": SOURCE}},
+            {"id": "n2", "type": "upload", "fields": {"image": MASK}},
             {"id": "n3", "type": "inpaint",
              "fields": {"model": "m", "prompt": "p",
                         "image": "data:image/png;base64,STALE",
@@ -334,14 +351,14 @@ class InpaintNodeTest(MockedTest):
         ]})
         wf.run()
         req = self.mock.requests_to("/v1/images/generations")[0]
-        self.assertEqual(req.json["imageDataUrl"], "data:image/png;base64,WSRC")
-        self.assertEqual(req.json["maskDataUrl"], "data:image/png;base64,WMASK")
+        self.assertEqual(req.json["imageDataUrl"], SOURCE)
+        self.assert_white_mask(req.json["maskDataUrl"])
 
     def test_missing_mask_is_upfront_named_error(self):
         # image wired, mask not: the mask is a required derived input -> named upfront
         from nanoodle import NanoodleError
         wf = self.wf_dict({"nodes": [
-            {"id": "n1", "type": "upload", "fields": {"image": "data:image/png;base64,AAA="}},
+            {"id": "n1", "type": "upload", "fields": {"image": SOURCE}},
             {"id": "n2", "type": "inpaint", "fields": {"model": "m", "prompt": "p"}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "image"},
                       "to": {"node": "n2", "port": "image"}}]})
@@ -357,11 +374,11 @@ class InpaintNodeTest(MockedTest):
         self.mock.script("POST", "/v1/images/generations", image_response(urls=["https://x/o.png"]))
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "inpaint", "fields": {"model": "m", "prompt": "p"}}]})
-        wf.run({"n1.image": "data:image/png;base64,SRC=",
-                "n1.mask": "data:image/png;base64,MASK="})
+        wf.run({"n1.image": SOURCE,
+                "n1.mask": MASK})
         req = self.mock.requests_to("/v1/images/generations")[0]
-        self.assertEqual(req.json["imageDataUrl"], "data:image/png;base64,SRC=")
-        self.assertEqual(req.json["maskDataUrl"], "data:image/png;base64,MASK=")
+        self.assertEqual(req.json["imageDataUrl"], SOURCE)
+        self.assert_white_mask(req.json["maskDataUrl"])
 
     def test_neither_wired_nothing_baked_is_upfront_missing_error(self):
         from nanoodle import NanoodleError
@@ -376,13 +393,13 @@ class InpaintNodeTest(MockedTest):
     def test_mask_supplied_as_run_input(self):
         self.mock.script("POST", "/v1/images/generations", image_response(urls=["https://x/o.png"]))
         wf = self.wf_dict({"nodes": [
-            {"id": "n1", "type": "upload", "fields": {"image": "data:image/png;base64,AAA="}},
+            {"id": "n1", "type": "upload", "fields": {"image": SOURCE}},
             {"id": "n2", "type": "inpaint", "fields": {"model": "m", "prompt": "p"}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "image"},
                       "to": {"node": "n2", "port": "image"}}]})
-        wf.run({"Mask (white = repaint)": "data:image/png;base64,RUNMASK"})
+        wf.run({"Mask (white = repaint)": MASK})
         req = self.mock.requests_to("/v1/images/generations")[0]
-        self.assertEqual(req.json["maskDataUrl"], "data:image/png;base64,RUNMASK")
+        self.assert_white_mask(req.json["maskDataUrl"])
 
 
 class LoraParamsTest(MockedTest):
@@ -432,7 +449,7 @@ class LoraParamsTest(MockedTest):
         wf = self.wf_dict({"nodes": [{"id": "n1", "type": "image",
                                       "fields": {"model": "flux-lora", "prompt": "p",
                                                  "loraUrl": "https://civitai.com/models/9"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("CivitAI links", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])

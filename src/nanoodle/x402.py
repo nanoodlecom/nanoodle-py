@@ -15,8 +15,10 @@ import math
 import re
 import urllib.parse
 from datetime import datetime, timezone
+from typing import Any, Optional
 
 from .errors import NanoodleError
+from .http_pool import origin_of
 
 _NANO_ADDR_RE = re.compile(r"^nano_[a-z0-9]+$")
 _RESULT_KEYS = ("choices", "data", "output", "runId", "url", "audioUrl", "transcription", "text")
@@ -50,7 +52,7 @@ def _to_ms(v):
         return None
 
 
-def parse_nano_invoice(body, base_url):
+def parse_nano_invoice(body: Any, base_url: str) -> Optional[dict[str, Any]]:
     """Pull the Nano payment option out of a 402 response body.
 
     Looks in the x402-standard ``accepts`` array first, then the NanoGPT
@@ -75,7 +77,14 @@ def parse_nano_invoice(body, base_url):
     payment_id = nano.get("paymentId") or (pay or {}).get("paymentId")
 
     def _abs(u):
-        return urllib.parse.urljoin(base_url + "/", u) if u else None
+        """An http(s) address or None: a deposit must not be sent for one nobody can ask."""
+        try:
+            url = urllib.parse.urljoin(base_url + "/", u) if isinstance(u, str) and u else ""
+        except ValueError:
+            return None
+        if origin_of(url) is None or "@" in urllib.parse.urlsplit(url).netloc:
+            return None
+        return url
 
     amount_raw = str(nano.get("maxAmountRequired") or nano.get("amount") or "")
     usd = nano.get("maxAmountRequiredUSD", nano.get("amountUsd", (pay or {}).get("amountUsd")))

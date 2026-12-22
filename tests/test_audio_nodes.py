@@ -8,7 +8,7 @@ import unittest
 from tests._util import FAST, MockedTest
 from tests.harness import binary_response
 
-from nanoodle import MediaRef, RunError
+from nanoodle import MediaRef, NanoodleError, RunError
 
 
 class TtsTest(MockedTest):
@@ -74,9 +74,10 @@ class TtsTest(MockedTest):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "tts",
              "fields": {"model": "m", "prompt": "x", "extraJson": "{nope"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
-        self.assertIn("advanced params: invalid JSON", str(ctx.exception))
+        self.assertIn("extraJson must be a JSON object", str(ctx.exception))
+        self.assertEqual(ctx.exception.code, "invalid-setting")
         self.assertEqual(self.mock.requests, [])
 
 
@@ -335,7 +336,7 @@ class RemixTest(MockedTest):
     def test_missing_audio_source_errors(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "remix", "fields": {"model": "m", "prompt": "p"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no audio", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -347,8 +348,9 @@ class RemixTest(MockedTest):
             {"id": "n2", "type": "remix", "fields": {"model": "m", "prompt": "p"}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "audio"},
                       "to": {"node": "n2", "port": "audio"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:       # before the run, so not a RunError
             wf.run()
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("body-too-large", "n2"))
         self.assertIn("too large", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
 

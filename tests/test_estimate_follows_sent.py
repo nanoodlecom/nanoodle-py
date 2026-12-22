@@ -182,13 +182,12 @@ class EstimateFollowsSentTest(unittest.TestCase):
         p = priced(music, cats)
         self.assertIsNone(p["strict"]["usd"])
         self.assertTrue(has(p, "catalog checks"), "; ".join(p["loose"]["guesses"]))
-        # A video step's checks do the same: with no entry, the runner sends every
-        # dim the step sets, a resolution the entry does not list too.
+        # A video step's checks do the same: with no entry, no resolution goes out.
         params = {"parameters": {"duration": {"type": "integer"}}}
         res = {"per_second_by_resolution": {"480p": 0.05, "1080p": 0.2}, "default_resolution": "1080p"}
         tv = {"id": "v", "type": "tvideo", "fields": {"model": "7", "prompt": "x", "resolution": "480p", "duration": "5"}}
         numbered = {"video": [{"id": 7, "supported_parameters": params, "pricing": res}]}
-        self.assertEqual(sent_body(tv, numbered)["resolution"], "480p")
+        self.assertNotIn("resolution", sent_body(tv, numbered))
         self.assertIsNone(priced(tv, numbered)["strict"]["usd"])
         # Listed under the id the step names, both are the catalog's price: the provider's default resolution.
         named = {"video": [{"id": "7", "supported_parameters": params, "pricing": res}]}
@@ -218,9 +217,9 @@ class EstimateFollowsSentTest(unittest.TestCase):
             self.near(p["loose"]["usd"], usd, extra)
         # The same length as the step's own is the same request.
         self.loose_only(priced(node('{"duration":30}'), cats), 0.30)
-        # A list of pairs sets keys the same way (the runner merges it with dict.update).
-        self.assertEqual(sent_body(node('[["duration",300]]'), cats)["duration"], 300)
-        self.near(priced(node('[["duration",300]]'), cats)["loose"]["usd"], 3.00)
+        # Anything but an object stops the run before it sends.
+        self.assertIsNone(sent_body(node('[["duration",300]]'), cats))
+        self.near(priced(node('[["duration",300]]'), cats)["loose"]["usd"], 0.30)
         # A Speech step never sends its own length; one in extraJson goes out and is a guess where the price follows it.
         tts = {"audio": [{"id": "x/tts-seconds", "pricing": {"per_second": 0.01, "default_duration": 20}}]}
 
@@ -400,7 +399,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
         # Without a LoRA row the catalog's own price stands.
         self.assertEqual(priced(node_with(im, loras=[]), images)["strict"]["basis"], "catalog")
         # A model this runner sends no LoRA rows to: the rows cost nothing.
-        edit = {"id": "e", "type": "edit", "fields": {"model": "minimax-h3/image-edit", "prompt": "x", "size": "1k",
+        edit = {"id": "e", "type": "edit", "fields": {"model": "flux-2-flex", "prompt": "x", "size": "1k",
                                                       "loras": [{"url": lora}]}}
         self.assertNotIn("lora_url_1", sent_body(edit, FIXTURE, {"image": PNG_DATA_URL}))
         self.assertEqual(priced(edit, FIXTURE)["strict"]["basis"], "catalog")
@@ -420,12 +419,12 @@ class EstimateFollowsSentTest(unittest.TestCase):
 
         def wire(*ports):
             return [{"from": {"node": "u", "port": "image"}, "to": {"node": "n", "port": p}} for p in ports]
-        # A model whose entry takes text only: the wired image stays home.
+        # A model whose entry takes text only: the run refuses the wired image, so nothing is sent.
         text_only = {"model3d": [{"id": "m/text", "modalities": ["text"],
                                   "pricing": {"per_run": 0.48, "per_run_by_variant": by, "default_variant": "text:standard"}}]}
         t = {"id": "n", "type": "model3d", "fields": {"model": "m/text", "prompt": "a chair"}}
         tb = sent_body(t, text_only, {"image": PNG_DATA_URL})
-        self.assertFalse("imageDataUrl" in tb or "image_url" in tb)
+        self.assertIsNone(tb)
         tp = priced(t, text_only, wire("image"), [src])
         self.assertIsNone(tp["strict"]["usd"])
         self.near(tp["loose"]["usd"], 0.6)   # never below what was quoted for the wired image
@@ -709,7 +708,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
         self.near(listed["strict"]["usd"], 1.0)
 
     def test_a_3d_input_with_no_price_of_its_own_is_still_priced_at_least_at_the_run_price(self):
-        # A text row only: a model that takes text only leaves the wired image home,
+        # A text row only: the run refuses a wired image for a model that takes text only,
         # and the image has no row, so the run price stands where it is dearer.
         pricing = {"per_run": 0.8, "per_run_by_variant": {"text:standard": 0.4}, "default_variant": "text:standard"}
         src = {"id": "u", "type": "upload", "fields": {"image": PNG_DATA_URL}}
@@ -717,7 +716,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
         n = {"id": "n", "type": "model3d", "fields": {"model": "m/rows", "prompt": "a chair"}}
         text_only = {"model3d": [{"id": "m/rows", "modalities": ["text"], "pricing": pricing}]}
         body = sent_body(n, text_only, {"image": PNG_DATA_URL})
-        self.assertNotIn("imageDataUrl", body)
+        self.assertIsNone(body)
         text = priced(n, text_only, link, [src])
         self.assertIsNone(text["strict"]["usd"])
         self.assertEqual(text["loose"]["basis"], "guess")
@@ -840,8 +839,12 @@ class EstimateFollowsSentTest(unittest.TestCase):
         self.loose_only(priced(song("x/prompt-to-song", {"input": long}), chars("x/prompt-to-song")), 0.0005)
         # Text such a model does send in place of the step's prompt stays a guess, and
         # so does any text key sent to another model.
-        for model, key in (("x/prompt-to-song", "prompt"), ("m/yue2-3b/text-to-music", "input"),
-                           ("m/yue2-3b/text-to-music", "prompt"), ("m/yue2-3b/text-to-music", "style")):
+        # Yue2 takes its text as style, and gets neither of the other two.
+        yue = "m/yue2-3b/text-to-music"
+        for key in ("input", "prompt"):
+            self.assertNotIn(key, sent_body(song(yue, {key: long}), chars(yue)))
+            self.loose_only(priced(song(yue, {key: long}), chars(yue)), 0.0005)
+        for model, key in (("x/prompt-to-song", "prompt"), (yue, "style")):
             what = "%s %s" % (model, key)
             self.assertEqual(len(sent_body(song(model, {key: long}), chars(model))[key]), len(long), what)
             p = priced(song(model, {key: long}), chars(model))

@@ -1,0 +1,97 @@
+"""Trimming WAV files and joining matching MP4 clips. Neither needs ffmpeg."""
+
+import array
+import math
+import os
+import shutil
+import struct
+import subprocess
+import unittest
+from unittest import mock
+
+from tests import fixture
+
+from nanoodle import MediaRef, NanoodleError
+from nanoodle import mp4cat, wav
+from nanoodle.local_media import concat_videos, trim_audio_to_wav
+from nanoodle.media import make_data_url, media_from_file
+
+
+def tone(seconds, rate=48000, channels=2, claimed=None):
+    samples = array.array("h", (round(12000 * math.sin(2 * math.pi * 440 * (i // channels) / rate))
+                                for i in range(int(seconds * rate) * channels)))
+    raw = samples.tobytes()
+    size = len(raw) if claimed is None else claimed
+    return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + size & 0xFFFFFFFF, b"WAVE", b"fmt ", 16, 1, channels, rate,
+                       rate * channels * 2, channels * 2, 16, b"data", size) + raw
+
+
+def samples_of(data):
+    return array.array("h", data[44:])
+
+
+class WavTest(unittest.TestCase):
+    def test_a_piece_without_ffmpeg(self):
+        with mock.patch("nanoodle.local_media.shutil.which", return_value=None):
+            url = trim_audio_to_wav(make_data_url(tone(2), "audio/wav"), "0.5", "1")
+        data = MediaRef(url).bytes()
+        self.assertEqual(struct.unpack_from("<HHI", data, 20), (1, 1, 16000))
+        samples = samples_of(data)
+        self.assertEqual(len(samples), 16000)
+        self.assertAlmostEqual(max(samples), 12000, delta=200)
+        rising = sum(a < 0 <= b for a, b in zip(samples, samples[1:]))
+        self.assertAlmostEqual(rising, 440, delta=1)
+
+    def test_lengths(self):
+        clip = tone(3, rate=8000, channels=1)
+        for start, length, default, seconds in ((0, 0, None, 3), (1, 0, None, 2), (0, 0, 2, 2), (2.5, 9, None, .5)):
+            with self.subTest(start=start, length=length, default=default):
+                self.assertEqual(len(samples_of(wav.cut(clip, start, length, 8000, default))), seconds * 8000)
+
+    def test_a_header_that_claims_too_much(self):
+        self.assertEqual(len(samples_of(wav.cut(tone(1, 8000, 1, claimed=0xFFFFFFFF), 0, 0, 8000))), 8000)
+
+    def test_start_past_the_end(self):
+        with self.assertRaisesRegex(NanoodleError, r"\(9s\) is past the end of this clip, which is only 1\.0s") as ctx:
+            wav.cut(tone(1, 8000, 1), 9, 1, 8000)
+        self.assertEqual(ctx.exception.code, "media-failed")
+
+    def test_other_files_are_left_to_ffmpeg(self):
+        self.assertIsNone(wav.cut(b"ID3\x04", 0, 1, 16000))
+        compressed = bytearray(tone(1, 8000, 1))
+        compressed[20] = 17
+        self.assertIsNone(wav.cut(bytes(compressed), 0, 1, 16000))
+
+    def test_a_stop_is_noticed_within_a_long_clip(self):
+        check = mock.Mock(side_effect=[None, None, NanoodleError("stop", code="cancelled")])
+        with self.assertRaisesRegex(NanoodleError, "stop"):
+            wav.cut(tone(20, 16000, 1), 0, 0, 16000, None, check)
+
+
+class Mp4JoinTest(unittest.TestCase):
+    def clip(self, name):
+        return media_from_file(fixture(os.path.join("media", name + ".mp4")))
+
+    def test_matching_clips_without_ffmpeg(self):
+        with mock.patch("nanoodle.local_media.shutil.which", return_value=None):
+            joined = MediaRef(concat_videos([self.clip("clipA"), self.clip("clipB")], dedup=False)).bytes()
+        self.assertGreater(len(joined), 20000)
+        if shutil.which("ffprobe"):
+            said = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries",
+                                   "stream=nb_read_frames,duration", "-of", "csv=p=0", "pipe:0"],
+                                  input=joined, capture_output=True, check=True)
+            self.assertEqual(said.stderr, b"")
+            picture, sound = (line.split(",") for line in said.stdout.decode().split())
+            self.assertEqual((float(picture[0]), picture[1]), (2, "50"))
+            self.assertAlmostEqual(float(sound[0]), 2, delta=.05)
+
+    def test_doubt_is_left_to_ffmpeg(self):
+        a, other, silent = (self.clip(name).bytes() for name in ("clipA", "clipC", "clipSilent"))
+        for name, clips in (("other size", [a, other]), ("no sound", [a, silent]), ("cut off", [a, a[:-4000]]),
+                            ("not MP4", [a, b"nothing"]), ("empty", [a, b""])):
+            with self.subTest(name):
+                self.assertIsNone(mp4cat.join(clips))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,8 +5,8 @@ tells the agent when to use the workflow, what input to supply and what
 result to return. Start with a free greeting so you can check the whole
 process before adding paid models.
 
-Use Python 3.11 or later. Install the package with `python -m pip install nanoodle`. It includes Pillow as a dependency. See the
-[installation guide](../README.md#install) for source builds.
+Use Python 3.11 or newer. Install the package with `python -m pip install nanoodle`. See the
+[installation guide](https://github.com/nanoodlecom/nanoodle-py#install) for source builds.
 
 ## 1. Save a small workflow
 
@@ -66,8 +66,8 @@ expected outputs from [the inspection results](SPEC-io.md).
 
 ## 5. Adapt the poster example
 
-[Read the poster skill](../examples/agent-skill/poster-generator/SKILL.md) and
-[its workflow](../examples/agent-skill/poster-generator/workflows/poster.noodle-graph.json). The graph uses a text model to turn
+[Read the poster skill](https://github.com/nanoodlecom/nanoodle-py/blob/main/examples/agent-skill/poster-generator/SKILL.md) and
+[its workflow](https://github.com/nanoodlecom/nanoodle-py/blob/main/examples/agent-skill/poster-generator/workflows/poster.noodle-graph.json). The graph uses a text model to turn
 an idea into a prompt, then an image model to paint it. To install the
 example with the [skills CLI](https://github.com/vercel-labs/skills), use
 a terminal with Node.js and npm. The first command lists the skills and

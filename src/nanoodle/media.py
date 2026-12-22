@@ -2,11 +2,15 @@
 
 import base64
 import binascii
+import builtins
 import os
 import re
 import tempfile
+from collections.abc import Callable
+from typing import Optional, Union
 
 from .errors import NanoodleError
+from .unset import js_trim
 
 # NanoGPT's edge (Vercel) rejects request bodies over ~4.5 MB; media rides inline
 # as base64 data: URLs (there is no upload endpoint), so guard locally with a
@@ -15,6 +19,8 @@ from .errors import NanoodleError
 MEDIA_INLINE_MAX = int(4.4 * 1024 * 1024)
 # Transcribe uploads raw bytes (multipart) — its cap is on the byte size.
 TRANSCRIBE_MAX_BYTES = int(3.5 * 1024 * 1024)
+
+GENERIC_MIMES = ("application/octet-stream", "binary/octet-stream")
 
 MODEL_FILE_MIMES = {".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".ply": "model/ply"}
 
@@ -53,13 +59,13 @@ def sniff_mime(data, default="application/octet-stream"):
         return "image/png"
     if data[:2] == b"\xff\xd8":
         return "image/jpeg"
-    if data[:6] in (b"GIF87a", b"GIF89a"):
+    if data[:4] == b"GIF8":
         return "image/gif"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return "audio/wav"
-    if data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+    if data[:3] == b"ID3" or (len(data) > 1 and data[0] == 0xff and data[1] & 0xe0 == 0xe0):
         return "audio/mpeg"
     if data[:4] == b"OggS":
         return "audio/ogg"
@@ -102,9 +108,30 @@ def make_data_url(data, mime=None):
     return "data:%s;base64,%s" % (mime, base64.b64encode(data).decode("ascii"))
 
 
+def is_media_link(value):
+    """Whether text is a link to a file or the file itself."""
+    return re.match(r"(?:https?|data|blob):", js_trim(value), re.I) is not None
+
+
+def is_data_url(url):
+    return isinstance(url, str) and url[:5].lower() == "data:"
+
+
+def media_type(content_type):
+    """The bare media type of a Content-Type header; None when missing or generic,
+    so that the bytes themselves are looked at instead."""
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    return None if mime in ("", *GENERIC_MIMES) else mime
+
+
+def is_page_type(mime):
+    """A web page or a JSON message: what a server sends when it has no file to give."""
+    return mime in ("text/html", "application/xhtml+xml", "application/json", "text/json")
+
+
 def parse_data_url(url):
     """data:[mime][;base64],payload -> (mime, bytes)."""
-    if not url.startswith("data:"):
+    if not is_data_url(url):
         raise NanoodleError("not a data: URL")
     head, _, payload = url.partition(",")
     meta = head[5:]
@@ -115,9 +142,21 @@ def parse_data_url(url):
         except (binascii.Error, ValueError) as e:
             raise NanoodleError("invalid base64 in data: URL (%s)" % e)
     else:
-        from urllib.parse import unquote
-        data = unquote(payload).encode("utf-8")
+        from urllib.parse import unquote_to_bytes
+        data = unquote_to_bytes(payload)
     return mime, data
+
+
+def media_bytes(url, fetcher=None):
+    """The bytes of a MediaRef, or of a data: or http(s) URL. ``fetcher(url)`` downloads."""
+    url = as_url(url)
+    if is_data_url(url):
+        return parse_data_url(url)[1]
+    if isinstance(url, str) and re.match("https?://", url, re.I):
+        if fetcher is None:
+            raise NanoodleError("can't download media: no fetcher available")
+        return fetcher(url)
+    raise NanoodleError("media must be a data: or http(s) URL", code="invalid-input")
 
 
 def _write_atomic(path, data):
@@ -145,7 +184,8 @@ class MediaRef(object):
     the payload; ``ref.save(path)`` writes it to disk.
     """
 
-    def __init__(self, url, mime=None, fetcher=None, downloader=None):
+    def __init__(self, url: str, mime: Optional[str] = None, fetcher: Optional[Callable] = None,
+                 downloader: Optional[Callable] = None) -> None:
         self.url = url
         self._fetcher = fetcher  # callable(url) -> (bytes, content_type) for https
         # callable(url, path) -> content_type for https: streams to disk with
@@ -153,13 +193,14 @@ class MediaRef(object):
         # it over the in-memory fetcher so a large or flaky download never
         # hinges on a single whole-body read.
         self._downloader = downloader
-        if mime is None and url.startswith("data:"):
+        if mime is None and is_data_url(url):
             head = url[5:].split(",", 1)[0]
             mime = head.split(";")[0] or None
         self.mime = mime
 
-    def bytes(self):
-        if self.url.startswith("data:"):
+    def bytes(self) -> builtins.bytes:
+        """The content, decoded or downloaded into memory."""
+        if is_data_url(self.url):
             _, data = parse_data_url(self.url)
             return data
         if self._fetcher is None:
@@ -169,8 +210,9 @@ class MediaRef(object):
             self.mime = ctype.split(";")[0].strip() or None
         return data
 
-    def save(self, path):
-        if self.url.startswith("data:"):
+    def save(self, path: Union[str, os.PathLike]) -> Union[str, os.PathLike]:
+        """Write the content to ``path``, replacing a file there, and return ``path``."""
+        if is_data_url(self.url):
             _, data = parse_data_url(self.url)
             return _write_atomic(path, data)
         if self._downloader is not None:
@@ -180,11 +222,12 @@ class MediaRef(object):
             return path
         return _write_atomic(path, self.bytes())
 
-    def suggested_extension(self):
-        mime = self.mime or (sniff_mime(self.bytes()) if self.url.startswith("data:") else None)
+    def suggested_extension(self) -> str:
+        """A file extension for the content without the dot, "bin" when unknown."""
+        mime = self.mime or (sniff_mime(self.bytes()) if is_data_url(self.url) else None)
         return _MIME_EXT.get((mime or "").split(";")[0].strip().lower(), "bin")
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.url
 
     def __repr__(self):
@@ -204,11 +247,19 @@ class MediaRef(object):
         return hash(self.url)
 
 
-def media_from_file(path, mime=None):
+def as_url(value):
+    """The URL of a media value, given as text or as a MediaRef."""
+    return value.url if isinstance(value, MediaRef) else value
+
+
+def media_from_file(path: Union[str, os.PathLike], mime: Optional[str] = None) -> MediaRef:
     """Read a local file into a MediaRef with an inline data: URL."""
     with open(path, "rb") as f:
         data = f.read()
     if mime is None:
-        ext = os.path.splitext(path)[1].lower()
-        mime = _EXT_MIME.get(ext) or sniff_mime(data)
+        # A name can say which video or 3D format it is where the bytes cannot, but a picture
+        # saved as photo.txt is still a picture.
+        mime = _EXT_MIME.get(os.path.splitext(path)[1].lower()) or ""
+        if not mime.startswith(("image/", "audio/", "video/", "model/")):
+            mime = sniff_mime(data)
     return MediaRef(make_data_url(data, mime), mime=mime)
