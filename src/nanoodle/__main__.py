@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import sys
 import tempfile
 import threading
@@ -289,8 +290,18 @@ def _print_prerun_failure_json(wf, exc):
     return 1
 
 
-def _report_interrupted(wf, finished, as_json):
-    """Ctrl-C stopped the run. Say so plainly, with what the finished steps cost.
+def _interrupted(error):
+    return "interrupted (%s)" % (str(error) or "Ctrl-C")
+
+
+def _on_sigterm(signum, frame):
+    """Take the way out that Ctrl-C takes: stop the steps, clean up and still say what was paid."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)     # a second one must not cut the report short
+    raise KeyboardInterrupt("SIGTERM")
+
+
+def _report_interrupted(wf, finished, as_json, error):
+    """Ctrl-C or SIGTERM stopped the run. Say so plainly, with what the finished steps cost.
 
     wf.run() raises KeyboardInterrupt with no RunResult, so the report comes
     from the progress events. A step still in flight may have been charged
@@ -298,8 +309,8 @@ def _report_interrupted(wf, finished, as_json):
     """
     known = [n["costUsd"] for n in finished.values() if isinstance(n.get("costUsd"), (int, float))]
     usd = float(sum(known))
-    message = ("interrupted (Ctrl-C) — steps already sent may still be billed and "
-               "may still finish on NanoGPT's side")
+    message = _interrupted(error) + (" — steps already sent may still be billed and "
+                                     "may still finish on NanoGPT's side")
     if as_json:
         try:
             outputs = dict.fromkeys(o.key for o in wf.outputs)
@@ -394,7 +405,7 @@ def cmd_run(args):
         kind = evt["type"]
         if kind == "node-start":
             finished.setdefault(evt["node_id"], {
-                "status": "error", "error": "interrupted (Ctrl-C) while this step was running",
+                "status": "error", "error": "interrupted while this step was running",
                 "costUsd": None, "ms": None})
         elif kind in ("node-done", "node-error", "node-gated", "node-skipped"):
             status = {"node-done": "done", "node-error": "error",
@@ -450,8 +461,8 @@ def cmd_run(args):
         if not args.json:
             raise
         return _print_prerun_failure_json(wf, e)
-    except KeyboardInterrupt:
-        return _report_interrupted(wf, finished, args.json)
+    except KeyboardInterrupt as e:
+        return _report_interrupted(wf, finished, args.json, e)
 
     friendly = [o.key for o in wf.outputs]
     videos = _sprite_videos(result, wf.outputs)
@@ -616,10 +627,16 @@ get the JSON file. Inspect each workflow before running paid model steps.""",
         else:
             print("error: %s" % e, file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        print("error: interrupted (Ctrl-C)", file=sys.stderr)
+    except KeyboardInterrupt as e:
+        print("error: %s" % _interrupted(e), file=sys.stderr)
         return 130
 
 
-if __name__ == "__main__":
+def program():
+    """The command: main() in a process of its own."""
+    signal.signal(signal.SIGTERM, _on_sigterm)
     sys.exit(main())
+
+
+if __name__ == "__main__":
+    program()

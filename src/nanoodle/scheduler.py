@@ -11,7 +11,7 @@ import math
 import queue
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 
 from .branches import plan_branches
 from .decide import DecideGateClosed
@@ -32,6 +32,9 @@ DEFAULT_MAX_CONCURRENCY = 32
 _FOLLOW_ON = ("upstream-failed", "inputs-skipped")
 # How often a caller's cancel object is looked at while steps are running.
 _CANCEL_POLL_S = 0.05
+# A stopped local step ends its ffmpeg and removes its files within a moment. Wait this
+# long for it, so that nothing is left behind if the program exits right after the run.
+_LOCAL_STOP_S = 2.0
 
 
 class _DaemonPool(object):
@@ -161,13 +164,14 @@ def _note_payment(run, payment):
 class _Step(object):
     """One step ready to run: its inputs are settled, whatever slot it still waits for."""
 
-    __slots__ = ("node", "inputs", "limit_ms", "deadline")
+    __slots__ = ("node", "inputs", "limit_ms", "deadline", "future")
 
     def __init__(self, node, inputs, limit_ms):
         self.node = node
         self.inputs = inputs
         self.limit_ms = limit_ms
-        self.deadline = None      # set when it starts
+        self.deadline = None      # set when it starts, like the future
+        self.future = None
 
 
 class GraphRun(object):
@@ -204,6 +208,7 @@ class GraphRun(object):
         self.in_flight = {}       # node id -> _Step
         self.finished = queue.SimpleQueue()   # (node id, future)
         self.abandoned = False    # a worker was left behind: do not wait for its thread
+        self.stopping = []        # futures of local steps that were given up on
 
         # Reports come from workers too.
         self.lock = threading.Lock()
@@ -243,6 +248,7 @@ class GraphRun(object):
                 self.closed = True
             # after a timeout, do NOT block on in-flight steps — return the
             # timed-out result promptly and let the threads drain in background
+            wait(self.stopping, timeout=_LOCAL_STOP_S)
             pool.shutdown(wait=not self.abandoned)
         result, failure = self._result()
         if failure is not None:
@@ -309,8 +315,10 @@ class GraphRun(object):
 
     def _give_up(self, nid, error):
         """Fail a step whose worker is still busy; what it returns later is discarded."""
-        del self.in_flight[nid]
+        step = self.in_flight.pop(nid)
         self.abandoned = True
+        if not NODE_TYPES[step.node.type].get("network"):
+            self.stopping.append(step.future)
         # A deposit the wallet already sent must stay traceable. The worker that sent
         # it is abandoned and its exception reaches nobody, so name the payment here.
         run = self.runs[nid]
@@ -392,7 +400,8 @@ class GraphRun(object):
             step.deadline = time.monotonic() + step.limit_ms / 1000.0
         nid = step.node.id
         self.in_flight[nid] = step
-        pool.submit(self._work, nid, step).add_done_callback(lambda future: self.finished.put((nid, future)))
+        step.future = pool.submit(self._work, nid, step)
+        step.future.add_done_callback(lambda future: self.finished.put((nid, future)))
 
     def _finish(self, nid, future):
         run = self.runs[nid]
@@ -465,7 +474,11 @@ class GraphRun(object):
                 raise
             except NanoodleError as error:
                 learned = learn_prompt_cap(self.prompt_caps, node, str(error))
-                engine.check_cancel()    # out of time or stopped: that is the reason, not its symptom
+                # Out of time or stopped: that is the reason, not its symptom. The caller's own
+                # object is asked too, for Ctrl-C also ends an ffmpeg before this run has noticed.
+                engine.check_cancel()
+                if self.cancel is not None and self.cancel.is_set():
+                    raise NodeCancelled("run cancelled") from None
                 if learned:
                     # A prompt-length rejection is free (nothing was generated) and, once
                     # banked, preventable: the next run fits the prompt before sending. Say

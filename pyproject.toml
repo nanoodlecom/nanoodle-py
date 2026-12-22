@@ -48,7 +48,7 @@ Documentation = "https://github.com/nanoodlecom/nanoodle-py#readme"
 Issues = "https://github.com/nanoodlecom/nanoodle-py/issues"
 
 [project.scripts]
-nanoodle-py = "nanoodle.__main__:main"
+nanoodle-py = "nanoodle.__main__:program"
 
 [tool.setuptools.packages.find]
 where = ["src"]
