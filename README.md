@@ -188,11 +188,28 @@ stays fetchable after it: `result["Image"].save("out.png")` works once the
 deadline has passed, and works for a lane that finished while another lane
 timed out.
 
-`run()` raises `RunError` when an output (sink) node fails — `error.result`
-still has partial results, per-node statuses, and cost so far. Failures in
-lanes no output depends on only appear in `result.errors`. Unknown/unsupported
-node types, missing required inputs, bad keys, and a missing API key all fail
-**before** anything is spent.
+`timeout_ms=` is the same limit in milliseconds, where `0` means none, as in the other
+nanoodle executors. A step can have its own limit in its saved `timeoutMs` field; the step
+then fails with code `timeout` and the rest of the run goes on.
+
+`cancel=` takes a `threading.Event`. Setting it from another thread ends the run promptly,
+with everything already paid for on the error's `.result`. A `KeyboardInterrupt` carries the
+same `.result`. `max_concurrency=` (32) is how many steps may be in flight at once.
+
+`run()` raises `RunError` when an output (sink) node fails or the run is stopped.
+`error.result` still has partial results, per-node statuses, and cost so far. Failures in
+lanes no output depends on only appear in `result.errors`, in the graph's order. A step
+saved with `onError: "skip"` does not end the run when it fails: its status is `skipped`
+with `skip_reason` `"error"`, and the steps after it run without its value.
+
+What is certain to fail is refused **before** anything is spent: unknown node types,
+missing inputs, media or models, too few options, bad values and names, a missing
+API key, and missing ffmpeg for a step that needs it. A step that may not run, because it
+is behind a Decide gate or route or is saved with `onError: "skip"`, is checked when its turn comes.
+
+Errors, `result.errors` entries and `result.nodes[id]` have a `code` that stays the
+same when a message changes: `no-key`, `auth`, `funds`, `http`, `network`, `timeout`,
+`cancelled`, `missing-input`, `no-model`, `invalid-setting`, `upstream-failed` and so on.
 
 Settings are checked before the first request too. A switch takes `true` or
 `false` (`True`, `yes`, `1`, `on`, `no`, `0` and `off` also work). A number must be a
@@ -514,9 +531,10 @@ Bring your own NanoGPT API key; NanoGPT bills your balance per generation and
 reports the price on each response.
 
 - `result.cost_usd` — total of prices returned
-- `result.cost_exact` — `False` if any call omitted a price, reported one that is
-  not a cost (negative, NaN, infinite, or text that is not a plain decimal
-  number), or work was abandoned at timeout (total is then a floor)
+- `result.cost_exact` — `False` if a request that can bill was sent and no price came
+  back: it failed, omitted the price, was still open when the run stopped, or reported
+  something that is not a cost (negative, NaN, infinite, or text that is not a plain
+  decimal number). The total is then a floor
 - `result.remaining_balance` — freshest balance the API reported
 
 A price of `0` means known-included (subscription), not unknown. No telemetry,

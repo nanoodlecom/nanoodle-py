@@ -140,8 +140,10 @@ needs both a portrait and a voice clip.
 - A wire into `llm.video` requires the browser editor or player. The
   library can load the file and reports the unsupported wire before running.
 - A Choice feeding `model` selects a model ID. A 3D asset feeding the
-  `model` port on `model3d` supplies an existing mesh for processing. Use
-  one source image for this step in Python.
+  `model` port on `model3d` supplies an existing mesh for processing.
+  Wire more views of the object to `image2`, `image3` and so on. They go
+  out as one list when the catalog says the model takes one; otherwise only
+  the first image is sent and the run says so.
 - For a video edit, an image reference, character, background and timed
   keyframe have different roles. Connect the matching input. A `keyframe`
   uses `keyframeTime` in seconds. [Try the train example](https://nanoodle.com/#field=gingerbread-train).

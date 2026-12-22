@@ -277,11 +277,12 @@ another request.
 Python uses seconds. The default video polling limit is open-ended.
 Audio polling defaults to five minutes. A 3D job has a 25-minute limit
 and can end earlier under a shorter video timeout. A workflow deadline
-can also end the wait sooner.
+can also end the wait sooner. A step can carry its own limit in the field
+`timeoutMs`, in milliseconds.
 
 ## Implementation and tests
 
-- [Workflow execution](../src/nanoodle/workflow.py) and [branch tests](../tests/test_decider_branches.py)
+- [Checks before a run](../src/nanoodle/preflight.py), [scheduling](../src/nanoodle/scheduler.py), [their tests](../tests/test_run_contract.py) and [branch tests](../tests/test_decider_branches.py)
 - [Request assembly and polling](../src/nanoodle/engine.py), [video tests](../tests/test_video_nodes.py) and [audio tests](../tests/test_audio_nodes.py)
 - [Video and 3D assets](../tests/test_assets_surfacing.py) and [local media tests](../tests/test_local_media.py)
 
@@ -292,7 +293,7 @@ A run-level timeout sets an absolute deadline on the engine. The deadline outran
 - Per-request socket timeouts are capped at the time left, so one read cannot outlive the deadline by up to `http_timeout` (120 s).
 - The x402 settle poll stops at the deadline too, and starts no NEW deposit once the run is cancelled.
 - A late successful response or closed gate reports a timeout even if the scheduler sees its completed future. Charges observed before the report closes still count toward the run total.
-This matters because a live worker can block interpreter exit, not just `run()`. `ThreadPoolExecutor` workers are non-daemon, and both the `concurrent.futures` atexit hook and `threading._shutdown()` join every non-daemon thread, so a thread still polling an abandoned run holds the whole process. The run pool is therefore `workflow._DaemonPool`, whose workers are daemon threads: deadline-aware loops shorten that window, and daemon workers close it. With no `timeout=`, no deadline exists and every loop behaves exactly as it did before.
+This matters because a live worker can block interpreter exit, not just `run()`. `ThreadPoolExecutor` workers are non-daemon, and both the `concurrent.futures` atexit hook and `threading._shutdown()` join every non-daemon thread, so a thread still polling an abandoned run holds the whole process. The run pool is therefore `scheduler._DaemonPool`, whose workers are daemon threads: deadline-aware loops shorten that window, and daemon workers close it. With no `timeout=`, no deadline exists and every loop behaves exactly as it did before.
 
 A daemon thread is frozen at interpreter finalization, which is right for a poll loop and wrong in the middle of a wallet callback. Those spans mark themselves money-critical (`engine._money_critical`) and an atexit hook waits up to `EXIT_MONEY_GRACE` (5 s) for them, then exits anyway.
 
