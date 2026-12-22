@@ -7,6 +7,8 @@ import json
 import os
 import queue
 import signal
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -17,9 +19,11 @@ from tests._util import MockedTest
 from tests.harness import chat_response
 from tests.test_cli import PNG_B64, run_cli
 
+import nanoodle
 from nanoodle import NanoodleError, Workflow, __version__
 from nanoodle.__main__ import main
 from nanoodle.cli.load import read_env_file
+from nanoodle.cli.report import print_json
 from nanoodle.scheduler import GraphRun
 
 PNG = "data:image/png;base64," + PNG_B64
@@ -245,6 +249,73 @@ class LibraryCodesTest(ContractTest):
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, before)
+
+
+
+class NothingIsLostTest(ContractTest):
+    """A result was paid for, so the report holds it whatever happens at the end."""
+
+    def interrupted(self, run):
+        with unittest.mock.patch.object(Workflow, "run", run):
+            return self.report("run", self.graph(WRITER), "--key", "k", code=130)
+
+    def test_an_interrupted_run_without_a_result_is_not_free(self):
+        def run(wf, *args, on_progress, **options):
+            on_progress({"type": "node-start", "node_id": "w", "name": "Writer"})
+            on_progress({"type": "node-run-id", "node_id": "w", "name": "Writer", "run_id": "JOB-77"})
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
+        report = self.interrupted(run)
+        self.assertEqual((report["costExact"], report["nodes"]["w"]["runId"], report["runError"]["code"]),
+                         (False, "JOB-77", "cancelled"))
+
+    def test_an_interrupt_before_the_first_step_is(self):
+        def run(wf, *args, **options):
+            raise KeyboardInterrupt
+        report = self.interrupted(run)
+        self.assertEqual((report["costExact"], report["nodes"]), (True, {}))
+
+    def test_a_report_is_strict_json(self):
+        path = self.dir / "graph.json"
+        path.write_text('{"nodes":[{"id":"w","type":"llm","fields":{"model":"m","temperature":1e999}}]}')
+        _code, out, _err = run_cli(["inspect", str(path), "--json"])
+        self.assertNotIn("Infinity", out)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            print_json({"a": [float("inf"), float("nan"), 1.5]})
+        self.assertEqual(json.loads(out.getvalue()), {"a": [None, None, 1.5]})
+
+    def test_a_long_name_still_makes_a_file(self):
+        graph = {"nodes": [{"id": "u%d" % i, "type": "upload", "name": "n" * 300 + str(i), "fields": {"image": PNG}}
+                           for i in range(2)]}
+        report = self.report("run", self.graph(graph), "--out", str(self.dir / "out"))
+        self.assertEqual(sorted(p.name for p in (self.dir / "out").iterdir()), ["n" * 80 + ".png", "n" * 80 + "_2.png"])
+        self.assertEqual(len({o["file"] for o in report["outputs"].values()}), 2)
+
+    def program(self, encoding, *argv):
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+        if encoding:
+            env["PYTHONIOENCODING"] = encoding
+        env["PYTHONPATH"] = str(Path(nanoodle.__file__).parents[1])
+        return subprocess.run([sys.executable, "-m", "nanoodle", *argv], env=env, capture_output=True, timeout=60)
+
+    def test_text_that_the_output_cannot_encode_is_printed(self):
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("\u5b57 \ud83d!", cost_usd=0.01))
+        path = self.graph(WRITER)
+        for encoding, shown in (("cp1252", rb"\u5b57 \ud83d!"), ("utf-8", b"\xe5\xad\x97 \\ud83d!"),
+                                (None, b"\xe5\xad\x97 \\ud83d!")):
+            with self.subTest(encoding=encoding):
+                done = self.program(encoding, "run", path, "--key", "k", "--base-url", self.mock.base_url)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(shown, done.stdout)
+                self.assertIn(b"$0.0100", done.stderr)
+        video = self.graph({"nodes": [{"id": "v", "type": "tvideo", "fields": {"model": "m", "prompt": "p"}}]})
+        self.assertEqual(self.program("cp1252", "inspect", video).returncode, 0)
+
+    def test_half_a_character_is_saved(self):
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("a\ud83d", cost_usd=0.01))
+        report = self.report("run", self.graph(WRITER), "--key", "k", "--save-step", "w", "--out", str(self.dir / "out"))
+        self.assertEqual(Path(report["stepFiles"]["w"]["text"]).read_text("utf-8"), "a\ufffd")
 
 
 if __name__ == "__main__":

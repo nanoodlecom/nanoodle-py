@@ -7,9 +7,11 @@ import stat
 import tempfile
 
 from .. import MediaRef, NanoodleError
-from ..endpoint import endpoint_out_port
+from ..result import main_port
 
 DEFAULT_OUT = "noodle-out"
+# Characters of a file name taken from a name in the graph: systems refuse names over 255 bytes.
+_MAX_STEM = 80
 
 
 def check_out_dir(out_dir):
@@ -50,11 +52,7 @@ def results_of(node, run):
     if not run or run.status not in ("done", "gated") or not run.out:
         return
     out = run.out
-    primary = node.spec()["outputs"][0][0]
-    if node.type == "endpoint":
-        primary = endpoint_out_port(node, emitted=out)[0]
-    elif node.type == "render3d":
-        primary = "video" if "video" in out else "image"
+    primary = main_port(node, out)
     if out.get(primary) is None:
         return
     yield primary, "", out[primary]
@@ -103,6 +101,11 @@ def _safe(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name)
 
 
+def _file_text(text):
+    """Text as UTF-8. Half a surrogate pair has no UTF-8 form and becomes the replacement character."""
+    return str(text).encode("utf-16", "surrogatepass").decode("utf-16", "replace").encode("utf-8")
+
+
 def _known_extension(value):
     """The extension of a media value, or None when only its download can tell."""
     try:
@@ -135,7 +138,7 @@ class ResultSaver(object):
         wanted = []                 # (is secondary, output, port, filename stem, value)
         for output in self.wf.outputs:
             node = self.wf.graph.node(output.node_id)
-            stem = _safe(output.key).strip("_") or "output"
+            stem = _safe(output.key).strip("_")[:_MAX_STEM] or "output"
             results = list(results_of(node, self.result.nodes.get(node.id)))
             if not results or not isinstance(results[0][2], MediaRef):
                 continue
@@ -164,7 +167,7 @@ class ResultSaver(object):
         for node in steps:
             for port, suffix, value in results_of(node, self.result.nodes.get(node.id)):
                 if (node.id, port) not in self._paths:
-                    label = "step-" + node.id[:80] + suffix
+                    label = "step-" + node.id[:_MAX_STEM] + suffix
                     ext = _known_extension(value) if isinstance(value, MediaRef) else "txt"
                     self._paths[node.id, port] = self._save(node.id, node.id, label, _safe(label), value, ext)
                 self.step_files.setdefault(node.id, {})[port] = self._paths[node.id, port]
@@ -180,7 +183,7 @@ class ResultSaver(object):
                     value.save(part)
                 else:
                     with open(part, "wb") as text:
-                        text.write(str(value).encode("utf-8"))
+                        text.write(_file_text(value))
                 return place_file(part, self.out_dir, stem, ext or value.suggested_extension(), self._used, avoid)
         except (NanoodleError, OSError, ValueError) as error:
             # The link can be signed, so it goes into the report and not into the message, which ends up in logs.

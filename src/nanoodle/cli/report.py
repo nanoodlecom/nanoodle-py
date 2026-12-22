@@ -5,6 +5,7 @@ Python's own spellings (node_id, payment_id) came first and stay beside the shar
 """
 
 import json
+import math
 import re
 
 from .. import MediaRef
@@ -15,8 +16,17 @@ _NO_KEY = ("no API key — this workflow calls the NanoGPT API. Set NANOGPT_API_
            "--env-file PATH (get a key at https://nano-gpt.com), or use --pay for an accountless Nano invoice")
 
 
+def _strict(value):
+    """The same value without NaN and Infinity, which are not JSON. JavaScript writes null too."""
+    if isinstance(value, dict):
+        return {key: _strict(v) for key, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_strict(v) for v in value]
+    return None if isinstance(value, float) and not math.isfinite(value) else value
+
+
 def print_json(report):
-    print(json.dumps(report, indent=2))
+    print(json.dumps(_strict(report), indent=2, allow_nan=False))
 
 
 def cli_message(error):

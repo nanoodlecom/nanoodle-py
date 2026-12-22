@@ -13,6 +13,7 @@ need a lookup. In Bash, read the whole link and inspect it before running.
 The flags are in nanoodle/cli/args.py, or in --help.
 """
 
+import os
 import sys
 
 from .cli.args import build_parser
@@ -30,8 +31,18 @@ def main(argv=None):
         return 130
 
 
+def _print_anything(stream):
+    """A result was paid for, so printing it must not fail on a character. Windows gives
+    redirected output an old code page, and a model can answer with half a surrogate pair."""
+    if hasattr(stream, "reconfigure"):
+        chosen = stream.isatty() or os.environ.get("PYTHONIOENCODING")
+        stream.reconfigure(encoding=None if chosen else "utf-8", errors="backslashreplace")
+
+
 def program():
     """The console script."""
+    _print_anything(sys.stdout)
+    _print_anything(sys.stderr)
     sys.exit(main())
 
 

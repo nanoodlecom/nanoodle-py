@@ -4,7 +4,7 @@ import signal
 import sys
 import threading
 
-from .. import MediaRef, NanoodleError, RunError
+from .. import MediaRef, NanoodleError, NodeRun, RunError, RunResult
 from ..graph import output_ports
 from .load import load_workflow
 from .report import cli_message, print_json, refused_report, run_report
@@ -85,9 +85,22 @@ class _Progress(object):
         self.quiet = quiet
         self._lock = threading.Lock()      # steps finish on threads; their lines must not mix
         self._status = {}                  # node id -> last job status shown
+        self._seen = {}                    # node id -> job id or None, of every step that began
+
+    def result(self):
+        """What is known of an interrupted run that could not report itself, None when no step
+        began: something may have been billed, and these jobs may still finish."""
+        nodes = {}
+        for node_id, run_id in list(self._seen.items()):
+            run = nodes[node_id] = NodeRun()
+            run.status, run.run_id = "error", run_id
+            run.error, run.code = "interrupted before its result was known", "cancelled"
+        return RunResult({}, nodes, [], cost_usd=0.0, cost_exact=False, remaining_balance=None) if nodes else None
 
     def __call__(self, event):
         kind = event["type"]
+        if "node_id" in event:
+            self._seen[event["node_id"]] = event.get("run_id") or self._seen.get(event["node_id"])
         # A job's id is the only way to find it again should this process die, so it is always shown.
         if kind not in _LINES or (self.quiet and kind != "node-run-id"):
             return
@@ -170,17 +183,19 @@ def _prepare(args, wf):
 
 def _execute(args, wf, inputs, settings, interrupts):
     """(the RunResult, the error that made the run fail or None)."""
+    progress = _Progress(quiet=args.json)
     interrupts.phase = interrupts.RUN
     try:
-        return wf.run(inputs, settings, timeout=args.timeout, on_progress=_Progress(quiet=args.json),
+        return wf.run(inputs, settings, timeout=args.timeout, on_progress=progress,
                       cancel=interrupts.stop_run, max_concurrency=args.max_concurrency,
                       timeout_ms=args.timeout_ms), None
     except RunError as error:
         return error.result, error
     except KeyboardInterrupt as error:      # a second Ctrl-C did not wait for the steps to stop
-        if getattr(error, "result", None) is None:
+        result = getattr(error, "result", None) or progress.result()
+        if result is None:      # stopped before the first step
             raise
-        return error.result, interrupts.error()
+        return result, interrupts.error()
     finally:
         interrupts.phase = interrupts.HOLD
 
