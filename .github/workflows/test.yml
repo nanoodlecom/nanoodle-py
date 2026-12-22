@@ -147,7 +147,7 @@ jobs:
           key: ffmpeg-7.0.2-linux-amd64-abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
       # Use the same pinned build as nanoodle-js to exercise local media paths.
       - name: Install FFmpeg and ffprobe for tests
-        timeout-minutes: 2
+        timeout-minutes: 7
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/nanoodle-ffmpeg.tar.xz"
@@ -157,11 +157,12 @@ jobs:
             printf '%s  %s\n' abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67 "$archive" | sha256sum --check --status
           }
           if [[ ! -f $archive ]] || ! verify_archive; then
-            for attempt in 1 2; do
+            for attempt in 1 2 3 4 5; do
               if curl --fail --silent --show-error --location --connect-timeout 10 --max-time 45 \
                 --header 'Cache-Control: no-cache' --output "$archive" "$url" && verify_archive; then
                 break
               fi
+              sleep $((attempt * 10))
             done
           fi
           if ! verify_archive; then
@@ -205,5 +206,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install package dependencies
         run: python -m pip install .
+      # Without it the tests of the media steps are skipped.
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Run offline unit tests
         run: python -m unittest discover -s tests -t . -v

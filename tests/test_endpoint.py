@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import shutil
 import unittest
 from unittest import mock
 
@@ -88,6 +89,7 @@ class EndpointRunTest(MockedTest):
             self.reply("video", {"status": 200, "json": {"url": "file:///etc/hostname"}})
         self.assertEqual(ctx.exception.result.nodes["n"].code, "download")
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
     def test_a_link_to_nanogpt_from_an_endpoint_is_never_asked_for_with_the_key(self):
         # Not by the step itself, and not by a later one that is given the link.
         link = "/api/images/content?id=1"
