@@ -9,7 +9,7 @@ import math
 import re
 
 from .branches import PORTS as BRANCH_PORTS, potentially_skipped_nodes
-from .errors import NanoodleError
+from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of
 from .unset import js_string
 
@@ -288,6 +288,15 @@ def display_name(node):
     return node.type or "?"
 
 
+def output_ports(ntype, ports):
+    """(name, kind) of the output ``ports`` of a node type."""
+    kinds = dict((NODE_TYPES.get(ntype) or {}).get("outputs", ()))
+    if ntype == "vframes":
+        return [(port, "image") for port in ports]
+    # A Custom endpoint names its one port after the kind.
+    return [(port, kinds.get(port, port)) for port in ports]
+
+
 def _wire_path(link):
     return "wire %s.%s → %s.%s" % (link.from_node, link.from_port, link.to_node, link.to_port)
 
@@ -328,6 +337,10 @@ def wire_problem(graph, link):
         return "unsupported-target-port", (
             '%s uses %s input "%s", which the Python SDK cannot send. '
             'Run the graph in the browser or remove the wire.' % (wire, display_name(target), port))
+    if port == "onError" or (target.type == "decide" and port == "branch"):
+        return "unsupported-target-port", (
+            '%s feeds "%s" of %s, which decides how the graph runs and cannot come from a wire.'
+            % (wire, port, display_name(target)))
     if target.type in NODE_TYPES and not is_input_port(target, port) and not is_field_target(target, port):
         return "invalid-target-port", ('%s uses undeclared target port "%s" on %s'
                                        % (wire, port, display_name(target)))
@@ -418,11 +431,12 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
         else:
             shown = "a non-string value (%s)" % type(v).__name__
         fields[key] = ""
-        warnings.append(
+        warnings.append(LoadWarning(
             "node %s: fields.%s held %s — not a data: or http(s) URL, so it was treated as empty. "
             "Leave media fields \"\" in the graph and supply the %s at run time "
             "(CLI: --input \"<key>=@file\", library: run({\"<key>\": media_from_file(path)}), "
-            "key from inspect/wf.inputs), or inline a data: URL." % (nid, key, shown, key))
+            "key from inspect/wf.inputs), or inline a data: URL." % (nid, key, shown, key),
+            "media-placeholder", nid))
 
 
 def parse_graph_json(data):
@@ -464,6 +478,7 @@ def materialize(data, warnings=None):
       - invalid and competing wires are kept with warnings where diagnosable on load
     Node ids are text. Malformed node records fail on load. Unknown node types are
     kept with a warning so they can be inspected, and run() fails fast on them.
+    ``warnings`` collects LoadWarning entries.
     """
     if isinstance(data, str):
         data = parse_graph_json(data)
@@ -504,7 +519,8 @@ def materialize(data, warnings=None):
             raise NanoodleError('duplicate node id "%s" — every node must have a unique id' % nid,
                                 code="invalid-graph")
         if ntype not in NODE_TYPES:
-            warnings.append("unknown node type %r (node %s) — it cannot be executed" % (ntype, nid))
+            warnings.append(LoadWarning("unknown node type %r (node %s) — it cannot be executed" % (ntype, nid),
+                                        "unknown-node-type", nid))
         fields = raw.get("fields")
         if fields is not None and not isinstance(fields, dict):
             raise invalid("has invalid fields (expected an object)")
@@ -525,11 +541,17 @@ def materialize(data, warnings=None):
             tp = "prompt"
         link = Link(raw.get("id"), fn, fp, tn, tp)
         graph.links.append(link)
-        issue = wire_issue(graph, link)
-        if issue:
-            warnings.append(issue)
+        problem = wire_problem(graph, link)
+        if problem:
+            code, message = problem
+            warnings.append(LoadWarning(message, code))
 
-    warnings.extend(unconditional_competing_input_issues(graph))
+    warnings.extend(LoadWarning(message, "competing-input-wires")
+                    for message in unconditional_competing_input_issues(graph))
+    try:
+        topo_order(graph)
+    except NanoodleError as error:   # it can still be inspected; run() refuses it
+        warnings.append(LoadWarning(str(error), error.code))
     return graph
 
 

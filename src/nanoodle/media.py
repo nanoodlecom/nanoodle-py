@@ -183,13 +183,13 @@ class MediaRef(object):
         # it over the in-memory fetcher so a large or flaky download never
         # hinges on a single whole-body read.
         self._downloader = downloader
-        if mime is None and url.startswith("data:"):
+        if mime is None and is_data_url(url):
             head = url[5:].split(",", 1)[0]
             mime = head.split(";")[0] or None
         self.mime = mime
 
     def bytes(self):
-        if self.url.startswith("data:"):
+        if is_data_url(self.url):
             _, data = parse_data_url(self.url)
             return data
         if self._fetcher is None:
@@ -200,7 +200,7 @@ class MediaRef(object):
         return data
 
     def save(self, path):
-        if self.url.startswith("data:"):
+        if is_data_url(self.url):
             _, data = parse_data_url(self.url)
             return _write_atomic(path, data)
         if self._downloader is not None:
@@ -211,7 +211,7 @@ class MediaRef(object):
         return _write_atomic(path, self.bytes())
 
     def suggested_extension(self):
-        mime = self.mime or (sniff_mime(self.bytes()) if self.url.startswith("data:") else None)
+        mime = self.mime or (sniff_mime(self.bytes()) if is_data_url(self.url) else None)
         return _MIME_EXT.get((mime or "").split(";")[0].strip().lower(), "bin")
 
     def __str__(self):
@@ -244,6 +244,9 @@ def media_from_file(path, mime=None):
     with open(path, "rb") as f:
         data = f.read()
     if mime is None:
-        ext = os.path.splitext(path)[1].lower()
-        mime = _EXT_MIME.get(ext) or sniff_mime(data)
+        # A name can say which video or 3D format it is where the bytes cannot, but a picture
+        # saved as photo.txt is still a picture.
+        mime = _EXT_MIME.get(os.path.splitext(path)[1].lower()) or ""
+        if not mime.startswith(("image/", "audio/", "video/", "model/")):
+            mime = sniff_mime(data)
     return MediaRef(make_data_url(data, mime), mime=mime)

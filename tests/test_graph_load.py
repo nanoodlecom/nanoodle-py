@@ -244,7 +244,8 @@ class TargetWireTest(unittest.TestCase):
             with self.subTest(node_type=node_type, port=port):
                 wf = Workflow.from_dict(self._graph(node_type, port), api_key="", http=tripwire_http)
                 self.assertEqual([l.id for l in wf.graph.links], ["wire"])
-                self.assertIn("undeclared target port", wf.warnings[0])
+                self.assertIn("cannot come from a wire" if port == "branch" else "undeclared target port",
+                              wf.warnings[0])
                 events = []
                 with self.assertRaises(NanoodleError) as ctx:
                     wf.run(on_progress=events.append)

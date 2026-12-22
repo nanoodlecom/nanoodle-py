@@ -1,5 +1,10 @@
 """Exception types for the nanoodle workflow executor."""
 
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from .result import RunResult
+
 
 class NanoodleError(Exception):
     """Base class for every error raised by this library.
@@ -12,12 +17,13 @@ class NanoodleError(Exception):
     before it starts and one step is the reason.
     """
 
-    code = None
-    status = None
-    node_id = None
-    node_name = None
+    code: Optional[str] = None
+    status: Optional[int] = None
+    node_id: Optional[str] = None
+    node_name: Optional[str] = None
 
-    def __init__(self, message="", code=None, status=None, node_id=None, node_name=None):
+    def __init__(self, message: str = "", code: Optional[str] = None, status: Optional[int] = None,
+                 node_id: Optional[str] = None, node_name: Optional[str] = None) -> None:
         super().__init__(message)
         if code is not None:
             self.code = code
@@ -35,7 +41,7 @@ class UnsupportedNodeError(NanoodleError):
 
     code = "unknown-node-type"
 
-    def __init__(self, node_id, node_type, message):
+    def __init__(self, node_id: str, node_type: str, message: str) -> None:
         super().__init__(message)
         self.node_id = node_id
         self.node_type = node_type
@@ -50,7 +56,7 @@ class RunError(NanoodleError):
     that failed by itself.
     """
 
-    def __init__(self, message, result, code=None):
+    def __init__(self, message: str, result: "RunResult", code: Optional[str] = None) -> None:
         super().__init__(message, code)
         self.result = result
 
@@ -63,5 +69,24 @@ class GatedOutputError(NanoodleError, KeyError):
 
     code = "gated"
 
-    def __str__(self):
+    def __str__(self) -> str:
         return Exception.__str__(self)   # KeyError would repr() the message
+
+
+class LoadWarning(str):
+    """One entry of ``Workflow.warnings``: the text itself, with the shared ``code`` of the
+    problem ("media-placeholder", "cycle", ...) and the ``node_id`` it is about, if any."""
+
+    code: str
+    node_id: Optional[str]
+
+    def __new__(cls, message: str, code: str, node_id: Optional[str] = None) -> "LoadWarning":
+        self = super().__new__(cls, message)
+        self.code, self.node_id = code, node_id
+        return self
+
+
+def file_error_code(error: OSError) -> str:
+    """The shared code for a file that could not be read: it is missing, or it is there and
+    unusable (a folder, no permission)."""
+    return "file-not-found" if isinstance(error, FileNotFoundError) else "file-unreadable"

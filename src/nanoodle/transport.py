@@ -21,6 +21,7 @@ from urllib.parse import quote, urljoin, urlsplit
 from . import http_pool
 from .errors import NanoodleError
 from .http_pool import origin_of
+from .unset import js_trim
 
 # Characters left as they are in a URL; the rest (spaces, accents) is escaped,
 # as a browser does. "%" is among them, so an escaped URL does not change.
@@ -426,4 +427,6 @@ def encode_multipart(fields, file_field, filename, file_bytes, file_mime):
 
 
 def resolve_api_key(api_key):
-    return api_key if api_key is not None else os.environ.get("NANOGPT_API_KEY")
+    """The caller's key, else the environment's, without the spaces around it. "" is no key."""
+    key = api_key if api_key is not None else os.environ.get("NANOGPT_API_KEY")
+    return js_trim(key) if isinstance(key, str) else key

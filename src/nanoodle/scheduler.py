@@ -206,7 +206,9 @@ class GraphRun(object):
         self.ready = [self.position[nid] for nid in order if not self.waiting_for[nid]]   # a heap
         self.startable = []       # (position, _Step) of steps that wait for a slot; a heap
         self.in_flight = {}       # node id -> _Step
-        self.finished = queue.SimpleQueue()   # (node id, future)
+        # (node id, future). Not a SimpleQueue: a signal that arrives as its get(timeout) runs
+        # out can make it wait for ever, and Ctrl-C would then not stop the run.
+        self.finished = queue.Queue()
         self.abandoned = False    # a worker was left behind: do not wait for its thread
         self.stopping = []        # futures of local steps that were given up on
 
@@ -578,7 +580,8 @@ class GraphRun(object):
             result = RunResult(outputs, runs, errors, cost_usd=self.cost_usd,
                                cost_exact=self.cost_known and not self.engine.unpriced_requests(),
                                remaining_balance=self.balance, prompt_trims=list(self.prompt_trims),
-                               payments=self.engine.payments(), gated=self.gated, gated_outputs=gated_outputs,
+                               payments=self.engine.payments(), gated_outputs=gated_outputs,
+                               gated=sorted(self.gated, key=lambda g: self.position[g["node_id"]]),
                                notices=list(self.engine.notices))
         if failed:
             message = "output node%s failed: " % ("s" if len(failed) > 1 else "")
@@ -588,7 +591,7 @@ class GraphRun(object):
             message = str(self.stopped)
         else:
             return result, None
-        message += "; ".join("%s (%s)" % (spec.key, runs[spec.node_id].error or "did not run") for spec in failed)
+        message += "; ".join('"%s" (%s)' % (spec.key, runs[spec.node_id].error or "did not run") for spec in failed)
         return result, RunError(message + self._root_causes(failed, errors), result,
                                 code=self._failure_code())
 

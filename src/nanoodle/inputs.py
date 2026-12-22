@@ -16,7 +16,7 @@ from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import MEDIA_INLINE_MAX, MediaRef, make_data_url, media_from_file
 from .unset import js_string, js_trim
 
-_MEDIA_KINDS = ("image", "audio", "video", "model3d")
+MEDIA_KINDS = ("image", "audio", "video", "model3d")
 _TRUE_WORDS = ("true", "1", "yes", "on")
 _FALSE_WORDS = ("false", "0", "no", "off")
 
@@ -82,7 +82,7 @@ def input_value(spec, value, sent_inline=False):
             raise NanoodleError("invalid choice %r for %s — options: %s"
                                 % (choice, spec.key, ", ".join(spec.options)), code="invalid-input")
         return choice
-    if spec.kind not in _MEDIA_KINDS:
+    if spec.kind not in MEDIA_KINDS:
         return text_of(value, "input %s" % spec.key)
     url = _media_url(value, spec.key)
     if not url:

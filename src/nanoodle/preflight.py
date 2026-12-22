@@ -6,6 +6,9 @@ Steps that may never run are exempt: those behind a Decide gate or route, and
 those whose failure the author chose to skip.
 """
 
+import re
+from contextlib import contextmanager
+
 from .branches import potentially_skipped_nodes
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
@@ -14,6 +17,18 @@ from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, opt
 from .inputs import input_value, setting_value, tidy_fields
 from .iodef import INPUT_SPECS, InputResolver, SettingResolver
 from .requirements import check_step, check_tool, needed_tools
+
+
+@contextmanager
+def blamed(node):
+    """An error raised inside names ``node`` as the step to blame, also in its message."""
+    try:
+        yield
+    except NanoodleError as error:
+        message, nid = str(error), re.escape(node.id)
+        if not re.search(r"node %s(?![\w-])|(?<![\w-])%s\.\w" % (nid, nid), message):
+            message += " (node %s)" % node.id
+        raise NanoodleError(message, code=error.code, node_id=node.id, node_name=display_name(node)) from None
 
 
 def needs_network(graph):
@@ -50,19 +65,37 @@ def apply_values(graph, specs, unlisted, inputs, settings, setting_specs):
     else:
         found = []
     if settings:
-        resolver = SettingResolver(setting_specs, graph)
-        for key, value in settings.items():
-            spec = resolver.resolve(key)
-            target = graph.node(spec.node_id)
-            if spec.locked:
-                raise NanoodleError("setting %r targets locked node %s (%s)"
-                                    % (key, target.id, display_name(target)), code="locked",
-                                    node_id=target.id, node_name=display_name(target))
-            target.fields[spec.field] = setting_value(spec, value, target.fields.get(spec.field))
+        _apply_settings(graph, SettingResolver(setting_specs, graph), settings)
     for spec, value in found:
-        graph.node(spec.node_id).fields[spec.field] = input_value(spec, value, spec.node_id in sending)
+        target = graph.node(spec.node_id)
+        with blamed(target):
+            target.fields[spec.field] = input_value(spec, value, spec.node_id in sending)
         supplied.add(id(spec))
     return supplied
+
+
+def _apply_settings(graph, resolver, settings):
+    """Write the overrides. Values that cannot be used are reported together."""
+    refused = []
+    for key, value in settings.items():
+        spec = resolver.resolve(key)
+        target = graph.node(spec.node_id)
+        if spec.locked:
+            raise NanoodleError("setting %r targets locked node %s (%s)"
+                                % (key, target.id, display_name(target)), code="locked",
+                                node_id=target.id, node_name=display_name(target))
+        try:
+            with blamed(target):
+                target.fields[spec.field] = setting_value(spec, value, target.fields.get(spec.field))
+        except NanoodleError as error:
+            refused.append(error)
+    if len(refused) == 1:
+        raise refused[0]
+    if refused:
+        first = refused[0]
+        same = all(error.node_id == first.node_id for error in refused)
+        raise NanoodleError("; ".join(map(str, refused)), code=first.code, node_id=first.node_id if same else None,
+                            node_name=first.node_name if same else None)
 
 
 def apply_defaults(graph, specs, supplied):
@@ -84,13 +117,13 @@ def apply_defaults(graph, specs, supplied):
         if not is_blank(spec.default):
             fields[spec.field] = spec.default
         elif not spec.optional and spec.kind != "choice":   # check_step reports a choice with no options
-            missing.append((spec.key, node))
+            missing.append((spec, node))
     if missing:
-        blamed = missing[0][1]
-        blame = {"node_id": blamed.id, "node_name": display_name(blamed)} if len(missing) == 1 else {}
+        node = missing[0][1]
+        blame = {"node_id": node.id, "node_name": display_name(node)} if len(missing) == 1 else {}
         raise NanoodleError("missing required input%s: %s"
                             % ("s" if len(missing) > 1 else "",
-                               ", ".join("%s (node %s)" % (key, node.id) for key, node in missing)),
+                               ", ".join("%s (%s.%s)" % (spec.key, spec.node_id, spec.field) for spec, _ in missing)),
                             code="missing-input", **blame)
 
 
@@ -114,14 +147,10 @@ def certain_steps(graph, order, wires):
 def check_steps(steps, wires, catalog):
     """Refuse what is certain to fail: no model, no media, too few options."""
     for node in steps:
-        nid = node.id
-        ports, wired_fields = classify_inbound(node, wires.inbound(nid))
-        try:
+        ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
+        with blamed(node):
             check_step(node, ports, wired_fields, catalog)
             _check_locked_inputs(node, {*ports, *wired_fields})
-        except NanoodleError as error:
-            raise NanoodleError("%s (node %s)" % (error, nid), code=error.code,
-                                node_id=nid, node_name=display_name(node)) from None
 
 
 def check_programs(steps, wires):
@@ -150,12 +179,14 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         raise NanoodleError(issues[0], code="competing-input-wires")
     wires = graph.wires()
     for node in graph.nodes.values():
-        tidy_fields(node, wires)
+        with blamed(node):
+            tidy_fields(node, wires)
     apply_defaults(graph, specs, supplied)
     for nid in order:
         if not wires.fed(nid, "timeoutMs"):
             node = graph.node(nid)
-            node.fields["timeoutMs"] = timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % nid)
+            with blamed(node):
+                node.fields["timeoutMs"] = timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % nid)
     steps = certain_steps(graph, order, wires)
     check_steps(steps, wires, catalog)
     if needs_network(graph) and not can_pay:

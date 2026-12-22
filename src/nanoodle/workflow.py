@@ -5,7 +5,7 @@ import math
 import threading
 
 from .engine import MAX_POLL_FAILURES, Engine
-from .errors import NanoodleError
+from .errors import LoadWarning, NanoodleError
 from .fields import timeout_ms as read_timeout_ms
 from .graph import Graph, Node, materialize, parse_graph_json
 from .inputs import fixed_setting_options   # noqa: F401 - imported from here by callers
@@ -81,10 +81,10 @@ class Workflow(object):
             decoded = decode_share_url(src, **share_opts)
             wf = cls(decoded["graph"], **opts)
             if decoded.get("recovered"):
-                wf.warnings.insert(0, (
+                wf.warnings.insert(0, LoadWarning(
                     "share link was damaged (usually a copy/paste artifact) — recovered the "
                     "graph's nodes and wires best-effort; re-copy the link from the editor "
-                    "for a pristine version"))
+                    "for a pristine version", "share-link-recovered"))
             return wf
         with open(src, "r", encoding="utf-8") as f:
             try:

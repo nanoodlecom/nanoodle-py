@@ -42,10 +42,13 @@ def is_share_ref(s):
     return isinstance(s, str) and bool(_URL_RE.match(s) or _FRAG_RE.match(s))
 
 
+def _bad_link(message):
+    return NanoodleError("share link: " + message, code="invalid-graph")
+
+
 def _b64url_to_bytes(s, what, salvage=False):
     if not _B64URL_RE.match(s):
-        raise NanoodleError(
-            "share link: %s payload is not base64url data — is the URL complete?" % what)
+        raise _bad_link("%s payload is not base64url data — is the URL complete?" % what)
     if salvage and len(s) % 4 == 1:
         s = s[:-1]   # a cut-off link: one character alone holds no whole byte
     # restore the '=' padding urlsafe_b64decode requires (share links drop it);
@@ -53,17 +56,14 @@ def _b64url_to_bytes(s, what, salvage=False):
     try:
         return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
     except (binascii.Error, ValueError):
-        raise NanoodleError(
-            "share link: %s payload is not base64url data — the link may be truncated" % what)
+        raise _bad_link("%s payload is not base64url data — the link may be truncated" % what)
 
 
 def _parse_json(text, what):
     try:
         return parse_graph_json(text)
     except NanoodleError:
-        raise NanoodleError(
-            "share link: %s payload decoded but is not valid JSON — the link may be truncated"
-            % what)
+        raise _bad_link("%s payload decoded but is not valid JSON — the link may be truncated" % what)
 
 
 def _gunzip_text(buf, what):
@@ -80,8 +80,7 @@ def _gunzip_text(buf, what):
             buf = member.unused_data
         return b"".join(out).decode("utf-8")
     except (zlib.error, UnicodeDecodeError):
-        raise NanoodleError(
-            "share link: %s payload is not valid gzip data — the link may be truncated" % what)
+        raise _bad_link("%s payload is not valid gzip data — the link may be truncated" % what)
 
 
 # ---- best-effort salvage for damaged links ----------------------------------
@@ -223,7 +222,6 @@ SALVAGE_SCANS = 4
 def _extract_json_value(text, key):
     """Parse the value of ``"key": …`` out of possibly-damaged JSON text; None
     when no occurrence parses."""
-    import json
     needle = '"%s"' % key
     budget = [SALVAGE_SCANS * len(text) + 1024]
     frm = 0
@@ -243,8 +241,8 @@ def _extract_json_value(text, key):
         if end == -1:
             continue
         try:
-            return json.loads(text[j:end + 1])
-        except (ValueError, RecursionError):
+            return parse_graph_json(text[j:end + 1])
+        except NanoodleError:
             continue  # damaged (or nested too deep to parse) here — try the next occurrence
 
 
@@ -285,8 +283,8 @@ def decode_share_fragment(fragment, salvage=True):
     if f.startswith("#"):
         f = f[1:]
     if f.startswith("ga="):
-        raise NanoodleError(
-            "share link: #ga= is the editor↔app-builder handoff — an internal, unstable "
+        raise _bad_link(
+            "#ga= is the editor↔app-builder handoff — an internal, unstable "
             "format. Open the link in a browser and use 🔗 Share to mint a #g= workflow "
             "link instead.")
     if f.startswith("g="):
@@ -338,7 +336,7 @@ def decode_share_fragment(fragment, salvage=True):
                 payload = None
             if payload is not None:
                 if not isinstance(payload, dict) or not payload.get("graph"):
-                    raise NanoodleError("share link: #a= app payload has no graph in it")
+                    raise _bad_link("#a= app payload has no graph in it")
                 app = {"has_files": bool(payload.get("files"))}
                 name = payload.get("name")
                 if isinstance(name, str) and name:
@@ -348,7 +346,7 @@ def decode_share_fragment(fragment, salvage=True):
                     app["lang"] = lang
                 return {"graph": payload["graph"], "kind": "a", "app": app}
         # A payload that parsed to null has no graph; there is no parse error to report.
-        no_graph = strict_err or NanoodleError("share link: #a= app payload has no graph in it")
+        no_graph = strict_err or _bad_link("#a= app payload has no graph in it")
         if not salvage:
             raise no_graph
         # salvage: the app payload nests its graph — prefer the intact "graph"
@@ -361,8 +359,7 @@ def decode_share_fragment(fragment, salvage=True):
         if not graph:
             raise no_graph
         return {"graph": graph, "kind": "a", "app": {"has_files": False}, "recovered": True}
-    raise NanoodleError(
-        'share link: no #g=/#j=/#a= fragment found in "%s"' % fragment)
+    raise _bad_link('no #g=/#j=/#a= fragment found in "%s"' % fragment)
 
 
 def _fragment_of(url):
@@ -410,9 +407,9 @@ def _default_opener(url):
     except urllib.error.HTTPError as e:
         return e.code, (e.headers.get("location") if e.headers else None)
     except urllib.error.URLError as e:
-        raise NanoodleError("share link: could not resolve %s: %s" % (url, e.reason))
+        raise NanoodleError("share link: could not resolve %s: %s" % (url, e.reason), code="network") from e
     except OSError as e:
-        raise NanoodleError("share link: could not resolve %s: %s" % (url, e))
+        raise NanoodleError("share link: could not resolve %s: %s" % (url, e), code="network") from e
 
 
 def decode_share_url(ref, opener=None, max_hops=5, follow_short_links=True, salvage=True):
@@ -450,11 +447,9 @@ def decode_share_url(ref, opener=None, max_hops=5, follow_short_links=True, salv
 
     # Only True, or leaving the option out, follows short links (as for salvage).
     if follow_short_links is not True:
-        err = NanoodleError(
+        raise NanoodleError(
             'share link: this link has no #g=, #j= or #a= fragment right after its first "#", '
-            "and short links are not followed here; pass the full share link instead")
-        err.code = "short-link"
-        raise err
+            "and short links are not followed here; pass the full share link instead", code="short-link")
 
     # No fragment on the URL itself → treat it as a short link and follow
     # redirects by hand: fragments ride in the Location header, which automatic
@@ -464,8 +459,8 @@ def decode_share_url(ref, opener=None, max_hops=5, follow_short_links=True, salv
         status, loc = fetch(url)
         loc = loc if (loc and 300 <= status < 400) else None
         if not loc:
-            raise NanoodleError(
-                "share link: %s answered %s with no #g=/#j=/#a= fragment and no redirect — "
+            raise _bad_link(
+                "%s answered %s with no #g=/#j=/#a= fragment and no redirect — "
                 "open it in a browser and share the long nanoodle.com URL instead"
                 % (url, status))
         url = urljoin(url, loc)
@@ -474,5 +469,4 @@ def decode_share_url(ref, opener=None, max_hops=5, follow_short_links=True, salv
             result = decode_share_fragment(hop_frag, salvage=salvage)
             result["url"] = url
             return result
-    raise NanoodleError(
-        "share link: gave up after %d redirects without finding a share fragment" % max_hops)
+    raise _bad_link("gave up after %d redirects without finding a share fragment" % max_hops)

@@ -3,11 +3,11 @@ user-supplied keys. Mirrors play.html deriveInputs / deriveOutputs / deriveSetti
 
 import re
 from dataclasses import dataclass, field as dc_field
-from typing import Any, List, Optional
+from typing import Any, List, NamedTuple, Optional
 
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option
-from .graph import (MAX_FRAMES, NODE_TYPES, display_name, frame_count, locked_node, optional_node,
+from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, display_name, frame_count, locked_node, optional_node,
                     topo_order, wired_frames_floor)
 
 
@@ -148,10 +148,10 @@ SETTING_SPECS = {
                  ("background", "Background", "select", "dark", ["dark", "light", "transparent"]),
                  ("clipAxis", "Slice axis", "select", "none", ["none", "x", "y", "z"]),
                  ("clipPos", "Slice position (-1..1)", "number", "0", None),
-                 ("clipSweep", "Video: sweep the slice", "boolean", False, None),
+                 ("clipSweep", "Video: sweep the slice", "boolean", None, None),
                  ("explode", "Explode parts (0..1)", "number", "0", None),
-                 ("isolate", "Isolate part (index, name, or largest)", "text", "", None),
-                 ("animClip", "Animation clip (name or index)", "text", "", None),
+                 ("isolate", "Isolate part (index, name, or largest)", "text", None, None),
+                 ("animClip", "Animation clip (name or index)", "text", None, None),
                  ("animTime", "Animation time (s)", "number", "0", None),
                  ("turntable", "Video: turntable (deg)", "number", "360", None),
                  ("duration", "Video: duration (s)", "number", "2", None),
@@ -475,14 +475,26 @@ def _index(items, *keys):
     return out
 
 
+class _Wired(NamedTuple):
+    """Stands where a spec would, for a field that a wire supplies."""
+    node_id: str
+    field: str
+
+
+def _wired_error(what, key, wired, graph):
+    return NanoodleError(
+        "%s %r is wired — a link supplies %s.%s, so it cannot be given" % (what, key, *wired),
+        code="wired", node_id=wired.node_id, node_name=display_name(graph.node(wired.node_id)))
+
+
 def _by_address(specs, links):
-    """Normalized "nodeId.field" -> {node id: spec}, with None for a wired field."""
+    """Normalized "nodeId.field" -> {node id: spec or _Wired}."""
     out = {}
     for s in specs:
         out.setdefault(_norm(f"{s.node_id}.{s.field}"), {})[s.node_id] = s
     for l in links:
         if l.to_node is not None:
-            out.setdefault(_norm(f"{l.to_node}.{l.to_port}"), {})[l.to_node] = None
+            out.setdefault(_norm(f"{l.to_node}.{l.to_port}"), {})[l.to_node] = _Wired(l.to_node, l.to_port)
     return out
 
 
@@ -492,8 +504,7 @@ def _addressed(what, key, spelling, found):
     if head in found:
         found = {head: found[head]}
     if len(found) > 1:
-        raise _ambiguous(what, key, ["%s.%s" % (nid, s.field) if s else
-                                     "%s.%s (wired)" % (nid, spelling.rpartition(".")[2])
+        raise _ambiguous(what, key, ["%s.%s%s" % (nid, s.field, " (wired)" if isinstance(s, _Wired) else "")
                                      for nid, s in found.items()])
     return next(iter(found.values()))
 
@@ -512,6 +523,7 @@ class InputResolver(object):
 
     def __init__(self, inputs, graph, unlisted=()):
         self._inputs = inputs
+        self._graph = graph
         self._keys = _index(inputs, lambda s: s.key)
         self._addresses = _by_address([*inputs, *unlisted], graph.links)
         self._nodes = _index(inputs, lambda s: s.node_id)
@@ -532,9 +544,8 @@ class InputResolver(object):
         # qualified address so node IDs containing a dot work as well.
         if k in self._addresses:
             spec = _addressed("input", key, spelling, self._addresses[k])
-            if spec is None:
-                raise NanoodleError("input %r is wired — a link supplies it, it cannot be given as an input" % key,
-                                    code="wired")
+            if isinstance(spec, _Wired):
+                raise _wired_error("input", key, spec, self._graph)
             return spec
         hits = self._nodes.get(k, ())
         hits = [s for s in hits if s.node_id == spelling] or hits
@@ -558,9 +569,27 @@ class InputResolver(object):
                 return hit[0]
             if hit:
                 raise self._ambiguous(key, hit)
+        locked = self._locked(key)
+        if locked is not None:
+            node = self._graph.node(locked.node_id)
+            raise NanoodleError(
+                "input %r targets locked node %s (%s) — a locked node always runs with its stored fields"
+                % (key, node.id, display_name(node)), code="locked", node_id=node.id, node_name=display_name(node))
         raise NanoodleError(
             "unknown input %r — available inputs: %s"
             % (key, ", ".join(sorted(s.key for s in self._inputs)) or "(none)"), code="unknown-input")
+
+    def _locked(self, key):
+        """The input ``key`` would name if its node were not locked, or None."""
+        nodes = {n.id: Node(n.id, n.type, {**n.fields, "locked": False}, n.name)
+                 for n in self._graph.nodes.values() if locked_node(n)}
+        if not nodes:
+            return None
+        unlocked = Graph(nodes, [l for l in self._graph.links if l.to_node in nodes], [])
+        try:
+            return InputResolver(derive_inputs(unlocked), unlocked).resolve(key)
+        except NanoodleError:
+            return None
 
     @staticmethod
     def _ambiguous(key, specs):
@@ -574,17 +603,18 @@ def resolve_input_key(inputs, key, graph):
 
 class SettingResolver(object):
     """Finds the setting a caller's key names: canonical "nodeId.field" before friendly
-    names ("Writer.model"), a bare node name, and a bare field or label."""
+    names ("Writer.model") and a bare field or label."""
 
     def __init__(self, settings, graph):
         self._settings = settings
+        self._graph = graph
         self._addresses = _by_address(settings, graph.links)
         nodes = {nid: _norm(display_name(n)) for nid, n in graph.nodes.items()}
         self._friendly = {}
         for s in settings:
             self._friendly.setdefault((nodes[s.node_id], _norm(s.field)), []).append(s)
-        self._friendly_wired = {(nodes[l.to_node], _norm(l.to_port)) for l in graph.links if l.to_node in nodes}
-        self._names = _index([s for s in settings if s.node_name], lambda s: s.node_name)
+        self._friendly_wired = {(nodes[l.to_node], _norm(l.to_port)): _Wired(l.to_node, l.to_port)
+                                for l in graph.links if l.to_node in nodes}
         self._labels = _index(settings, lambda s: s.field, lambda s: s.label)
 
     def resolve(self, key):
@@ -597,8 +627,8 @@ class SettingResolver(object):
             head, _dot, field = k.rpartition(".")
             found = self._friendly.get((head, field))
             if not found and (head, field) in self._friendly_wired:
-                found = [None]
-            found = found or self._names.get(k) or self._labels.get(k) or ()
+                found = [self._friendly_wired[head, field]]
+            found = found or self._labels.get(k) or ()
         if len(found) > 1:
             raise _ambiguous("setting", key, [s.key for s in found])
         if not found:
@@ -606,9 +636,8 @@ class SettingResolver(object):
                 "unknown setting %r — available settings: %s"
                 % (key, ", ".join(sorted(s.key for s in self._settings)) or "(none)"), code="unknown-setting")
         spec = found[0]
-        if spec is None:
-            raise NanoodleError(
-                "setting %r is wired — a link decides it upstream, it cannot be overridden" % key, code="wired")
+        if isinstance(spec, _Wired):
+            raise _wired_error("setting", key, spec, self._graph)
         return spec
 
 

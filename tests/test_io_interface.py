@@ -245,8 +245,9 @@ class LockedFieldsTest(MockedTest):
         ]}
         wf = self.wf_dict(graph)
         self.assertEqual(wf.inputs, [])
-        with self.assertRaisesRegex(NanoodleError, "unknown input"):
+        with self.assertRaisesRegex(NanoodleError, "targets locked node label") as refused:
             wf.run({"label.text": "replacement"})
+        self.assertEqual((refused.exception.code, refused.exception.node_id), ("locked", "label"))
         with self.assertRaisesRegex(NanoodleError, "targets locked node writer"):
             wf.run(settings={"writer.model": "replacement"})
         self.assertEqual(self.mock.requests, [])
