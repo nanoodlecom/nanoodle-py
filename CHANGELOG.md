@@ -15,7 +15,12 @@ Command line
 - `--submit-timeout-ms 0` means no limit.
 - Ctrl-C and SIGTERM save finished outputs and print the normal report. The job ID of a video, 3D or music step is printed as soon as it is known, also with `--json`.
 
+Errors
+- **A missing model, prompt or media, or a bad `extraJson`, raises `NanoodleError` before the run starts.** It used to raise `RunError`. Code that reads `error.result` must catch `RunError` first: a plain `NanoodleError` has no `.result`.
+
 Running
+- **The IDs of steps are always text**, also when the graph file has them as numbers: use `result.nodes["3"]`, not `result.nodes[3]`.
+- **An empty chat answer is a result.** It used to be an error.
 - **At most 32 steps work at once.** Pass `max_concurrency` to `run()` to change it.
 - **A run that is certain to fail stops before anything is billed**: a step with no model, a Choice without options, a list given as text, a missing ffmpeg or Chromium, an unusable `--out` folder. Steps behind a gate or branch, or with `onError: "skip"`, are not checked in advance.
 - **`cost_exact` is `False` only when a request that can bill was sent and no price came back.** A custom endpoint is not NanoGPT spending, so it never makes the total inexact.
@@ -26,6 +31,22 @@ Running
 - A job is given up after 60 status checks in a row that fail or name no known status, with the code `poll-timeout` and the job ID.
 - Settings outside their limits are refused with the code `invalid-setting`. A saved number that is not a number counts as unset.
 - Text outputs are always text, and numbers in them are written as in JavaScript (`5`, not `5.0`).
+
+- Image variations are cut to the model's `max_output_images`, and pictures past its `max_input_images` are not sent, when the catalog is there.
+- Clean voice no longer measures its source. Without a stated length its estimate is for 60 seconds.
+- A wired number that cannot be read is an error with the code `invalid-input`. It used to be left out.
+- A wire that brings nothing leaves the setting stored under it, read as if there were no wire.
+- A list of pictures can be wired to any picture input. Edit sends them all, other steps use the first.
+- Only the main output decides whether a paid step worked. An extra picture or companion file that cannot be fetched is left out, with an `output-dropped` entry in `result.notices`.
+- The time limit of a paid request covers its whole answer, not each part of it.
+
+Your own `http=` transport
+- **It must return redirect answers instead of following them.** nanoodle decides which redirects are safe for the key.
+- `default_http` no longer takes `follow_redirects` and `max_bytes`. Some names with a leading underscore moved to other modules. The names without one can still be imported from where they were in 0.9.
+
+x402
+- **An error answer after a deposit was sent has the code `x402`, and the step never asks for a second deposit.** Without a price in the answer, `cost_exact` is `False`. An invoice that was not paid is free and leaves it `True`.
+- Asking for the result of a paid deposit has the time limit of a submit, and is repeated after a passing error until the invoice expires.
 
 Loading
 - A setting is addressed by its step and field, such as `n3.size`. The bare name of a step with one setting is no longer accepted.
@@ -46,6 +67,15 @@ Loading
 - `NANOGPT_BASE_URL` in the CLI.
 
 ### Fixed
+- An interim answer such as `103 Early Hints` was taken for the answer to a request.
+- Ctrl-C keeps the outputs, cost and job IDs so far, also when it is pressed twice. A price that arrives while a run is being stopped is counted.
+- A paid request that broke off while it was sent, or after a redirect, counts as perhaps billed. A price on a redirect answer is counted.
+- Links, answers and text that cannot be read fail the step with a code instead of a raw Python exception.
+- The CLI prints text that the terminal's encoding does not have, and its reports never hold `Infinity` or `NaN`.
+- Files get at most 80 characters of an output's name.
+- A `Workflow` can be used by several threads from the start, and a run goes on when the system has no more threads to give.
+- Idle connections are closed after a while, whichever host they lead to.
+- Video steps work when the path of the temporary folder has a `%` in it.
 - Ctrl-C could be ignored when it arrived at the end of one of the run's short waits, in about one run in a hundred under load.
 - Share links that a chat app damaged, or that hold several gzip members or a byte-order mark, are read as the JavaScript version reads them.
 - Resizing, WAV trims and joins of matching MP4 clips no longer need ffmpeg. Videos use the first H.264 encoder that works.
