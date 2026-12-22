@@ -158,10 +158,17 @@ def _held_media(graph, wires, source):
     return as_url(node.fields.get(field)) if field and not wires.fed(node.id, field) else None
 
 
+def _brings_nothing(graph, wires, source):
+    """Is it the wire of an optional file step that was left empty?"""
+    field = UPLOAD_FIELDS.get(graph.node(source[0]).type)
+    return bool(field) and not wires.fed(source[0], field) and is_blank(graph.node(source[0]).fields.get(field))
+
+
 def check_steps(graph, steps, wires, catalog):
     """Refuse what is certain to fail: no model, no media, too few options, too large a clip."""
     for node in steps:
         ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
+        ports = {port: source for port, source in ports.items() if not _brings_nothing(graph, wires, source)}
         media = {port: _held_media(graph, wires, source) for port, source in ports.items()}
         with blamed(node):
             check_step(node, ports, wired_fields, catalog, media)
