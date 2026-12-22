@@ -1,5 +1,6 @@
 # sdist contents: package sources + docs; tests stay in the repo
 # (the default template would ship tests/test_*.py without their
 # harness/fixtures — a broken subset, so exclude them entirely)
+# pyproject.toml lists the docs that are installed. They are in the sdist too.
 prune tests
-recursive-include docs *.md
+include CHANGELOG.md

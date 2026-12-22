@@ -40,16 +40,19 @@ dependencies = ["Pillow>=11.3.0"]
 render3d = ["playwright>=1.56"]
 
 [tool.setuptools]
-packages = ["nanoodle", "nanoodle.cli", "nanoodle.docs"]
+packages = ["nanoodle", "nanoodle.cli", "nanoodle.docs", "nanoodle.conformance"]
 
-# The specs go along, so that a reader without network (often an AI agent) finds them.
+# The docs go along, so that a reader without network (often an AI agent) finds them.
 [tool.setuptools.package-dir]
 "" = "src"
 "nanoodle.docs" = "docs"
+"nanoodle.conformance" = "conformance"
 
 [tool.setuptools.package-data]
 nanoodle = ["py.typed", "render3d_assets/*", "render3d_assets/addons/*/*.js"]
-"nanoodle.docs" = ["*.md"]
+# A path is relative to its folder: this one puts AGENTS.md beside docs, where its links work.
+"nanoodle.docs" = ["*.md", "report.schema.json", "../AGENTS.md"]
+"nanoodle.conformance" = ["README.md", "nodes.json"]
 
 [project.urls]
 Homepage = "https://nanoodle.com"
