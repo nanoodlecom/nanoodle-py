@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 (unreleased)
+## 0.10.0 (2026-12-22)
 
 The Python, JavaScript and Rust executors now follow one contract for requests, results, error codes and the command line.
 
@@ -63,7 +63,7 @@ Loading
 - `code` on errors, step records and load warnings, `node_id` and `node_name` on errors about one step, `run_id` and `skip_reason` on step records, `result.notices`.
 - The local steps Composite images and Depth shift.
 - Type annotations for the public API, with `py.typed`.
-- The specs are installed with the package. `python -m nanoodle --help` ends with where they are.
+- The docs are installed with the package: the specs, `DESIGN.md`, `ESTIMATE.md`, the JSON schema of the report, the table of step types and `AGENTS.md` for coding agents. `python -m nanoodle --help` ends with where they are.
 - `NANOGPT_BASE_URL` in the CLI.
 
 ### Fixed
