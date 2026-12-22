@@ -23,6 +23,8 @@ import re
 import urllib.error
 import urllib.request
 import zlib
+from collections.abc import Callable
+from typing import Any, Optional
 from urllib.parse import urljoin
 
 from .errors import NanoodleError
@@ -36,7 +38,7 @@ _FRAG_RE = re.compile(r"^#?(ga|[gja])=")
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
-def is_share_ref(s):
+def is_share_ref(s: object) -> bool:
     """True when a string is addressable as a share link: an http(s) URL, or a
     bare #g=/#j=/#a= (or tail g=/j=/a=) fragment."""
     return isinstance(s, str) and bool(_URL_RE.match(s) or _FRAG_RE.match(s))
@@ -261,7 +263,7 @@ def _lax_text(data):
     return data.decode("utf-8", errors="replace") if data else None
 
 
-def decode_share_fragment(fragment, salvage=True):
+def decode_share_fragment(fragment: str, salvage: bool = True) -> dict[str, Any]:
     """Decode a share fragment ("#g=…", "g=…", "#a=…", …) to its graph.
 
     Returns a dict ``{"graph": dict, "kind": "g"|"j"|"a", "app": dict|None}``.
@@ -367,7 +369,7 @@ def _fragment_of(url):
     return None if i == -1 else url[i:]
 
 
-def share_fragment_of(ref):
+def share_fragment_of(ref: Optional[str]) -> Optional[str]:
     """The share fragment ``decode_share_url`` reads from ``ref`` without any
     network request, or None when it would resolve ``ref`` as a short link.
 
@@ -412,7 +414,8 @@ def _default_opener(url):
         raise NanoodleError("share link: could not resolve %s: %s" % (url, e), code="network") from e
 
 
-def decode_share_url(ref, opener=None, max_hops=5, follow_short_links=True, salvage=True):
+def decode_share_url(ref: str, opener: Optional[Callable] = None, max_hops: int = 5,
+                     follow_short_links: bool = True, salvage: bool = True) -> dict[str, Any]:
     """Decode any nanoodle share reference — a full URL, a bare fragment, or a
     shortener link (da.gd/TinyURL/…) whose redirect target carries the fragment.
 

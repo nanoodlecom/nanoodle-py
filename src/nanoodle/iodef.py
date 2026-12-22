@@ -13,6 +13,8 @@ from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, display_name, frame_cou
 
 @dataclass
 class InputSpec:
+    """One input of a workflow. ``key`` and "node_id.field" both name it in run(inputs)."""
+
     key: str
     node_id: str
     field: str
@@ -26,6 +28,8 @@ class InputSpec:
 
 @dataclass
 class OutputSpec:
+    """One output of a workflow: result[key]. ``type`` is the step's type, ``ports`` its ports, main one first."""
+
     key: str
     node_id: str
     type: str
@@ -34,6 +38,8 @@ class OutputSpec:
 
 @dataclass
 class SettingSpec:
+    """One setting of a workflow. ``key`` is "node_id.field", the name for run(settings=...)."""
+
     key: str
     node_id: str
     field: str

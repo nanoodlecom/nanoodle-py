@@ -15,6 +15,7 @@ import math
 import re
 import urllib.parse
 from datetime import datetime, timezone
+from typing import Any, Optional
 
 from .errors import NanoodleError
 
@@ -50,7 +51,7 @@ def _to_ms(v):
         return None
 
 
-def parse_nano_invoice(body, base_url):
+def parse_nano_invoice(body: Any, base_url: str) -> Optional[dict[str, Any]]:
     """Pull the Nano payment option out of a 402 response body.
 
     Looks in the x402-standard ``accepts`` array first, then the NanoGPT

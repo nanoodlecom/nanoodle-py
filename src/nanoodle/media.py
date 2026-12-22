@@ -2,9 +2,12 @@
 
 import base64
 import binascii
+import builtins
 import os
 import re
 import tempfile
+from collections.abc import Callable
+from typing import Optional, Union
 
 from .errors import NanoodleError
 
@@ -175,7 +178,8 @@ class MediaRef(object):
     the payload; ``ref.save(path)`` writes it to disk.
     """
 
-    def __init__(self, url, mime=None, fetcher=None, downloader=None):
+    def __init__(self, url: str, mime: Optional[str] = None, fetcher: Optional[Callable] = None,
+                 downloader: Optional[Callable] = None) -> None:
         self.url = url
         self._fetcher = fetcher  # callable(url) -> (bytes, content_type) for https
         # callable(url, path) -> content_type for https: streams to disk with
@@ -188,7 +192,8 @@ class MediaRef(object):
             mime = head.split(";")[0] or None
         self.mime = mime
 
-    def bytes(self):
+    def bytes(self) -> builtins.bytes:
+        """The content, decoded or downloaded into memory."""
         if is_data_url(self.url):
             _, data = parse_data_url(self.url)
             return data
@@ -199,7 +204,8 @@ class MediaRef(object):
             self.mime = ctype.split(";")[0].strip() or None
         return data
 
-    def save(self, path):
+    def save(self, path: Union[str, os.PathLike]) -> Union[str, os.PathLike]:
+        """Write the content to ``path``, replacing a file there, and return ``path``."""
         if is_data_url(self.url):
             _, data = parse_data_url(self.url)
             return _write_atomic(path, data)
@@ -210,11 +216,12 @@ class MediaRef(object):
             return path
         return _write_atomic(path, self.bytes())
 
-    def suggested_extension(self):
+    def suggested_extension(self) -> str:
+        """A file extension for the content without the dot, "bin" when unknown."""
         mime = self.mime or (sniff_mime(self.bytes()) if is_data_url(self.url) else None)
         return _MIME_EXT.get((mime or "").split(";")[0].strip().lower(), "bin")
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.url
 
     def __repr__(self):
@@ -239,7 +246,7 @@ def as_url(value):
     return value.url if isinstance(value, MediaRef) else value
 
 
-def media_from_file(path, mime=None):
+def media_from_file(path: Union[str, os.PathLike], mime: Optional[str] = None) -> MediaRef:
     """Read a local file into a MediaRef with an inline data: URL."""
     with open(path, "rb") as f:
         data = f.read()

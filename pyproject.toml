@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nanoodle"
-version = "0.9.2"
+version = "0.10.0"
 description = "Run nanoodle visual AI workflows from Python — local and API executor for saved noodle-graph.json files"
 readme = "README.md"
 license = { text = "MIT" }
@@ -32,14 +32,24 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Multimedia :: Graphics",
+    "Typing :: Typed",
 ]
 dependencies = ["Pillow>=11.3.0"]
 
 [project.optional-dependencies]
 render3d = ["playwright>=1.56"]
 
+[tool.setuptools]
+packages = ["nanoodle", "nanoodle.cli", "nanoodle.docs"]
+
+# The specs go along, so that a reader without network (often an AI agent) finds them.
+[tool.setuptools.package-dir]
+"" = "src"
+"nanoodle.docs" = "docs"
+
 [tool.setuptools.package-data]
-nanoodle = ["render3d_assets/*", "render3d_assets/addons/*/*.js"]
+nanoodle = ["py.typed", "render3d_assets/*", "render3d_assets/addons/*/*.js"]
+"nanoodle.docs" = ["*.md"]
 
 [project.urls]
 Homepage = "https://nanoodle.com"
@@ -49,6 +59,3 @@ Issues = "https://github.com/nanoodlecom/nanoodle-py/issues"
 
 [project.scripts]
 nanoodle-py = "nanoodle.__main__:program"
-
-[tool.setuptools.packages.find]
-where = ["src"]

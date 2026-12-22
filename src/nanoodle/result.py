@@ -1,5 +1,7 @@
 """What a run returns: a record per step, and the outputs, errors and cost of the whole."""
 
+from typing import Any, Optional
+
 from .errors import GatedOutputError
 
 
@@ -19,20 +21,20 @@ class NodeRun(object):
     __slots__ = ("status", "out", "error", "code", "cost_usd", "ms", "gate", "gated_by", "skip_reason",
                  "run_id")
 
-    def __init__(self):
-        self.status = "pending"
-        self.out = None
-        self.error = None
-        self.code = None          # the shared error code of ``error``, when it has one
-        self.cost_usd = None
-        self.ms = None
-        self.gate = None
-        self.gated_by = None
-        self.skip_reason = None
+    def __init__(self) -> None:
+        self.status: str = "pending"
+        self.out: Optional[dict] = None
+        self.error: Optional[str] = None
+        self.code: Optional[str] = None          # the shared error code of ``error``, when it has one
+        self.cost_usd: Optional[float] = None
+        self.ms: Optional[int] = None
+        self.gate: Optional[dict] = None
+        self.gated_by: Optional[str] = None
+        self.skip_reason: Optional[str] = None
         # The provider's job id for an async video, 3D or audio step, once the
         # paid submit returned it. A step that timed out or was abandoned keeps
         # it, so the job that may still finish (and bill) can be found.
-        self.run_id = None
+        self.run_id: Optional[str] = None
 
     def __repr__(self):
         extra = ""
@@ -45,8 +47,18 @@ class NodeRun(object):
 
 
 class RunResult(object):
-    def __init__(self, outputs, nodes, errors, cost_usd, cost_exact, remaining_balance,
-                 prompt_trims=None, payments=None, gated=None, gated_outputs=None, notices=None):
+    """What a run made and what it cost.
+
+    ``result["Image"]`` is an output by its key or step ID: text, or a MediaRef for media.
+    ``errors`` can hold entries on a run that succeeded, for steps no output needed.
+    ``cost_exact`` is False when a request that can bill was sent and no price came back.
+    """
+
+    def __init__(self, outputs: dict[str, Any], nodes: dict[str, NodeRun], errors: list[dict],
+                 cost_usd: float, cost_exact: bool, remaining_balance: Optional[float],
+                 prompt_trims: Optional[list[dict]] = None, payments: Optional[list[dict]] = None,
+                 gated: Optional[list[dict]] = None, gated_outputs: Optional[dict[str, str]] = None,
+                 notices: Optional[list[dict]] = None) -> None:
         self.outputs = outputs                    # friendly key AND node-id key -> value
         self.nodes = nodes                        # node id -> NodeRun
         self.errors = errors                      # [{node_id, name, code, message}] in topological order — never gates
@@ -73,7 +85,7 @@ class RunResult(object):
         # deposit paid for came back 2xx.
         self.payments = payments or []
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: str) -> Any:
         if key in self.outputs:
             return self.outputs[key]
         normalized = str(key).strip().lower()
@@ -87,13 +99,14 @@ class RunResult(object):
                 "(see result.gated)" % (key, gate))
         raise KeyError("no output %r — available: %s" % (key, ", ".join(sorted(map(str, self.outputs)))))
 
-    def get(self, key, default=None):
+    def get(self, key: str, default: Any = None) -> Any:
+        """The output, or ``default`` when the run has none under this key."""
         try:
             return self[key]
         except KeyError:
             return default
 
-    def __contains__(self, key):
+    def __contains__(self, key: object) -> bool:
         return self.get(key, _MISSING) is not _MISSING
 
     def __repr__(self):

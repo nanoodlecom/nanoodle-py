@@ -6,6 +6,10 @@ Python 3.11 or later. Sprite nodes run in-process using the standard library and
     wf = Workflow.load("noodle-graph.json", api_key="...")
     result = wf.run({"Text": "a cozy ramen shop"})
     result["Image"].save("out.png")
+
+wf.inputs, wf.outputs and wf.settings describe a workflow. Failures are NanoodleError with a
+stable code. The specs are in the docs folder of this package: SPEC-io.md (inputs, outputs,
+settings), SPEC-engine.md (running, errors, cost) and SPEC-format.md (the saved file).
 """
 
 # edit models whose image ports are ORDERED roles — a caller building graphs needs the slot order
@@ -21,7 +25,7 @@ from .share import decode_share_fragment, decode_share_url, is_share_ref, share_
 from .workflow import NodeRun, RunResult, Workflow
 from .x402 import parse_nano_invoice
 
-__version__ = "0.9.2"
+__version__ = "0.10.0"
 
 __all__ = [
     "Workflow", "RunResult", "NodeRun",

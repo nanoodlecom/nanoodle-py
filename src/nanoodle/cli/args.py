@@ -116,7 +116,8 @@ def _run_flags(run):
                      help="keep this step's result under --out (default ./noodle-out), even if another step uses it. "
                           "Repeat for more steps. Find IDs under Nodes in inspect")
     run.add_argument("--json", action="store_true",
-                     help="print one JSON report on stdout, also when the run fails, and no progress on stderr")
+                     help="print one JSON report on stdout, also when the run fails, and no "
+                          "progress on stderr except job IDs")
     run.add_argument("--base-url", metavar="URL",
                      help="API address (default: $NANOGPT_BASE_URL, then https://nano-gpt.com)")
     run.add_argument("--pay", action="store_true",

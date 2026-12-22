@@ -43,7 +43,8 @@ import json
 import math
 import re
 import threading
-from collections.abc import Hashable
+from collections.abc import Hashable, Mapping
+from typing import Any, Optional, Union
 
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_PORT_RE, Graph, Node, is_input_port
 from .models import SONG_COUNT_RE, audio_dropped_keys
@@ -137,7 +138,8 @@ class Estimate(object):
 
     __slots__ = ("usd", "exact", "priced", "unpriced", "guessed", "items")
 
-    def __init__(self, usd, exact, priced, unpriced, guessed=0, items=None):
+    def __init__(self, usd: float, exact: bool, priced: int, unpriced: int, guessed: int = 0,
+                 items: Optional[list[dict]] = None) -> None:
         self.usd = usd
         self.exact = exact
         self.priced = priced
@@ -3289,7 +3291,8 @@ def node_unit_usd(node, catalogs=None, graph=None):
     return usd if _finite(usd) and usd >= 0 else None
 
 
-def estimate_graph_cost(graph, catalogs=None, strict=False):
+def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Optional[Mapping[str, list]] = None,
+                        strict: bool = False) -> Estimate:
     """Sum a graph's per-run forecast.
 
     ``catalogs`` is ``{"chat": [...], "image": [...], "video": [...], "audio": [...],

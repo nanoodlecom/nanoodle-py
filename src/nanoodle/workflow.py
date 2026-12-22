@@ -3,13 +3,16 @@
 import json
 import math
 import threading
+from collections.abc import Callable, Mapping
+from typing import Any, Optional, Union
 
 from .engine import MAX_POLL_FAILURES, Engine
 from .errors import LoadWarning, NanoodleError
 from .fields import timeout_ms as read_timeout_ms
 from .graph import Graph, Node, materialize, parse_graph_json
 from .inputs import fixed_setting_options   # noqa: F401 - imported from here by callers
-from .iodef import derive_inputs, derive_outputs, derive_settings
+from .estimate import Estimate, estimate_graph_cost
+from .iodef import InputSpec, OutputSpec, SettingSpec, derive_inputs, derive_outputs, derive_settings
 from .preflight import prepare
 from .result import NodeRun, RunResult   # noqa: F401 - imported from here by callers
 from .scheduler import DEFAULT_MAX_CONCURRENCY, GraphRun, _DaemonPool   # noqa: F401
@@ -24,12 +27,27 @@ class Workflow(object):
     >>> wf = Workflow.load("noodle-graph.json", api_key="...")
     >>> result = wf.run({"Text": "a cozy ramen shop"})
     >>> result["Image"].save("out.png")
+
+    ``warnings`` lists what looked wrong while loading: text with a ``code`` and a ``node_id``.
     """
 
-    def __init__(self, data, api_key=None, base_url="https://nano-gpt.com",
-                 http=None, poll_intervals=None, timeouts=None, payment=None,
-                 catalog=None, max_poll_failures=MAX_POLL_FAILURES):
-        self.warnings = []
+    def __init__(self, data: Mapping[str, Any], api_key: Optional[str] = None,
+                 base_url: str = "https://nano-gpt.com", http: Optional[Callable[..., Any]] = None,
+                 poll_intervals: Optional[Mapping[str, float]] = None,
+                 timeouts: Optional[Mapping[str, Optional[float]]] = None,
+                 payment: Optional[Callable[[dict], Any]] = None,
+                 catalog: Optional[Mapping[str, list]] = None,
+                 max_poll_failures: int = MAX_POLL_FAILURES) -> None:
+        """``data`` is a parsed save. ``load`` and ``from_dict`` pass their options on to here.
+
+        ``api_key``: None reads $NANOGPT_API_KEY, "" is no key. ``payment``: called with a Nano
+        invoice for each paid request of a run without a key. ``http``: sends the requests in
+        place of the built-in transport. ``poll_intervals`` and ``timeouts`` are in seconds, by
+        kind of job ("video", "model3d", "audio"); ``timeouts["submit"]`` limits one request that
+        can bill. ``catalog``: NanoGPT's model lists by kind; nothing is fetched.
+        ``max_poll_failures``: failed status checks in a row before a job is given up on.
+        """
+        self.warnings: list[str] = []
         self.graph = materialize(data, self.warnings)
         # accountless x402: a callback that sends the Nano invoice (never a seed).
         # api_key="" stays explicitly keyless — only None falls back to the env var.
@@ -59,7 +77,7 @@ class Workflow(object):
     # ---- constructors -------------------------------------------------------
 
     @classmethod
-    def load(cls, src, **opts):
+    def load(cls, src: str, **opts: Any) -> "Workflow":
         """Load a workflow from a noodle-graph.json file on disk, or from any
         nanoodle share link — a full URL (nanoodle.com/#g=…, /play.html#a=…, a
         da.gd/TinyURL short link) or a bare #g=/#j=/#a= fragment. Direct
@@ -95,8 +113,8 @@ class Workflow(object):
         return cls(parse_graph_json(data), **opts)
 
     @classmethod
-    def from_dict(cls, data, **opts):
-        """Accepts a parsed dict or a JSON string."""
+    def from_dict(cls, data: Union[Mapping[str, Any], str], **opts: Any) -> "Workflow":
+        """Load a workflow from a parsed dict or a JSON string. Options as in the constructor."""
         if isinstance(data, str):
             data = parse_graph_json(data)
         return cls(data, **opts)
@@ -104,24 +122,27 @@ class Workflow(object):
     # ---- public interface ---------------------------------------------------
 
     @property
-    def inputs(self):
+    def inputs(self) -> list[InputSpec]:
+        """What a run accepts, in the order the app shows it. ``key`` names an input for run()."""
         if self._inputs is None:
             self._inputs = derive_inputs(self.graph, self.catalog, self._unlisted_inputs)
         return self._inputs
 
     @property
-    def outputs(self):
+    def outputs(self) -> list[OutputSpec]:
+        """What a run returns: one entry per step that no other step uses."""
         if self._outputs is None:
             self._outputs = derive_outputs(self.graph)
         return self._outputs
 
     @property
-    def settings(self):
+    def settings(self) -> list[SettingSpec]:
+        """What ``settings=`` of run() can override: models, sizes, switches and so on."""
         if self._settings is None:
             self._settings = derive_settings(self.graph)
         return self._settings
 
-    def estimate(self, catalogs=None, strict=False):
+    def estimate(self, catalogs: Optional[Mapping[str, list]] = None, strict: bool = False) -> Estimate:
         """USD forecast for one run, from a caller-supplied catalog. Nothing is fetched.
 
         ``catalogs`` defaults to the catalog passed at construction. Each billable
@@ -132,12 +153,11 @@ class Workflow(object):
         that charges strangers. Local nodes are free. An untouched video audio
         switch is priced at the catalog default.
         """
-        from .estimate import estimate_graph_cost
         return estimate_graph_cost(self.graph, self.catalog if catalogs is None else catalogs,
                                    strict=strict)
 
-    def check_balance(self):
-        """Optional helper: POST /api/check-balance -> usd balance (float)."""
+    def check_balance(self) -> Optional[float]:
+        """The balance of the API key's account in USD, asked from NanoGPT."""
         engine = self._make_engine(None)
         resp = engine._post_json("/api/check-balance", {})
         j = json.loads(resp.text())
@@ -145,11 +165,17 @@ class Workflow(object):
 
     # ---- run ----------------------------------------------------------------
 
-    def run(self, inputs=None, settings=None, timeout=None, on_progress=None, *,
-            cancel=None, max_concurrency=DEFAULT_MAX_CONCURRENCY, timeout_ms=None):
+    def run(self, inputs: Any = None, settings: Optional[Mapping[str, Any]] = None,
+            timeout: Optional[float] = None, on_progress: Optional[Callable[[dict], Any]] = None, *,
+            cancel: Any = None, max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+            timeout_ms: Optional[float] = None) -> RunResult:
         """Run the workflow and return a RunResult. Raises RunError (with ``.result``)
         when an output could not be made or the run was stopped.
 
+        ``inputs`` maps the keys in ``Workflow.inputs`` to text, a MediaRef or a media URL; a
+        workflow with one required input takes the bare value. ``settings`` maps the keys in
+        ``Workflow.settings`` to values. ``on_progress`` is called with a dict per event,
+        whose "type" is node-start, node-done, node-error and so on.
         ``timeout`` is in seconds; None means no limit and 0 starts no work.
         ``timeout_ms`` is the same limit as the ``timeoutMs`` of the other executors
         and of a step: milliseconds, where 0 and None mean no limit. The nearer one applies.
