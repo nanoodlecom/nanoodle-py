@@ -26,6 +26,7 @@ import zlib
 from urllib.parse import urljoin
 
 from .errors import NanoodleError
+from .graph import parse_graph_json
 from .unset import js_trim
 
 # ASCII only when ignoring case, as in JavaScript: without re.ASCII the long s
@@ -41,10 +42,12 @@ def is_share_ref(s):
     return isinstance(s, str) and bool(_URL_RE.match(s) or _FRAG_RE.match(s))
 
 
-def _b64url_to_bytes(s, what):
+def _b64url_to_bytes(s, what, salvage=False):
     if not _B64URL_RE.match(s):
         raise NanoodleError(
             "share link: %s payload is not base64url data — is the URL complete?" % what)
+    if salvage and len(s) % 4 == 1:
+        s = s[:-1]   # a cut-off link: one character alone holds no whole byte
     # restore the '=' padding urlsafe_b64decode requires (share links drop it);
     # a truncated link can still be an impossible base64 length → friendly error
     try:
@@ -55,13 +58,9 @@ def _b64url_to_bytes(s, what):
 
 
 def _parse_json(text, what):
-    import json
     try:
-        return json.loads(text)
-    # Python's parser recurses once per nesting level, so a link nested a few
-    # thousand levels deep raises RecursionError. No graph is that deep: it is
-    # refused like any other text that is not a graph's JSON.
-    except (ValueError, RecursionError):
+        return parse_graph_json(text)
+    except NanoodleError:
         raise NanoodleError(
             "share link: %s payload decoded but is not valid JSON — the link may be truncated"
             % what)
@@ -70,8 +69,16 @@ def _parse_json(text, what):
 def _gunzip_text(buf, what):
     try:
         # wbits 16 + MAX_WBITS decodes a gzip container (matches the editor's
-        # CompressionStream('gzip') and nanoodle-js's gunzipSync)
-        return zlib.decompress(buf, 16 + zlib.MAX_WBITS).decode("utf-8")
+        # CompressionStream('gzip') and nanoodle-js's gunzipSync). A gzip file may
+        # hold several members; bytes that are not one mean a damaged link.
+        out = []
+        while buf or not out:
+            member = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            out.append(member.decompress(buf))
+            if not member.eof:
+                raise zlib.error("incomplete gzip data")
+            buf = member.unused_data
+        return b"".join(out).decode("utf-8")
     except (zlib.error, UnicodeDecodeError):
         raise NanoodleError(
             "share link: %s payload is not valid gzip data — the link may be truncated" % what)
@@ -283,7 +290,7 @@ def decode_share_fragment(fragment, salvage=True):
             "format. Open the link in a browser and use 🔗 Share to mint a #g= workflow "
             "link instead.")
     if f.startswith("g="):
-        buf = _b64url_to_bytes(f[2:], "#g=")
+        buf = _b64url_to_bytes(f[2:], "#g=", salvage)
         text = None
         try:
             text = _gunzip_text(buf, "#g=")
@@ -299,7 +306,7 @@ def decode_share_fragment(fragment, salvage=True):
             raise strict_err
         return {"graph": graph, "kind": "g", "app": None, "recovered": True}
     if f.startswith("j="):
-        text = _b64url_to_bytes(f[2:], "#j=").decode("utf-8", errors="replace")
+        text = _b64url_to_bytes(f[2:], "#j=", salvage).decode("utf-8", errors="replace")
         try:
             return {"graph": _parse_json(text, "#j="), "kind": "j", "app": None}
         except NanoodleError as e:
@@ -314,9 +321,9 @@ def decode_share_fragment(fragment, salvage=True):
         strict_err = None
         json_text = None
         if tag[:1] == "u":
-            json_text = _b64url_to_bytes(tag[1:], "#a=u").decode("utf-8", errors="replace")
+            json_text = _b64url_to_bytes(tag[1:], "#a=u", salvage).decode("utf-8", errors="replace")
         else:
-            buf = _b64url_to_bytes(tag, "#a=")
+            buf = _b64url_to_bytes(tag, "#a=", salvage)
             try:
                 json_text = _gunzip_text(buf, "#a=")
             except NanoodleError as e:
