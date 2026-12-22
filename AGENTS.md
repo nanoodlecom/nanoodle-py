@@ -39,7 +39,7 @@ node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle" --filter sm
 node conformance/sync.mjs --check                     # are the shared copies unchanged
 ```
 
-To test Render 3D, install the extra `render3d`, set `NANOODLE_CHROME` to a Chrome or Chromium, and set `NANOODLE_TEST_RENDER3D=1`. Without that variable the test is skipped.
+To test Render 3D, install the extra `render3d`, set `NANOODLE_CHROME` to a Chrome or Chromium, and set `NANOODLE_TEST_RENDER3D=1`. Without that last variable the unit test is skipped. The 3D cases of the kit are skipped when it finds no browser, and fail when the extra is missing.
 
 Free commands to try a change by hand (save [greeting.json](https://nanoodle.com/guide/greeting.json) first):
 

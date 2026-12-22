@@ -435,8 +435,8 @@ mock. No key is needed. `scripts/live-spot-check.py` is the one script that spen
 - [Agent skills](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/agent-skills.md)
 - [Trace a sticker into SVG or extend a video twice](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/vector-and-video-workflows.md)
 
-These files are also in the installed package, in the folders that the last line of
-`nanoodle-py --help` names.
+These files are also in the installed package. The last line of `nanoodle-py --help`
+names their folder, and `AGENTS.md` is one folder above it.
 
 ## Publishing to PyPI
 
