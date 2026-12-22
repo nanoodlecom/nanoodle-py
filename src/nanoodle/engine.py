@@ -1088,14 +1088,12 @@ def _run_mupload(engine, node, inp, on_cost):
 def _run_endpoint(engine, node, inp, on_cost):
     from . import endpoint as ep
     target = ep.endpoint_resolve_target(node, inp)
-    ok = ep.endpoint_url_ok(target["url"])
-    if ok is not True:
-        raise NanoodleError(str(ok), code="invalid-setting")
+    url = ep.endpoint_url(target["url"])
     engine.check_cancel()
     body = ep.endpoint_request_body(target["mode"], node, inp, partial(chat_nodes.audio_input, engine))
     headers = ep.endpoint_headers(node.fields.get("auth"))
     try:
-        resp = send(engine.http, "POST", target["url"], headers, json_text(body),
+        resp = send(engine.http, "POST", url, headers, json_text(body),
                     engine._timeout_now(engine.submit_timeout), may_follow=ep.endpoint_may_follow)
     except NodeCancelled:
         raise
@@ -1107,7 +1105,7 @@ def _run_endpoint(engine, node, inp, on_cost):
     if not (200 <= resp.status < 300):
         raise NanoodleError(ep.endpoint_http_error(resp.status, resp.text()), code="http", status=resp.status)
     # The graph's own server. Never the NanoGPT key, never x402, never on_cost.
-    return ep.endpoint_parse_response(target["mode"], resp, engine, target["url"])
+    return ep.endpoint_parse_response(target["mode"], resp, engine, url)
 
 
 _EXECUTORS = {

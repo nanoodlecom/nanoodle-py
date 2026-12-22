@@ -8,8 +8,8 @@ from unittest import mock
 from tests._util import FAST, MockedTest
 from tests.harness import binary_response, chat_response
 
-from nanoodle import MediaRef, RunError
-from nanoodle.endpoint import endpoint_resolve_target, endpoint_url_ok
+from nanoodle import MediaRef, NanoodleError, RunError
+from nanoodle.endpoint import endpoint_resolve_target, endpoint_url, endpoint_url_ok
 from nanoodle.graph import Node
 
 
@@ -33,6 +33,34 @@ class EndpointUrlTest(unittest.TestCase):
             msg = endpoint_url_ok(bad)
             self.assertIsInstance(msg, str)
             self.assertIn(needle, msg)
+
+    def test_a_url_is_checked_and_asked_in_the_same_spelling(self):
+        for url, asked in (
+                ("http://127.0.0.1:9/x", "http://127.0.0.1:9/x"),
+                ("HTTP://LOCALHOST:9/x?q=1", "http://localhost:9/x?q=1"),
+                ("http://127.1:9/x", "http://127.0.0.1:9/x"),
+                ("http://2130706433:9/x", "http://127.0.0.1:9/x"),
+                ("http://0x7f.0.0.1:9/x", "http://127.0.0.1:9/x"),
+                ("http://%6cocalhost:9/x", "http://localhost:9/x"),
+                ("http://@127.0.0.1:9/x", "http://127.0.0.1:9/x"),
+                ("http:127.0.0.1:9/x", "http://127.0.0.1:9/x"),
+                ("http://[0:0::1]:9/a b", "http://[::1]:9/a%20b"),
+                ("http://box.local", "http://box.local/"),
+                ("https://example.com\\x", "https://example.com/x")):
+            with self.subTest(url=url):
+                self.assertEqual(endpoint_url(url), asked)
+
+    def test_near_misses_are_refused(self):
+        for url in ("http://010.0.0.1/x", "http://1_0.0.0.1/x", "http://example.com\\@127.0.0.1/x",
+                    "http://192.168.1.300/x", "http://127.0.0.2/x", "http://0.0.0.0/x", "http://localhost./x",
+                    "http://box.local./x", "http://[::ffff:127.0.0.1]/x", "http://u@127.0.0.1/x",
+                    "https://u:p@example.com/x", "http://100.64.0.1/x", "ftp://localhost/x", "http://127.0.0.1:99999/x",
+                    "http://[::1/x", "https:///", "127.0.0.1:9/x", ""):
+            with self.subTest(url=url):
+                with self.assertRaises(NanoodleError) as ctx:
+                    endpoint_url(url)
+                self.assertEqual(ctx.exception.code, "invalid-setting")
+                self.assertIsInstance(endpoint_url_ok(url), str)
 
     def test_choice_path_joins_the_authored_host(self):
         node = Node("e", "endpoint", {"url": "http://127.0.0.1:8787/v1/chat/completions", "mode": "chat"})
