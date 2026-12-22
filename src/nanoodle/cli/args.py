@@ -142,7 +142,7 @@ def build_parser():
     # The text after the flags is printed as it is: a wrapped path or link cannot be copied.
     shared = {"allow_abbrev": False, "formatter_class": argparse.RawDescriptionHelpFormatter,
               "epilog": _docs_line().replace("%", "%%")}
-    parser = argparse.ArgumentParser(prog="nanoodle", description="Run or inspect a saved nanoodle workflow",
+    parser = argparse.ArgumentParser(prog="nanoodle-py", description="Run or inspect a saved nanoodle workflow",
                                      allow_abbrev=False, add_help=False)
     parser.add_argument("--version", action="version", version="nanoodle " + __version__)
     commands = parser.add_subparsers(dest="cmd", required=True)
