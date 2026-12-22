@@ -31,23 +31,12 @@ agents.
 
 ```bash
 python -m pip install nanoodle
-python -m nanoodle run --help
+python -m nanoodle --version
 ```
 
-Look for `--save-step` to keep an intermediate result, or `--video-models`
-for video edits and Render 3D. If the flag you need is missing, use the
-current source. With Git installed, activate your project’s virtual environment
-first. This replaces Nanoodle and its dependencies in that environment, even
-if the version number stays the same.
-
-```bash
-python -m pip install --force-reinstall git+https://github.com/nanoodlecom/nanoodle-py.git
-python -m nanoodle run --help
-```
-
-Older builds can miss the Render 3D step, cut a soundtrack short or save just
-the first still. To use Render 3D, choose the
-[installation with Chromium](#render-a-3d-model-locally) instead.
+This guide describes version 0.10. What changed is in the [changelog](https://github.com/nanoodlecom/nanoodle-py/blob/main/CHANGELOG.md).
+Local video and sound steps need `ffmpeg` on your path. Render 3D needs the
+[installation with Chromium](#render-a-3d-model-locally).
 
 ## Quickstart (library)
 
@@ -345,33 +334,42 @@ python -m nanoodle run poster.noodle-graph.json --input "Idea=A ramen shop on a 
 ```
 
 - `--out DIR` — save media outputs to files. The folder is checked before the run starts. Without `--out`, a plain run saves media under `./noodle-out`, and `--json` returns each media URL in the payload instead of saving it. A file never replaces an earlier one: if `Image.png` exists, the run saves `Image_2.png`, then `Image_3.png`, and prints the name it used. When a Video to frames node is a final output, the CLI saves every extracted frame in order. With `--json`, `outputs` keeps the first image. For multiple frames, `frameFiles` lists their paths by output name.
-- `--json` — machine-readable result
-- `--env-file PATH` — load `.env`-style `KEY=VALUE` lines (existing env vars win)
+- `--json` — print one JSON report on stdout, whether the run finishes, fails or never starts. `inspect --json` prints the inputs, outputs, settings and steps.
+- `--input NAME=@FILE` and `--set NODE.FIELD=@FILE` — read the value from a file: UTF-8 text for a text input, the bytes for a picture, sound, video or 3D input. Write `@@` for a value that starts with `@`.
+- `--api-key K`, `--env-file PATH` — the first of the flag, the file and the `NANOGPT_API_KEY` variable that is given is used. The CLI warns when the file and the variable hold different keys. Other variables in the file count unless they are already set.
+- `--timeout-ms N` (or `--timeout SECONDS`), `--max-concurrency N`, `--poll-interval-ms N` — limits of the run
 
-With `--json`, a **failed** run still prints the same JSON on stdout — per-node
-`status` and `error`, the outputs that did complete, the cost already spent, any
-prompt trims (`promptTrims`) and any Nano deposit the run asked for (`payments`,
-empty unless you ran `--pay`) — and exits 1. Without `--json` a failed run prints
-the error on stderr and exits 1. If you asked for `--save-step`, the CLI
-also saves any requested steps that finished.
+`python -m nanoodle --help` lists every flag and where the installed docs are.
 
-That includes a failure caught **before** the first node runs (a missing required input,
-an unknown key, an unreadable graph). Nothing executed, so `nodes` is `{}` and `costUsd`
-is `0.0`, and the reason is in `errors[0].message`:
+| exit code | meaning |
+|---|---|
+| 0 | success, also when a Decide gate said no |
+| 1 | the run or the graph failed, or an output could not be saved |
+| 2 | wrong usage: an unknown flag, a missing or malformed value |
+| 130 | stopped with Ctrl-C or SIGTERM |
+
+A **failed** run still gives you what it made. Without `--json` the finished outputs are
+printed and saved, and stderr has the cost and the errors. With `--json` the report has the
+same keys as for a run that succeeded, and `runError` says why it failed. A run refused
+before its first step (a missing input, an unknown key, an unreadable graph) has no `nodes`
+and cost nothing:
 
 ```json
-{"outputs": {"Answer": null}, "costUsd": 0.0, "costExact": true, "remainingBalance": null,
- "nodes": {}, "errors": [{"node_id": null, "name": null,
-                          "message": "missing required input: Answer"}],
- "promptTrims": [], "payments": []}
+{"contract": 1, "outputs": {"Answer": null}, "costUsd": 0.0, "costExact": true, "remainingBalance": null,
+ "errors": [{"nodeId": "n1", "name": "Answer", "code": "missing-input",
+             "message": "missing required input: Answer (n1.prompt)", "node_id": "n1"}],
+ "gated": [], "promptTrims": [], "payments": [], "warnings": [],
+ "runError": {"code": "missing-input", "message": "missing required input: Answer (n1.prompt)"}, "nodes": {}}
 ```
 
-Ctrl-C stops the run and exits 130. With `--json`, stdout still gets the same
-payload: the steps that finished with their cost, the step that was running, and
-`costExact: false`, because a step already sent may still be billed.
+Match on `code`, not on the message. `payments` lists the Nano deposits a `--pay` run asked for.
 
-When an output cannot be saved, the CLI continues saving the other media.
-`--json` reports the save error and the unsaved output’s URL alongside the run result.
+Ctrl-C and SIGTERM stop the run, save what finished and print the same report. A step already
+sent may still be billed, so `costExact` is then `false`. The job ID of a video, 3D or music
+step is on stderr as soon as NanoGPT accepts the job. A second Ctrl-C does not wait for files.
+
+When an output cannot be saved, the CLI continues saving the other media and exits 1.
+The entry in `errors` has the code `output-save-failed` and the unsaved result's `url`, or its `text`.
 
 ### Keep a step that another step uses
 
@@ -401,7 +399,7 @@ and choose **Use sample**, then **Run**. You should see the dark tower, a wave,
 a paw at the switch and a beam of light. To try it in a terminal, save
 [inspect-four-frames.json](https://nanoodle.com/examples/library/inspect-four-frames.json)
 and [1-pixverse-multi-clip.mp4](https://nanoodle.com/examples/practice/1-pixverse-multi-clip.mp4)
-in one folder. Use the [current runner](#install) with FFmpeg and ffprobe.
+in one folder. You need FFmpeg and ffprobe.
 
 ```bash
 python -m nanoodle inspect inspect-four-frames.json
@@ -412,7 +410,7 @@ Look for four JPEGs in `stills`. In the inspection report, `frames.gap` is 2.5 s
 and `frames.stride` has no value. A stride counts frames and takes priority over
 the gap. To take four consecutive pictures, add `--set frames.stride=1` and change
 the output folder to `./close`. Now all four should show the dark tower.
-If the stride line is missing, follow the [source installation instructions](#install).
+If the stride line is missing, [install the current version](#install).
 
 ### Use the selected video settings
 
@@ -422,12 +420,13 @@ For example, one model calls the clip length `duration` and another calls it `se
 Without this file, the Python runner uses the standard field names saved in the graph.
 
 ```sh
-python -m nanoodle inspect film.json --video-models video-models.json
+python -m nanoodle inspect film.json --catalog video-models.json
 # Review the models, inputs and price before running. This step can spend balance.
-python -m nanoodle run film.json --video-models video-models.json --out ./film
+python -m nanoodle run film.json --catalog video-models.json --out ./film
 ```
 
-Both commands read the file locally. The settings file is optional. Local edits
+Both commands read the file locally. The settings file is optional. `--video-models` is the older name of `--catalog`,
+which also takes lists under `chat`, `image`, `video`, `audio` and `model3d` in one file. Local edits
 like trimming a saved clip work without it. In code, pass the same list to the workflow.
 
 ```python
@@ -463,10 +462,10 @@ a model you already have, such as the
 to compare two camera angles with the same file.
 Start with a still to check the camera before recording a rotation.
 
-With Git installed, run these commands in your project’s virtual environment.
+Run these commands in your project’s virtual environment.
 
 ```bash
-python -m pip install --force-reinstall 'nanoodle[render3d] @ git+https://github.com/nanoodlecom/nanoodle-py.git'
+python -m pip install 'nanoodle[render3d]'
 python -m playwright install chromium
 ```
 
@@ -649,6 +648,7 @@ Check the selected models and rates before using either option.
 - [Check local requirements, model requests and timeouts](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md).
 - [Trace a sticker into SVG or extend a video twice](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/vector-and-video-workflows.md).
 - [Trace a run through the Python code](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/DESIGN.md).
+- [See what changed between versions](https://github.com/nanoodlecom/nanoodle-py/blob/main/CHANGELOG.md).
 - [Use the same greeting in JavaScript](https://github.com/nanoodlecom/nanoodle-js#quickstart-library).
 
 ## License
@@ -660,7 +660,8 @@ MIT — see [LICENSE](LICENSE). Not affiliated with NanoGPT. Build workflows at
 
 A version change on `main` publishes the tested wheel and source distribution
 if that version is absent from PyPI. Bump the versions in `pyproject.toml` and
-`src/nanoodle/__init__.py` together in a release PR. To release a version
+`src/nanoodle/__init__.py` together in a release PR and describe the changes in
+`CHANGELOG.md`. CI refuses changes under `src/` without a new version. To release a version
 already declared on `main`, run the `Publish to PyPI` workflow from `main` and
 enter the exact package version.
 

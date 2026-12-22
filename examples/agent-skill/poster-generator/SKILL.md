@@ -29,7 +29,7 @@ current price and that the user intends to run a paid generation.
 
 Use `NANOGPT_API_KEY` from the environment. Keep the key out of prompts,
 commands and output. If using an approved environment file, add
-`--env-file .env` when the key is unset. Existing environment variables take precedence.
+`--env-file .env`. The key in that file is used instead of `NANOGPT_API_KEY`.
 
 Replace the example idea with the user's brief. Pass the entire input as
 one argument. When invoking the CLI from code, use an argument list so
