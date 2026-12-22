@@ -35,8 +35,8 @@ _FIELD_KINDS = _field_kinds()
 _TEXT_KINDS = ("text", "textarea", "model")
 # Text arrives here and at every port called "text"; every other input port takes media.
 _TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode")}
-# These fields hold an object or a list and take one from a wire as it is.
-_OBJECT_FIELDS = ("modelOpts", "loras")
+# These fields take an object or a list from a wire as it is. An effort that is one counts as none.
+_OBJECT_FIELDS = ("modelOpts", "loras", "reasoningEffort")
 
 
 # ---- run inputs ------------------------------------------------------------------
