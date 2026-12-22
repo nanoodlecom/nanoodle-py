@@ -1,95 +1,200 @@
-# How the Python runner works
+# How the Python executor works
 
-Use this page to follow one example from the saved file to a result,
-or to find the code behind a step. For installation, start with the
-[README](../README.md).
+For people who change this package or build it into a program. How to use it is in the [README](https://github.com/nanoodlecom/nanoodle-py#readme). What all three executors must do is in the specs: [file format](SPEC-format.md), [inputs and settings](SPEC-io.md), [running](SPEC-engine.md), [command line and report](SPEC-report.md).
 
-## Follow the greeting
+File names on this page are in `src/nanoodle/`. In an installed package that is the folder above this one.
 
-Save [greeting.json](https://nanoodle.com/guide/greeting.json) in the
-directory where you will run these commands. You can also
-[copy the entire file](SPEC-format.md#a-complete-local-example). The
-example needs no key, model, browser or media tools.
+## Follow one run
+
+Save [greeting.json](https://nanoodle.com/guide/greeting.json), or copy it from [the format](SPEC-format.md#a-complete-local-example). It needs no key and costs nothing.
 
 ```bash
-python -m nanoodle inspect greeting.json
-python -m nanoodle run greeting.json --input "n2.text=reader!"
+nanoodle-py inspect greeting.json
+nanoodle-py run greeting.json --input "n2.text=reader!"
 ```
 
-The first command shows two inputs, one output and the separator setting.
-The second produces `Hello, reader!`. Run it again without `--input` to
-get the saved greeting.
-
-| Stage | What happens in this example | Implementation |
+| Stage | What happens | Code |
 | --- | --- | --- |
-| Load | Read two Text nodes, one Join and two links. Normalize IDs and check the ports. | [`graph.py`](../src/nanoodle/graph.py) |
-| Inspect | Expose `n1.text`, `n2.text` and `n3.sep`. Both Text nodes feed Join, so only Join is a final output. | [`iodef.py`](../src/nanoodle/iodef.py) |
-| Run | Apply the override to a copy. The two Text steps can run independently. Join waits for both. | [`workflow.py`](../src/nanoodle/workflow.py) |
-| Join | Read `a` and `b` in port order. Insert the saved comma and space. | [`engine.py`](../src/nanoodle/engine.py) |
-| Read | Use the output name `Greeting` or the node ID `n3`. | [Working example](SPEC-io.md) |
+| Load | Read the file or link, turn old forms into new ones, collect warnings. | `share.py`, `graph.py` |
+| List | Work out inputs, outputs and settings: `n1.text`, `n2.text`, `n3.sep` and the output `Greeting`. | `iodef.py` |
+| Prepare | Copy the graph, put the values in, and refuse what is certain to fail. | `workflow.py`, `inputs.py`, `preflight.py`, `requirements.py` |
+| Run | Start each step when everything it depends on has settled, at most 32 at a time. | `scheduler.py`, `branches.py` |
+| Work | One function per step type. Join puts the two words together here. | `engine.py` |
+| Result | Collect outputs, errors, cost and payments. | `scheduler.py`, `result.py` |
+| Report | Save files and print text or JSON (command line only). | `cli/save.py`, `cli/report.py` |
 
-## Integrate the runner
+`GraphRun` in `scheduler.py` runs in the caller's thread. It alone decides what starts and what a step's outcome means for the others. Worker threads each run one step and hand the outcome back through a queue. They are daemon threads, so a step that was given up on does not keep the program alive.
 
-Use Python 3.11 or later. The [package](../pyproject.toml) installs Pillow.
-Render 3D also needs the `render3d` extra and Chromium. For video editing
-and other tool requirements, see [local media](SPEC-engine.md#local-media).
+## Use it in a program
 
-- **Load.** Use `Workflow.load("greeting.json")` for a file or
-  `Workflow.from_dict(data)` for a parsed object.
-- **Inspect.** Read `wf.warnings` before running. Each public input has
-  a `key`, `node_id`, `field`, `label`, `kind`, `optional` and a default
-  (`default`). Choices also have `options`. Use `wf.settings` for configuration
-  and `wf.outputs` to find the final steps and their ports.
-- **Run.** `wf.run(inputs, settings=overrides)` returns synchronously.
-  Set `timeout` in seconds and use `on_progress` for events. Keep the
-  node ID with each event because independent steps can finish in any order.
-- **Read.** `result["Greeting"]` returns a string. A media value is a
-  [MediaRef](../src/nanoodle/media.py). Read `url` and `mime`, call
-  `ref.bytes()` for the content or `ref.save(path)` to save it.
-  Use `media_from_file(path)` to supply your own input.
-- **Check cost.** Read `result.cost_usd` with `result.cost_exact`. If the
-  latter is false, the sum covers only the charges the service reported.
-  `remaining_balance` is the last reported balance. Check `prompt_trims`
-  to see where a prompt was shortened.
+Save this as `greet.py` next to `greeting.json`. It is free.
 
-## What happened to a missing result?
+```python
+import sys
 
-Read `result.nodes` by node ID. Each record has a status and, when
-available, the step's output ports in `out`.
+from nanoodle import NanoodleError, RunError, Workflow
 
-| Status | What to check |
-| --- | --- |
-| `done` | Read the actual port values. A step may have returned several files. |
-| `gated` | A Decide gate answered no. It ran and may have incurred a charge. Read `result.gated` for the reason. |
-| `skipped` | A comment, closed gate or inactive branch can leave a step unexecuted. A closed gate records its ID in `gated_by`. |
-| `error` | Read `result.errors` and start with the first failing dependency. A later step may only be reporting an upstream failure. |
+wf = Workflow.load("greeting.json")
+for warning in wf.warnings:
+    print("warning:", warning, file=sys.stderr)
+print([spec.key for spec in wf.inputs])
 
-A closed gate alone lets the run finish normally. Looking up an output the
-gate suppressed raises `GatedOutputError`.
-If a final step fails, catch `RunError` and inspect its `result` for partial
-outputs and charges.
 
-A video, 3D or music step records the provider's job ID in `run_id` as soon as
-the paid submit returns it (the progress callback also gets a `node-run-id`
-event, and the CLI's `--json` shows it as `runId`). A step that timed out keeps
-it: the job may still finish, and bill, on NanoGPT's side. Invalid inputs or wiring can fail before a run even
-starts. See [execution order](SPEC-engine.md#execution-order).
+def show(event):
+    if event["type"] == "node-done":
+        print("done:", event["name"])
 
-## Services and tests
 
-The greeting stays local. NanoGPT model calls need authorization, usually
-via `NANOGPT_API_KEY` in the runner environment. The optional payment
-callback can authorize a real payment. Custom endpoints use their own
-URL and credentials. Review the destination before sending private inputs.
+try:
+    result = wf.run({"n2.text": "reader!"}, settings={"n3.sep": " — "}, timeout=60, on_progress=show)
+except RunError as error:          # an output failed, or the run was stopped
+    sys.exit(f"{error.code}: {error} (cost so far: ${error.result.cost_usd})")
+except NanoodleError as error:     # refused, nothing was sent
+    sys.exit(f"{error.code}: {error}")
 
-The [request tests](../tests/test_smoke.py) use a local server
-to inspect the actual request bodies without spending credit. To supply
-a test client, pass `base_url` and `http` as load options.
-Inspect [`transport.py`](../src/nanoodle/transport.py) for the transport and
-[the execution guide](SPEC-engine.md#model-requests) for the request paths.
-
-Run the documentation tests from a source checkout.
-
-```bash
-python -m unittest tests.test_workflow_reference
+print(result["Greeting"])
+print(result.cost_usd, result.cost_exact)
 ```
+
+It prints:
+
+```text
+['Text', 'Text 2']
+done: Text
+done: Text
+done: Greeting
+Hello — reader!
+0.0 True
+```
+
+- `Workflow.load(source, **options)` takes a path or a share link. `Workflow.from_dict(graph, **options)` takes a parsed graph or JSON text.
+- `run()` waits until the run has ended. In asyncio, use `await asyncio.to_thread(wf.run, inputs)`.
+- One `Workflow` can be run many times, also from several threads at once. A run does not change it.
+
+### Load options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `api_key` | the variable `NANOGPT_API_KEY` | Provider key. `""` means no key, and the variable is not read. `None` reads it. |
+| `base_url` | `https://nano-gpt.com` | Provider address. The library does not read `NANOGPT_BASE_URL`; the command line does. |
+| `catalog` | none | `{"chat", "image", "video", "audio", "model3d"}`, lists of [models](SPEC-engine.md#catalogs). Never downloaded for you. |
+| `payment` | none | Function that gets an invoice, for [paying per run](https://github.com/nanoodlecom/nanoodle-py#no-account-at-all-pay-per-run-in-nano-x402). |
+| `timeouts` | `submit` 1800, `http` 120, `video` none, `audio` 300, `model3d` 1500 | Seconds. `submit` is for one request that can bill, `http` for a status check or download, the others for a whole job. `None` is no limit. `http` without `submit` covers both. |
+| `poll_intervals` | `video` and `model3d` 5, `audio` and `x402` 3 | Seconds between status checks. |
+| `max_poll_failures` | 60 | Status checks in a row that may fail before a job is given up. |
+| `http` | the built-in one | Your own transport, for tests or proxies: `http(method, url, headers=None, body=None, timeout=None)`. See below. |
+
+For share links, `Workflow.load` also takes `follow_short_links` and `salvage`. Both are on. Turn them off for links from strangers.
+
+An `http` function returns `HttpResponse(status, headers, body)` from `nanoodle.transport`, with `body` as bytes. It must return error answers and redirects as they are, not raise or follow them: this package decides which redirect is safe for the key. The built-in one keeps connections open and uses the proxy variables of the environment.
+
+### Run options
+
+`wf.run(inputs, settings=None, timeout=None, on_progress=None, *, cancel=None, max_concurrency=32, timeout_ms=None)`
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `inputs` | none | Values by [input name](SPEC-io.md#input-names): text, a `MediaRef`, `bytes` or a link. A workflow with one required input takes a bare value. |
+| `settings` | none | Overrides by `node_id.field`. |
+| `timeout` | none | Seconds for the whole run. `0` starts no work. |
+| `timeout_ms` | none | The same in milliseconds, where `0` is no limit. The nearer limit counts. |
+| `cancel` | none | A `threading.Event`, or an object with `is_set()`. Once set, the run stops. |
+| `max_concurrency` | 32 | Steps that work at the same time. |
+| `on_progress` | none | Function that gets [events](SPEC-report.md#progress-events) as dicts. |
+
+`on_progress` is called from several threads, sometimes at the same time. An exception in it is ignored. Python spells the fields with underscores, such as `node_id`, `cost_usd` and `run_id`, and calls the remark event `node-note`.
+
+### The result
+
+| Name | Meaning |
+| --- | --- |
+| `result["Greeting"]` | One output, by name or step id. Raises `KeyError` when there is none, and `GatedOutputError`, which is a `KeyError` too, when a gate held it back. |
+| `result.get(name, default=None)` | The same without an exception. |
+| `outputs` | All outputs, by name and by step id. Text is a `str`, a file is a `MediaRef`. |
+| `nodes` | Every step by id: `status`, `out` (values by port), `error`, `code`, `cost_usd`, `ms`, `run_id`, `skip_reason`, `gated_by`, `gate`. |
+| `notices` | Media or files that a step left out: `code`, `message`, `node_id`, `name`. |
+| `errors`, `gated`, `prompt_trims`, `payments`, `cost_usd`, `cost_exact`, `remaining_balance` | As in [the report](SPEC-report.md#the-run-report), with underscores. |
+
+A `MediaRef` has `url`, `mime`, `bytes()`, `save(path)` and `suggested_extension()`. `save` replaces an existing file and adds no extension:
+
+```python
+for spec in wf.outputs:
+    value = result.get(spec.key)
+    if isinstance(value, MediaRef):
+        value.save(f"{spec.node_id}.{value.suggested_extension()}")
+```
+
+### When it fails
+
+`run()` raises in three ways:
+
+- `NanoodleError`: refused before anything was sent. Nothing was billed. It has no `result`.
+- `RunError`: an output failed or the run was stopped. `error.result` has what finished, what it cost and the ids of jobs that are still going. It is a `NanoodleError` too, so catch it first.
+- `KeyboardInterrupt`: Ctrl-C. Its `result` is there when the run had started.
+
+The first two have a `code` from [this list](SPEC-report.md#error-codes). `node_id` and `node_name` say which step is to blame for a refusal.
+
+`Workflow.load` raises Python's own `OSError` for a file that it cannot open, and `NanoodleError` for one that is not a workflow.
+
+## Modules
+
+Every file in `src/nanoodle/`, by task:
+
+| Files | Task |
+| --- | --- |
+| `__init__.py`, `errors.py`, `result.py` | What the package exports, exceptions, the result |
+| `workflow.py`, `preflight.py`, `scheduler.py`, `branches.py` | Prepare a run, check it, schedule steps, routes and gates |
+| `graph.py`, `share.py` | Step types and wires, load graphs and links |
+| `iodef.py`, `inputs.py`, `fields.py`, `unset.py` | Inputs, outputs, settings and how values are read |
+| `requirements.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, and what single models need |
+| `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
+| `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
+| `transport.py`, `http_pool.py`, `content.py`, `billing.py`, `x402.py` | Requests, redirects, open connections, links to results, prices, payments |
+| `estimate.py` | [Price forecast](ESTIMATE.md) |
+| `media.py`, `pictures.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
+| `render3d.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D |
+| `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
+
+## Money and keys in the code
+
+- `_post` and `_post_json` in `engine.py` send a request that can bill, once. From then on a missing price makes `cost_exact` false. A new paid request must go through them.
+- A step passes every answer to `engine._billed_json(response, on_cost)`, which counts the price before the answer is looked at.
+- Only status checks and downloads are repeated.
+- `send` in `transport.py` follows redirects by hand, so that the key stays on the provider's address.
+- `engine.note_run_id` keeps a job id before the first status check. It must survive every later failure.
+
+## Add a step type
+
+The specs, `conformance/nodes.json` and the cases are shared, so the step begins in [nanoodle-js](https://github.com/nanoodlecom/nanoodle-js/blob/main/docs/DESIGN.md#add-a-step-type). An example for each place is the step type closest to yours.
+
+1. In nanoodle-js: write the specs and the JavaScript step. `node conformance/gen-nodes.mjs` then writes its entry in `conformance/nodes.json`: ports, fields that take a wire, defaults, limits, required inputs and programs. Add cases in `conformance/cases/`: the request it sends, the output, a missing input and a failure. [How to write one](../conformance/README.md#a-case).
+2. In nanoodle-js: `node conformance/sync.mjs --to ../nanoodle-py`. The new cases now fail here. The next steps repeat in Python what `nodes.json` says.
+3. `NODE_TYPES` in `graph.py`: title, `outputs` with the main port first, `static` input ports, `dynamic` patterns for numbered ports, and `network` when it calls the provider. `_WIRE_FIELDS` lists the fields that take a wire.
+4. `INPUT_SPECS` and `SETTING_SPECS` in `iodef.py`, with defaults and limits.
+5. `requirements.py`: `_MEDIA` for ports that must be there, `_LOCAL_CHECKS` for settings that cannot work, `_FFMPEG_TOOLS` for programs. These checks run before anything is paid for.
+6. A function in `engine.py` or in the file of its kind, and its entry in `_EXECUTORS` in `engine.py`.
+7. When it costs money: `PRICE_KIND` in `estimate.py`, and the price rules if they are new.
+8. `node conformance/run.mjs --cmd "PYTHONPATH=src python -m nanoodle"` until it passes.
+9. A test in `tests/` and a line in the [changelog](https://github.com/nanoodlecom/nanoodle-py/blob/main/CHANGELOG.md).
+
+A local step that writes text in capitals would need just this:
+
+```python
+# graph.py
+NODE_TYPES["shout"] = {"title": "Shout", "outputs": [("text", "text")], "static": ["text"]}
+_WIRE_FIELDS["shout"] = ("mark",)
+
+# iodef.py
+SETTING_SPECS["shout"] = [("mark", "Mark", "text", "!", None)]
+
+# requirements.py
+_MEDIA["shout"] = (("text", "wire a text into Shout"),)
+
+# engine.py
+def _run_shout(engine, node, inp, on_cost):
+    return {"text": inp["text"].upper() + text_field(node, "mark", "!")}
+
+_EXECUTORS["shout"] = _run_shout
+```
+
+In the files these are entries of the tables. A runner gets the engine, the step, the wired values by port, and `on_cost`. `node.fields` already has inputs, settings and wired fields, but not the defaults of settings: the runner fills those in, as here. It returns values by port name. Files go out as `engine._media_ref(url)`.

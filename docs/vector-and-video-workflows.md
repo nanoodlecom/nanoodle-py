@@ -1,6 +1,6 @@
 # Vector conversion and chained video workflows
 
-Use the [current runner](../README.md#install) and the same saved files
+Use the [current runner](https://github.com/nanoodlecom/nanoodle-py#install) and the same saved files
 as the editor. **Inspect** reads these files without making a model call.
 **Run** can spend credit and send your inputs to the selected services.
 
@@ -95,8 +95,8 @@ can follow a redirect to a file URL or inline a small direct response.
 If the file exceeds the inline limit, check whether the service offers a
 hosted file URL. Keep authenticated content paths out of shared graphs.
 
-The [SVG tests](../tests/test_vector_image.py) and
-[video handoff tests](../tests/test_content_url.py) use local responses. To compare
+The [SVG tests](https://github.com/nanoodlecom/nanoodle-py/blob/main/tests/test_vector_image.py) and
+[video handoff tests](https://github.com/nanoodlecom/nanoodle-py/blob/main/tests/test_content_url.py) use local responses. To compare
 saved results with the graph, see the
 [dragon](https://nanoodle.com/guide/field-notes/#dragon-svg) and
 [paper boat](https://nanoodle.com/guide/field-notes/#extend-a-shot) field notes.

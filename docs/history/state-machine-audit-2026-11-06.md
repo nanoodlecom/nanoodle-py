@@ -1,5 +1,7 @@
 # Implicit state-machine audit — 2026-11-06
 
+> A snapshot of that day, kept for reference. It does not describe the current code. See [DESIGN.md](../DESIGN.md).
+
 Scope: all `src/nanoodle` modules, CLI, local-media subprocesses, offline tests,
 examples and release workflow. Baseline: `0ce5cf4` (`main`, package 0.7.0).
 No open pull requests existed when the audit started. No live generation,
