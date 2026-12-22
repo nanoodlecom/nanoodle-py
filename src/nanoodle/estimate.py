@@ -46,6 +46,7 @@ import threading
 from collections.abc import Hashable
 
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_PORT_RE, Graph, Node, is_input_port
+from .models import SONG_COUNT_RE, audio_dropped_keys
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 
 # Billable node type → catalog kind. A type absent here is free and local.
@@ -1604,9 +1605,9 @@ def audio_unit_usd(pricing, chars=None, seconds=None, by_length=False):
 
 def _audio_sent_length(sp, fields, node_type, pricing):
     """The length a Music or Remix step's own duration field sends
-    (engine._collect_audio_params), or None when it sends none. The runner asks
+    (audio_nodes.audio_params), or None when it sends none. The runner asks
     the catalog entry first, with the same test as here
-    (engine._sends_audio_length): Music sends the length when
+    (audio_nodes._sends_length): Music sends the length when
     supported_parameters gives min_duration and max_duration, Remix only when
     the model also bills per second, and both send it unchecked when the entry
     has no supported_parameters (missing, or None, False, 0 or ""). Neither
@@ -1627,15 +1628,8 @@ def _audio_sent_length(sp, fields, node_type, pricing):
     return d if math.isfinite(d) else None
 
 
-# The song-count keys the runner drops from a Music or Remix request, read as
-# the runner reads them (see engine._SONG_COUNT_RE).
-_SONG_COUNT_RE = re.compile(
-    r"^(number_of_songs|n|num_songs|song_count|generation_count|generation_count_parameter)\Z", re.I | re.ASCII)
-_SONG_COUNT_LOOSE_RE = re.compile(r"generation_count|num_?songs|song_?count", re.I | re.ASCII)
-
-
 def _is_song_count_key(k):
-    return bool(_SONG_COUNT_RE.match(k) or _SONG_COUNT_LOOSE_RE.search(k))
+    return bool(SONG_COUNT_RE.fullmatch(k))
 
 
 def _multiplier_param(pricing):
@@ -1688,7 +1682,7 @@ def _sample_count(pricing, model, sent):
 
 # Free-form settings go out as written, after the step's own: a video or 3D
 # step's modelOpts, an image step's modelOpts (less the keys
-# engine._image_model_opts keeps for the request itself), a Music, Speech or
+# image_nodes.image_model_opts keeps for the request itself), a Music, Speech or
 # Remix step's extraJson (less the song counts the runner drops). The pricing
 # reads some of their keys (a length, a resolution, an audio switch, a tier, a
 # sample count). A key whose name matches one of the patterns below makes the
@@ -1782,7 +1776,7 @@ def _free_form_guesses(opts, where, c):
     the pricing reads), ``count_param``, ``length_matters``, ``size_re`` and
     ``consumed``, ``media`` and ``lora`` (whether a key still goes out), and
     ``text_matters``. Only a dict is merged into a request (engine._gen_video,
-    engine._collect_audio_params), so nothing else is read."""
+    audio_nodes.audio_params), so nothing else is read."""
     if not isinstance(opts, dict):
         return
     handled = c.get("handled") or ()
@@ -1945,26 +1939,16 @@ def image_usd(pricing, size, count, refs=0, opts=None):
 
 def _image_ref_count(node, model, wiring):
     """Source images an Edit sends: image, image2, … (the first may come from an
-    input rather than a wire). Inpaint sends its one source; Image sends none.
-
-    This runner sends every wired source (engine._run_edit) and does not cap
-    them at the model's max_input_images, so every one is priced: capping here
-    would quote less than the provider bills for the images that go out.
+    input rather than a wire), at most as many as the model takes, as
+    image_nodes.run_edit cuts them. Inpaint sends its one source; Image sends none.
     """
+    from .catalog import image_limit
     ntype = _ntype(node)
     if ntype == "inpaint":
         return 1
     if ntype != "edit":
         return 0
-    return len({"image"} | set(wiring.ports(node, EDIT_IMG_RE)))
-
-
-def _asked_variations(v):
-    """Images an Image step asks for, read as the runner reads its variations field."""
-    try:
-        return max(1, int(float(v or 1)))
-    except (TypeError, ValueError, OverflowError):
-        return 1
+    return min(len({"image"} | set(wiring.ports(node, EDIT_IMG_RE))), image_limit(model, "max_input_images"))
 
 
 # ---- catalogs and 3D --------------------------------------------------------------------
@@ -2631,14 +2615,15 @@ def _node_unit_usd(node, m, wiring):
     pricing = m.get("pricing")
     pg = pricing if isinstance(pricing, dict) else {}
     if kind == "image":
+        from .catalog import image_limit
+        from .image_nodes import asked_variations, image_model_opts
         sp = _dict(m.get("supported_parameters"))
-        max_out = _num(sp.get("max_output_images") or m.get("maxOut")) or 1
-        fixed = _num(sp.get("fixed_image_count") or m.get("fixedCount")) or 0
+        fixed = _num(sp.get("fixed_image_count")) or 0
         # Only the Image step asks for variations (n). Edit and Inpaint request one image: the runner sends n=1.
-        asked = _asked_variations(f.get("variations")) if ntype == "image" else 1
-        # fixed > 1 = the model dictates the count. Otherwise this runner sends n as
-        # asked: it does not cut it to the most the catalog says the model returns.
-        count = fixed if fixed > 1 else asked
+        asked = asked_variations(f.get("variations")) if ntype == "image" else 1
+        # fixed > 1 = the model dictates the count. Otherwise n goes out, cut to
+        # the most the model returns (image_nodes.run_image).
+        count = fixed if fixed > 1 else min(asked, image_limit(m, "max_output_images"))
         # The size the run sends: the node's, else (blank or zero, is_unset) the runner's 1024x1024.
         size = "1024x1024" if is_unset(f.get("size")) else f.get("size")
         refs = _image_ref_count(node, m, wiring)
@@ -2662,21 +2647,14 @@ def _node_unit_usd(node, m, wiring):
                                                 is True for t in everything))
                     or bool(_IMAGE_SHAPE_KEY_RE.search(_snake_key(k)) and not size_matters()))
 
-        from .engine import _image_model_opts
         sent = f.get("modelOpts")
         if isinstance(sent, dict):
             # A key that is not text stops the run in the runner's filter; read
             # as text here, it cannot stop the estimate.
             sent = {(k if isinstance(k, str) else js_string(k)): v for k, v in sent.items()}
-        _free_form_guesses(_image_model_opts(sent), "modelOpts",
+        _free_form_guesses(image_model_opts(sent), "modelOpts",
                            {"size_re": _IMAGE_SIZE_KEY_RE, "media": lambda k: True, "consumed": consumed})
-        usd = image_usd(pricing, size, count, refs, opts)
-        if not fixed > 1 and asked > max_out and usd:
-            # The provider may bill every image asked for, or only the most it
-            # returns (1 when the catalog lists none): all are priced, as a guess.
-            _guess("the run asks for %d images, and the catalog does not say the model returns more than %s"
-                   % (asked, js_string(max_out)))
-        return usd
+        return image_usd(pricing, size, count, refs, opts)
     if kind == "video":
         sp = _dict(m.get("supported_parameters"))
         pp = _dict(sp.get("parameters") if _truthy(sp.get("parameters")) else sp)
@@ -2887,7 +2865,7 @@ def _node_unit_usd(node, m, wiring):
         in_tok = _jmax(200, _round(sum(lens) / 4.0) + 200)
         # An explicit maxTokens cap prices the output at the cap (D1 ruling);
         # absent, the default estimate applies. A blank or zero cap is not sent
-        # (engine._run_llm), so it is no cap here either.
+        # (chat_nodes.run_llm), so it is no cap here either.
         cap = f.get("maxTokens")
         n = js_number(cap)
         out_tok = int(n) if (not is_unset(cap) and math.isfinite(n)) else EST["llmOutTokens"]
@@ -2909,7 +2887,7 @@ def _node_unit_usd(node, m, wiring):
         chars = None if ntype == "transcribe" else (_text_len(f.get("prompt")) or EST["ttsChars"])
         # extraJson goes out last, over the step's own settings, and the runner
         # then drops every song-count key from a Music or Remix request. Read as
-        # the runner reads it (engine._collect_audio_params).
+        # the runner reads it (audio_nodes.audio_params).
         sent = None
         extra = str(f.get("extraJson") or "").strip()
         if ntype in ("music", "tts", "remix") and extra:
@@ -2918,12 +2896,7 @@ def _node_unit_usd(node, m, wiring):
             except ValueError:
                 sent = None   # the run refuses invalid JSON
             if not isinstance(sent, dict):
-                # The runner merges it with dict.update: a list of pairs sets
-                # those keys, and anything else stops the run.
-                try:
-                    sent = dict(sent)
-                except (TypeError, ValueError):
-                    sent = None
+                sent = None   # and refuses anything but an object
             if isinstance(sent, dict) and ntype != "tts":
                 sent = {k: v for k, v in sent.items() if not _is_song_count_key(str(k))}
         sp = m.get("supported_parameters")
@@ -3001,11 +2974,9 @@ def _node_unit_usd(node, m, wiring):
                         "default, so %d s is priced" if out is None else
                         "the catalog does not say how long the provider makes it by default, so %d s is priced")
                        % EST["audioSeconds"])
-        # A Music model that takes the text as prompt never gets an input: the
-        # runner deletes that key before sending (engine._gen_audio), so it cannot
-        # change the price.
-        from .engine import _AUDIO_PROMPT_MODEL_RE
-        dropped = ["input"] if isinstance(model_id, str) and _AUDIO_PROMPT_MODEL_RE.search(model_id.strip()) else []
+        # A model that takes the text as prompt or style never gets the keys the
+        # runner deletes before sending, so those cannot change the price.
+        dropped = audio_dropped_keys(js_string(model_id).strip())
         _free_form_guesses(sent, "extraJson", {
             "model": model_id, "count_param": _multiplier_param(raw), "handled": {"duration", *dropped},
             "length_matters": length_matters,
@@ -3088,9 +3059,9 @@ def _field_applies(node, model, wiring):
 
         # A variant table applies only to a request whose modelOpts selects it. A
         # LoRA price applies when modelOpts sends a LoRA, or the node's LoRA rows
-        # do (engine._lora_params sends them to a model that takes one).
-        from .engine import _model_takes_lora
-        rows_go = video_lora_on(f) and _model_takes_lora("image", f.get("model"))
+        # do (lora.lora_params sends them to a model that takes one).
+        from .lora import model_takes_lora
+        rows_go = video_lora_on(f) and model_takes_lora("image", f.get("model"))
 
         def image_applies(k):
             selected = _image_variant_selected(p.get(k), opts)
@@ -3152,7 +3123,7 @@ def _priced_node(node, model, wiring):
         _state.guesses = saved
 
 
-# The runner reads the first catalog entry with a model's id (engine._catalog_item),
+# The runner reads the first catalog entry with a model's id (catalog.catalog_item),
 # and so does the estimate. Where the catalog lists the id again with another
 # entry, which one the provider bills by is not known: each is priced, and the
 # dearest is a guess.
@@ -3233,15 +3204,14 @@ def _price_entries(node, kind, model_id, entries, wiring):
 def _runner_finds_another(node, kind, entries, catalogs):
     """Whether the run's own catalog checks (a length, a resolution, a
     reference or keyframe limit, the 3D inputs) read another entry, or none.
-    Each runner looks the model up by the field as written: a video step and a
-    Music or Remix step through engine._catalog_item (the first entry, matched
-    with ==), a 3D step through model3d_input_mods (cat_item, the last entry).
-    An image step and Speech read no catalog."""
+    The run looks the model up through catalog.catalog_item (the first entry,
+    matched with ==), a 3D step through model3d_input_mods (cat_item, the last
+    entry). Inpaint reads no catalog."""
     ntype = _ntype(node)
     model = _fields(node).get("model")
-    if ntype in ("tvideo", "ivideo", "vedit", "lipsync", "music", "remix"):
-        from .engine import _catalog_item
-        found = _catalog_item(catalogs, kind, model)
+    if ntype in ("image", "edit", "tvideo", "ivideo", "vedit", "lipsync", "music", "tts", "remix"):
+        from .catalog import catalog_item
+        found = catalog_item(catalogs, kind, model)
     elif ntype == "model3d":
         found = cat_item(catalogs, kind, model)
     else:

@@ -1,5 +1,6 @@
 """🔌 Custom endpoint. The request goes to the graph's URL, never to NanoGPT."""
 
+import contextlib
 import os
 import unittest
 from unittest import mock
@@ -8,7 +9,7 @@ from tests._util import FAST, MockedTest
 from tests.harness import binary_response, chat_response
 
 from nanoodle import MediaRef, NanoodleError, RunError
-from nanoodle.endpoint import endpoint_fetch_error, endpoint_resolve_target, endpoint_url_ok
+from nanoodle.endpoint import endpoint_resolve_target, endpoint_url_ok
 from nanoodle.graph import Node
 
 
@@ -44,15 +45,57 @@ class EndpointUrlTest(unittest.TestCase):
         self.assertEqual(got["url"], "http://127.0.0.1:8787/v1/chat/completions")
         self.assertEqual(got["mode"], "image")
 
-    def test_fetch_errors_name_cors_without_leaking_a_procedure(self):
-        local = endpoint_fetch_error(NanoodleError("could not reach it"), "http://127.0.0.1:9/x")
-        public = endpoint_fetch_error(NanoodleError("could not reach it"), "https://example.com/x")
-        self.assertIn("CORS", local)
-        self.assertIn("refused", local)
-        self.assertIn("blocked by CORS", public)
-
 
 class EndpointRunTest(MockedTest):
+    def reply(self, mode, response, **fields):
+        self.mock.script("POST", "/x", response)
+        graph = {"nodes": [{"id": "n", "type": "endpoint", "name": "Out", "fields": dict(
+            {"url": self.mock.base_url + "/x", "mode": mode, "prompt": "p"}, **fields)}]}
+        return self.wf_dict(graph).run()
+
+    def test_links_belong_to_the_endpoint_and_must_be_http(self):
+        self.assertEqual(self.reply("video", {"status": 200, "json": {"url": "files/v.mp4"}})["Out"].url,
+                         self.mock.base_url + "/files/v.mp4")
+        with self.assertRaises(RunError) as ctx:
+            self.reply("video", {"status": 200, "json": {"url": "file:///etc/hostname"}})
+        self.assertEqual(ctx.exception.result.nodes["n"].code, "download")
+
+    def test_a_link_to_nanogpt_from_an_endpoint_is_never_asked_for_with_the_key(self):
+        # Not by the step itself, and not by a later one that is given the link.
+        link = "/api/images/content?id=1"
+        self.mock.script("POST", "/x", {"status": 200, "json": {"data": [{"url": self.mock.base_url + link}]}})
+        self.mock.script("POST", "/api/v1/decisions", {"status": 200, "json": {
+            "answers": {"answer": {"type": "noul", "noul": 0.9}}, "usage": {"cost": 0.001}}})
+        self.mock.script("GET", "/api/images/content", {"status": 200, "body": b"junk"})
+        graph = {"nodes": [
+            {"id": "e", "type": "endpoint", "fields": {"url": self.mock.base_url + "/x", "mode": "image", "prompt": "p"}},
+            {"id": "d", "type": "decide", "fields": {"model": "m", "mode": "yesno"}}],
+            "links": [{"id": "l", "from": {"node": "e", "port": "image"}, "to": {"node": "d", "port": "img1"}}]}
+        with contextlib.suppress(RunError):
+            self.wf_dict(graph).run()
+        asked = self.mock.requests_to("/api/images/content")
+        self.assertTrue(asked)
+        self.assertFalse([r for r in asked if "authorization" in r.headers or "x-api-key" in r.headers])
+
+    def test_a_wired_path_cannot_move_the_request_to_another_host(self):
+        node = Node("e", "endpoint", {"url": "http://127.0.0.1:8787/v1/x", "mode": "chat"})
+        for path, url in (("//evil.example/y", "http://127.0.0.1:8787/evil.example/y"),
+                          ("/a/../b#c?d=1", "http://127.0.0.1:8787/b%23c?d=1")):
+            self.assertEqual(endpoint_resolve_target(node, {"url": path})["url"], url)
+
+    def test_json_answers_are_written_as_javascript_writes_them(self):
+        for text, out in (('{"data": {"a": 1.0, "b": [], "c": [true, 1e-7]}}',
+                           '{\n  "a": 1,\n  "b": [],\n  "c": [\n    true,\n    1e-7\n  ]\n}'),
+                          ('\ufeff{"text": false}', "false"), ('{"data": null}', "")):
+            self.assertEqual(self.reply("json", {"status": 200, "body": text})["Out"], out)
+
+    def test_an_answer_without_a_result_has_a_code(self):
+        for mode, body in (("chat", "[]"), ("image", "{}"), ("video", "[1]"), ("audio", "{}"), ("json", "{}"),
+                           ("chat", "<html>"), ("chat", "")):
+            with self.subTest(mode=mode, body=body), self.assertRaises(RunError) as ctx:
+                self.reply(mode, {"status": 200, "body": body, "headers": {"Content-Type": "application/json"}})
+            self.assertEqual(ctx.exception.result.nodes["n"].code, "http")
+
     def test_chat_does_not_send_the_nanogpt_key(self):
         self.mock.script("POST", "/v1/chat/completions", chat_response("pong", cost_usd=9))
         with mock.patch.dict(os.environ, {}, clear=False):

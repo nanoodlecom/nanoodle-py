@@ -68,8 +68,11 @@ def apply_defaults(graph, specs, supplied):
     llm default system prompt), then refuse the run if a required one is still empty."""
     missing = []
     for spec in specs:
-        fields = graph.node(spec.node_id).fields
-        if not is_blank(fields.get(spec.field)):
+        node = graph.node(spec.node_id)
+        fields = node.fields
+        value = fields.get(spec.field)
+        # Spaces saved in a Text step are its output; a prompt of spaces is no prompt.
+        if not is_blank(value) or (node.type == "text" and isinstance(value, str) and value):
             continue
         # an EXPLICIT empty value clears an optional input (e.g. run with
         # no system prompt) — the default only backfills when the key

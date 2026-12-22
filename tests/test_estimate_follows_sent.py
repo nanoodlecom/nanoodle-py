@@ -218,9 +218,9 @@ class EstimateFollowsSentTest(unittest.TestCase):
             self.near(p["loose"]["usd"], usd, extra)
         # The same length as the step's own is the same request.
         self.loose_only(priced(node('{"duration":30}'), cats), 0.30)
-        # A list of pairs sets keys the same way (the runner merges it with dict.update).
-        self.assertEqual(sent_body(node('[["duration",300]]'), cats)["duration"], 300)
-        self.near(priced(node('[["duration",300]]'), cats)["loose"]["usd"], 3.00)
+        # Anything but an object stops the run before it sends.
+        self.assertIsNone(sent_body(node('[["duration",300]]'), cats))
+        self.near(priced(node('[["duration",300]]'), cats)["loose"]["usd"], 0.30)
         # A Speech step never sends its own length; one in extraJson goes out and is a guess where the price follows it.
         tts = {"audio": [{"id": "x/tts-seconds", "pricing": {"per_second": 0.01, "default_duration": 20}}]}
 
@@ -400,7 +400,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
         # Without a LoRA row the catalog's own price stands.
         self.assertEqual(priced(node_with(im, loras=[]), images)["strict"]["basis"], "catalog")
         # A model this runner sends no LoRA rows to: the rows cost nothing.
-        edit = {"id": "e", "type": "edit", "fields": {"model": "minimax-h3/image-edit", "prompt": "x", "size": "1k",
+        edit = {"id": "e", "type": "edit", "fields": {"model": "flux-2-flex", "prompt": "x", "size": "1k",
                                                       "loras": [{"url": lora}]}}
         self.assertNotIn("lora_url_1", sent_body(edit, FIXTURE, {"image": PNG_DATA_URL}))
         self.assertEqual(priced(edit, FIXTURE)["strict"]["basis"], "catalog")
@@ -840,8 +840,12 @@ class EstimateFollowsSentTest(unittest.TestCase):
         self.loose_only(priced(song("x/prompt-to-song", {"input": long}), chars("x/prompt-to-song")), 0.0005)
         # Text such a model does send in place of the step's prompt stays a guess, and
         # so does any text key sent to another model.
-        for model, key in (("x/prompt-to-song", "prompt"), ("m/yue2-3b/text-to-music", "input"),
-                           ("m/yue2-3b/text-to-music", "prompt"), ("m/yue2-3b/text-to-music", "style")):
+        # Yue2 takes its text as style, and gets neither of the other two.
+        yue = "m/yue2-3b/text-to-music"
+        for key in ("input", "prompt"):
+            self.assertNotIn(key, sent_body(song(yue, {key: long}), chars(yue)))
+            self.loose_only(priced(song(yue, {key: long}), chars(yue)), 0.0005)
+        for model, key in (("x/prompt-to-song", "prompt"), (yue, "style")):
             what = "%s %s" % (model, key)
             self.assertEqual(len(sent_body(song(model, {key: long}), chars(model))[key]), len(long), what)
             p = priced(song(model, {key: long}), chars(model))

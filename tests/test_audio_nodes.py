@@ -74,9 +74,10 @@ class TtsTest(MockedTest):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "tts",
              "fields": {"model": "m", "prompt": "x", "extraJson": "{nope"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
-        self.assertIn("advanced params: invalid JSON", str(ctx.exception))
+        self.assertIn("extraJson must be a JSON object", str(ctx.exception))
+        self.assertEqual(ctx.exception.code, "invalid-setting")
         self.assertEqual(self.mock.requests, [])
 
 

@@ -7,7 +7,7 @@ import unittest
 from tests._util import FAST, MockedTest  # noqa: F401
 from tests.harness import chat_response
 
-from nanoodle import NanoodleError, RunError, Workflow
+from nanoodle import NanoodleError, RunError, Workflow, __version__
 
 
 class LlmPayloadTest(MockedTest):
@@ -226,7 +226,7 @@ class LlmHostedAudioTest(MockedTest):
         self.assertNotIn("http", part["input_audio"]["data"])
         # the CDN download carries no auth headers
         media_req = self.mock.requests_to("/media/song.wav")[0]
-        self.assertEqual(media_req.headers.get("user-agent"), "nanoodle-py")
+        self.assertEqual(media_req.headers.get("user-agent"), "nanoodle-py/" + __version__)
         self.assertNotIn("authorization", media_req.headers)
         self.assertNotIn("x-api-key", media_req.headers)
 
@@ -268,8 +268,7 @@ class LlmSystemDefaultTest(MockedTest):
         wf = self.wf_dict(graph)
         wf.run()
         body = self.mock.requests_to("/api/v1/chat/completions")[0].body.decode("utf-8")
-        self.assertIn('"temperature": 1', body)
-        self.assertNotIn('"temperature": 1.0', body)
+        self.assertIn('"temperature":1}', body)
 
 
 class LlmParseTest(MockedTest):
@@ -290,14 +289,12 @@ class LlmParseTest(MockedTest):
             wf.run()
         self.assertIn("no text in response", str(ctx.exception))
 
-    def test_empty_string_content_is_error(self):
-        # SPEC-engine: null/EMPTY content both throw (JS client.chat parity)
+    def test_empty_string_content_is_an_empty_answer(self):
+        # An empty string is what the model said and was billed for; only no content is an error.
         self.mock.script("POST", "/api/v1/chat/completions", chat_response(""))
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "llm", "fields": {"model": "m", "prompt": "p"}}]})
-        with self.assertRaises(RunError) as ctx:
-            wf.run()
-        self.assertIn("no text in response", str(ctx.exception))
+        self.assertEqual(wf.run()["LLM"], "")
 
     def test_content_parts_joining_to_empty_still_passes(self):
         # the empty check runs BEFORE the list-join (JS parity): [] -> "" is allowed

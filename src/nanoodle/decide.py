@@ -7,6 +7,7 @@ of canvas — text-only decisions need no ffmpeg at all.
 """
 
 import re
+from functools import partial
 
 from .errors import NanoodleError
 from .fields import is_true
@@ -110,7 +111,8 @@ def decide_question_for(mode, f, n_imgs):
         raw = f.get("levels")
         lv = decide_lines(raw if (raw is not None and str(raw).strip()) else DECIDE_SCALE_DEFAULT)
         if len(lv) < 2 or len(lv) > 10:
-            raise NanoodleError("the scale needs 2 to 10 levels, worst first (one per line)", code="missing-input")
+            raise NanoodleError("the scale needs 2 to 10 levels, worst first (one per line)",
+                                code="missing-input" if len(lv) < 2 else "invalid-setting")
         return {"type": "score", "instructions": q, "criteria": lv}
     return {"type": "noul", "instructions": q}
 
@@ -137,7 +139,7 @@ def _fmt_score(x):
 def decide_outputs(mode, ans, q, imgs, usage, model):
     """API answer -> node outputs: text, image (pick: the winner; else the first image), decision."""
     if not isinstance(ans, dict) or not ans.get("type"):
-        raise NanoodleError("the decision model returned no answer")
+        raise NanoodleError("the decision model returned no answer", code="http")
     cost = (usage or {}).get("cost")
     d = {"mode": mode, "model": model,
          "cost": cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
@@ -188,7 +190,7 @@ def decide_merge_orders(js, orders):
     for r, j in enumerate(js):
         a = ((j or {}).get("answers") or {}).get("answer")
         if not isinstance(a, dict) or not a.get("probabilities"):
-            raise NanoodleError("the decision model returned no answer")
+            raise NanoodleError("the decision model returned no answer", code="http")
         for k, orig in enumerate(orders[r]):
             total[orig] += _num(a["probabilities"].get("image_%d" % (k + 1))) / len(js)
         c = ((j or {}).get("usage") or {}).get("cost")
@@ -207,19 +209,29 @@ def decide_merge_orders(js, orders):
             "usage": {"cost": cost if cost_known else None}, "runs": len(js)}
 
 
-def decide_run(f, model, text, imgs, lim, send, fit):
+def check_decide_images(count, lim):
+    """Refuse pictures the model cannot take: it would bill them and judge without them."""
+    if count and not lim:
+        raise NanoodleError("this decision model can’t see images — pick one that can (e.g. PPLX Decider or Clef)",
+                            code="unsupported-model-input")
+    if lim and count > lim["maxImages"]:
+        raise NanoodleError("this decision model takes at most %d images — unwire the extras" % lim["maxImages"],
+                            code="unsupported-model-input")
+
+
+def _one_by_one(calls):
+    return [call() for call in calls]
+
+
+def decide_run(f, model, text, imgs, lim, send, fit, together=_one_by_one):
     """The whole run. send(body) POSTs /api/v1/decisions and returns the JSON;
-    fit(url, max_dim, budget) returns a data: URL that fits (inlining remote URLs)."""
+    fit(url, max_dim, budget) returns a data: URL that fits (inlining remote URLs);
+    together(calls) makes independent calls and returns their results in order."""
     f = f or {}
     mode = decide_mode(f)
     text = str("" if text is None else text).strip()
     imgs = [u for u in (imgs or []) if u]
-    if imgs and not lim:
-        raise NanoodleError("this decision model can’t see images — pick one that can (e.g. PPLX Decider or Clef)",
-                            code="unsupported-model-input")
-    if lim and len(imgs) > lim["maxImages"]:
-        raise NanoodleError("this decision model takes at most %d images — unwire the extras" % lim["maxImages"],
-                            code="unsupported-model-input")
+    check_decide_images(len(imgs), lim)
     q = decide_question_for(mode, f, len(imgs))
     if not text and not imgs and not str(f.get("question") or "").strip():
         raise NanoodleError("nothing to judge — wire text or an image into Decide", code="missing-input")
@@ -232,8 +244,8 @@ def decide_run(f, model, text, imgs, lim, send, fit):
         # decision models lean toward the first image they see: ask in order and reversed, average
         fwd = list(range(len(sent)))
         rev = fwd[::-1]
-        both = [send({"model": model, "state": decide_state(text, [sent[i] for i in order]),
-                      "questions": {"answer": q}}) for order in (fwd, rev)]
+        both = together([partial(send, {"model": model, "state": decide_state(text, [sent[i] for i in order]),
+                                        "questions": {"answer": q}}) for order in (fwd, rev)])
         j = decide_merge_orders(both, [fwd, rev])
     else:
         j = send({"model": model, "state": decide_state(text, sent), "questions": {"answer": q}})

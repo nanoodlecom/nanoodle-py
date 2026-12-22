@@ -7,11 +7,17 @@ and again by the engine about the values that actually arrived.
 
 import re
 
-from .decide import decide_mode, decide_question_for
+from .audio_nodes import audio_params
+from .catalog import catalog_item, chat_model_can
+from .chat_nodes import decide_limits
+from .cleanvoice import clean_voice_source
+from .decide import check_decide_images, decide_mode, decide_question_for
 from .errors import NanoodleError
 from .fields import choice_options, is_blank
 from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT_RE, display_name,
                     optional_node)
+from .image_nodes import image_extras, image_model_opts
+from .lora import lora_params
 
 # Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
 MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
@@ -81,8 +87,7 @@ def lipsync_needs_portrait(model_id, catalog):
     song→video generators (PixVerse VibeMV) run from audio alone.
     Mirror of nanoodle-js avatarNeedsPortrait: no catalog / unknown model
     keeps the long-standing portrait requirement."""
-    from .engine import _catalog_item
-    it = _catalog_item(catalog, "video", model_id)
+    it = catalog_item(catalog, "video", model_id)
     if it is None:
         return True
     caps = it.get("capabilities") or {}
@@ -110,8 +115,7 @@ def _missing_text(node, wired_fields):
         return None
     if "model" in wired_fields or re.search(r"upscal", node.fields.get("model") or "", re.I):
         return None   # an upscaler runs with no instruction
-    from .engine import _image_model_opts
-    convert = _image_model_opts(node.fields.get("modelOpts")).get("vector_operation") == "convert"
+    convert = image_model_opts(node.fields.get("modelOpts")).get("vector_operation") == "convert"
     if "modelOpts" in wired_fields or (node.fields.get("model") == "ideogram/vector" and convert):
         return None
     return "no edit instruction"
@@ -144,6 +148,37 @@ def _missing_media(node, ports, wired_fields, catalog):
     return None
 
 
+# Text arriving by wire does not change whether the stored settings can be sent.
+_TEXT_FIELDS = {"prompt", "lyrics"}
+
+
+def _check_settings(node, wired_fields):
+    """Refuse stored settings that no request can carry, by putting them together as the request will."""
+    if not wired_fields <= _TEXT_FIELDS:
+        return      # the settings that count arrive later
+    if node.type in ("image", "edit", "inpaint"):
+        image_extras(node)
+    elif node.type in ("tvideo", "ivideo", "vedit"):
+        lora_params(node)
+    elif node.type in ("music", "tts", "remix"):
+        audio_params(node)
+
+
+def _check_model_input(node, ports, catalog):
+    """Refuse media the catalog knows the model cannot take: it is billed and not seen."""
+    images = sum(1 for port in ports if IMG_PORT_RE.match(port))
+    model = node.fields.get("model")
+    if node.type == "decide":
+        check_decide_images(images, decide_limits(catalog, model))
+        return
+    images = images if node.type == "llm" else int(node.type == "vision")
+    audio = node.type == "llm" and "audio" in ports
+    for wired, capability, what in ((images, "vision", "see images"), (audio, "audio_input", "hear audio")):
+        if wired and not chat_model_can(catalog, model, capability):
+            raise NanoodleError("%s can't %s — pick a model that can, or unwire the input" % (model, what),
+                                code="unsupported-model-input")
+
+
 def check_step(node, ports, wired_fields=(), catalog=None):
     """Raise the first reason ``node`` cannot run.
 
@@ -158,6 +193,11 @@ def check_step(node, ports, wired_fields=(), catalog=None):
         message = "no options — this Choice has no options to pick from"
     if message:
         raise NanoodleError(message, code="missing-input")
+    _check_settings(node, wired_fields)
+    if "model" not in wired_fields:
+        _check_model_input(node, ports, catalog)
+    if node.type == "cleanvoice" and not {"audio", "video", "url"} & (ports | wired_fields):
+        clean_voice_source({}, node.fields)
     if node.type == "decide":
         mode = decide_mode(node.fields)
         reads = {"choose": "options", "score": "levels"}.get(mode)

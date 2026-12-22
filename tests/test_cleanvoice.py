@@ -1,16 +1,11 @@
-"""🎧 Clean voice: public-URL source, duration quote, speech submit + tts poll.
-
-No live NanoGPT calls. The length probe is patched — it must not ffprobe a URL.
-"""
+"""🎧 Clean voice: public-URL source, duration quote, speech submit + tts poll."""
 
 import unittest
-from unittest import mock
 
 from tests._util import FAST, MockedTest
 
 from nanoodle import MediaRef, NanoodleError, RunError, estimate_graph_cost
-from nanoodle.cleanvoice import (CLEANVOICE_DEFAULT_MODEL, clean_voice_error,
-                                 clean_voice_seconds, clean_voice_source)
+from nanoodle.cleanvoice import CLEANVOICE_DEFAULT_MODEL, clean_voice_error, clean_voice_source
 from nanoodle.engine import NodeCancelled
 
 
@@ -19,12 +14,6 @@ def _graph(nodes, links=None):
 
 
 class CleanVoiceRunTest(MockedTest):
-    def setUp(self):
-        super(CleanVoiceRunTest, self).setUp()
-        patcher = mock.patch("nanoodle.cleanvoice.clean_voice_media_seconds", return_value=6.05)
-        self.seconds = patcher.start()
-        self.addCleanup(patcher.stop)
-
     def _cv(self, fields, links=None, nodes=None):
         base = nodes or []
         base.append({"id": "c", "type": "cleanvoice", "name": "Clean", "fields": fields})
@@ -48,7 +37,7 @@ class CleanVoiceRunTest(MockedTest):
         self.assertEqual(body["audio"], "https://cdn/clip.mp3")
         self.assertEqual(body["model"], "elevenlabs/audio-isolation")
         self.assertEqual(body["input"], "")
-        self.assertEqual(body["duration"], 6.05)
+        self.assertEqual(body["duration"], 60)
         self.assertIsInstance(audio, MediaRef)
         self.assertEqual(audio.url, "https://cdn/clean.mp3")
 
@@ -74,24 +63,19 @@ class CleanVoiceRunTest(MockedTest):
 
     def test_inline_clip_is_refused_before_any_request(self):
         wf = self._cv({"model": "m", "url": "data:audio/mpeg;base64,AAAA"})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("hosted file", str(ctx.exception))
+        self.assertEqual(ctx.exception.code, "invalid-input")
         self.assertEqual(self.mock.requests, [])
 
-    def test_duration_quote_clamps_and_falls_back(self):
-        self.assertEqual(clean_voice_seconds(0.1), 0.6)
-        self.assertEqual(clean_voice_seconds(99999), 3600)
-        self.assertEqual(clean_voice_seconds(None), 60)
-        self.assertEqual(clean_voice_seconds(6.05), 6.05)
-        for secs, want in ((0.1, 0.6), (None, 60), (4000, 3600)):
-            self.mock.reset()
-            self.seconds.return_value = secs
-            self.mock.script("POST", "/api/v1/audio/speech",
-                             {"status": 200, "json": {"url": "https://cdn/o.mp3"}})
-            wf = self._cv({"model": "m", "url": "https://cdn/in.mp3"})
-            wf.run()
-            self.assertEqual(self.mock.requests_to("/api/v1/audio/speech")[0].json["duration"], want)
+    def test_the_length_is_a_quote_and_nothing_is_downloaded_to_find_it(self):
+        # NanoGPT measures the file and bills that length.
+        self.mock.script("POST", "/api/v1/audio/speech",
+                         {"status": 200, "json": {"url": "https://cdn/o.mp3"}})
+        self._cv({"model": "m", "url": self.mock.base_url + "/in.mp3"}).run()
+        self.assertEqual([r.path for r in self.mock.requests], ["/api/v1/audio/speech"])
+        self.assertEqual(self.mock.requests[0].json["duration"], 60)
 
     def test_blank_model_defaults_and_veed_is_kept(self):
         self.mock.script("POST", "/api/v1/audio/speech",

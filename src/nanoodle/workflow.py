@@ -4,7 +4,7 @@ import json
 import math
 import threading
 
-from .engine import Engine
+from .engine import MAX_POLL_FAILURES, Engine
 from .errors import NanoodleError
 from .fields import timeout_ms as read_timeout_ms
 from .graph import Graph, Node, materialize, parse_graph_json
@@ -28,7 +28,7 @@ class Workflow(object):
 
     def __init__(self, data, api_key=None, base_url="https://nano-gpt.com",
                  http=None, poll_intervals=None, timeouts=None, payment=None,
-                 catalog=None):
+                 catalog=None, max_poll_failures=MAX_POLL_FAILURES):
         self.warnings = []
         self.graph = materialize(data, self.warnings)
         # accountless x402: a callback that sends the Nano invoice (never a seed).
@@ -40,6 +40,8 @@ class Workflow(object):
         self.http = http or default_http
         self.poll_intervals = poll_intervals or {}
         self.timeouts = timeouts or {}
+        # Failed status checks in a row before a running job is given up on.
+        self.max_poll_failures = max_poll_failures
         # opt-in raw model-catalog data ({"audio": [...]}) — data only, never fetched by
         # this library. Today it supplies the audio models' prompt caps
         # (supported_parameters.max_chars); see prompt_caps.prompt_cap.
@@ -175,6 +177,7 @@ class Workflow(object):
     def _make_engine(self, on_progress):
         return Engine(self._api_key, self.base_url, self.http,
                       poll_intervals=self.poll_intervals, timeouts=self.timeouts,
+                      max_poll_failures=self.max_poll_failures,
                       on_progress=on_progress, payment=self._payment)
 
     def _copy_graph(self):

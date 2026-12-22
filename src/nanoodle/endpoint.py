@@ -11,10 +11,14 @@ they belong in the Authorization field.
 
 import json
 import re
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import quote, urljoin, urlparse
 
 from .errors import NanoodleError
-from .media import MediaRef, b64_image_mime, make_data_url
+from .fields import indented_json
+from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type
+from .steps import as_dict, first_text
+from .transport import origin_of, same_origin
+from .unset import js_string
 
 ENDPOINT_DEF_URL = "http://127.0.0.1:8787/v1/chat/completions"
 ENDPOINT_MODES = ("chat", "image", "video", "audio", "json")
@@ -88,14 +92,6 @@ def endpoint_url_ok(url):
             "use https for a public host")
 
 
-def endpoint_url_is_local(url):
-    try:
-        host = urlparse(str(url or "").strip()).hostname or ""
-    except ValueError:
-        return False
-    return _loopback(host) or _private_ipv4(host) or host.lower().endswith(".local")
-
-
 def endpoint_headers(auth):
     headers = {"Content-Type": "application/json"}
     a = str(auth or "").strip()
@@ -128,16 +124,10 @@ def _is_path(s):
 
 
 def _join_path(base, path):
-    u = urlparse(str(base or "").strip())
-    p = str(path or "").strip()
-    if not p.startswith("/"):
-        p = "/" + p
-    q = p.find("?")
-    if q >= 0:
-        path_part, query = p[:q], p[q + 1:]
-    else:
-        path_part, query = p, ""
-    return urlunparse((u.scheme, u.netloc, path_part, "", query, ""))
+    """A wired path on the authored host, as a browser reads it: dots are resolved, "#" is no
+    fragment. One slash starts it: after two, a browser would read another host."""
+    path = "/" + str(path or "").strip().lstrip("/")
+    return urljoin(str(base or "").strip(), quote(path, safe="%/?[]@!$&'()*+,;=:-._~|"))
 
 
 def _parse_route(s):
@@ -305,17 +295,9 @@ def _api_message(body):
         j = json.loads(re.sub(r"^\d{3}:\s*", "", str(body or "")))
     except ValueError:
         return None
-    err = j.get("error") if isinstance(j, dict) else None
-    msg = None
-    if isinstance(err, str) and err:
-        msg = err
-    elif isinstance(err, dict) and isinstance(err.get("message"), str):
-        msg = err["message"]
-    elif isinstance(j, dict):
-        for k in ("message", "detail", "title"):
-            if isinstance(j.get(k), str) and j[k]:
-                msg = j[k]
-                break
+    j = as_dict(j)
+    err = j.get("error")
+    msg = first_text(err, as_dict(err).get("message"), j.get("message"), j.get("detail"), j.get("title"))
     msg = re.sub(r"\s+", " ", str(msg or "")).strip()
     return msg or None
 
@@ -355,57 +337,55 @@ def _not_json(mode, ct, raw):
     return "response is not JSON — return " + _shape_hint(mode) + ((" (got: " + sample + ")") if sample else "")
 
 
-def _parse_chat(j):
-    msg = (((j or {}).get("choices") or [{}])[0] or {}).get("message") or {}
-    txt = msg.get("content")
+def _unusable(message):
+    return NanoodleError(message, code="http")
+
+
+def _parse_chat(j, _media):
+    choices = as_dict(j).get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    txt = as_dict(as_dict(first).get("message")).get("content")
+    if isinstance(txt, list):
+        return {"text": "".join(first_text(as_dict(p).get("text")) or "" for p in txt)}
     if txt is None:
-        raise NanoodleError("no text in response — return " + _shape_hint("chat"))
-    if isinstance(txt, str):
-        return {"text": txt}
-    return {"text": "".join((p or {}).get("text") or "" for p in txt)}
+        raise _unusable("no text in response — return " + _shape_hint("chat"))
+    return {"text": js_string(txt)}
 
 
-def _parse_image(j, engine):
+def _parse_image(j, media):
+    items = as_dict(j).get("data")
     urls = []
-    for d in ((j or {}).get("data") or []):
-        if not isinstance(d, dict):
-            continue
-        if d.get("b64_json"):
-            b64 = d["b64_json"]
-            urls.append("data:%s;base64,%s" % (b64_image_mime(b64), b64))
-        elif d.get("url"):
-            urls.append(d["url"])
+    for d in map(as_dict, items if isinstance(items, list) else ()):
+        b64 = first_text(d.get("b64_json"))
+        url = "data:%s;base64,%s" % (b64_image_mime(b64), b64) if b64 else first_text(d.get("url"))
+        if url:
+            urls.append(url)
     if not urls:
-        raise NanoodleError("no image in response — return " + _shape_hint("image"))
-    refs = [engine._media_ref(u) for u in urls]
+        raise _unusable("no image in response — return " + _shape_hint("image"))
+    refs = [media(u) for u in urls]
     return {"image": refs[0], "images": refs}
 
 
-def _parse_video(j, engine):
-    data = (j or {}).get("data") if isinstance((j or {}).get("data"), dict) else {}
-    out = data.get("output") or (j or {}).get("output") or {}
-    url = (j or {}).get("url") or (j or {}).get("videoUrl")
-    if not url and isinstance(out, dict):
-        video = out.get("video")
-        if isinstance(video, dict):
-            url = video.get("url")
-        url = url or out.get("url")
-        if not url and isinstance(video, list) and video:
-            url = (video[0] or {}).get("url")
+def _parse_video(j, media):
+    j = as_dict(j)
+    data = as_dict(j.get("data"))
+    out = as_dict(data.get("output") or j.get("output"))
+    video = out.get("video")
+    if isinstance(video, list) and video:
+        video = video[0]
+    url = first_text(j.get("url"), j.get("videoUrl"), as_dict(video).get("url"), out.get("url"), data.get("url"))
     if not url:
-        url = data.get("url")
-    if not url:
-        raise NanoodleError(
-            'no video url in response — return { "url" } or NanoGPT { output: { video: { url } } }')
-    return {"video": engine._media_ref(url)}
+        raise _unusable('no video url in response — return { "url" } or NanoGPT { output: { video: { url } } }')
+    return {"video": media(url)}
 
 
-def _parse_audio_json(j, engine):
-    data = (j or {}).get("data") if isinstance((j or {}).get("data"), dict) else {}
-    url = (j or {}).get("url") or (j or {}).get("audioUrl") or data.get("url") or data.get("audioUrl")
+def _parse_audio_json(j, media):
+    j = as_dict(j)
+    data = as_dict(j.get("data"))
+    url = first_text(j.get("url"), j.get("audioUrl"), data.get("url"), data.get("audioUrl"))
     if not url:
-        raise NanoodleError('no audio url in response — return { "url" } or a binary audio body')
-    return {"audio": engine._media_ref(url)}
+        raise _unusable('no audio url in response — return { "url" } or a binary audio body')
+    return {"audio": media(url)}
 
 
 def _looks_like_echo(j):
@@ -421,78 +401,56 @@ def _looks_like_echo(j):
 
 def _json_mode_text(v):
     if isinstance(v, str):
-        s = v.strip()
-        if s:
-            try:
-                p = json.loads(s)
-            except ValueError:
-                p = None
-            if isinstance(p, (dict, list)):
-                return _json_mode_text(p)
-        return v
-    if isinstance(v, dict):
-        if _looks_like_echo(v):
-            inner = v.get("json") if v.get("json") is not None else v.get("data")
-            if inner is not v:
-                return _json_mode_text(inner)
-        if v.get("text") is not None:
-            return str(v["text"])
         try:
-            return json.dumps(v, indent=2)
-        except (TypeError, ValueError):
-            return str(v)
-    if isinstance(v, list):
-        try:
-            return json.dumps(v, indent=2)
-        except (TypeError, ValueError):
-            return str(v)
-    return "" if v is None else str(v)
+            parsed = json.loads(v)
+        except ValueError:
+            return v
+        return _json_mode_text(parsed) if isinstance(parsed, (dict, list)) else v
+    if _looks_like_echo(v):
+        return _json_mode_text(v["json"] if v.get("json") is not None else v.get("data"))
+    if isinstance(v, dict) and v.get("text") is not None:
+        v = v["text"]
+    if isinstance(v, (dict, list)):
+        return indented_json(v)
+    return "" if v is None else js_string(v)
 
 
-def _parse_json_mode(j):
-    if isinstance(j, dict) and j.get("text") is not None and not _looks_like_echo(j):
-        return {"text": str(j["text"])}
-    if _looks_like_echo(j):
-        inner = j.get("json") if j.get("json") is not None else j.get("data")
-        return {"text": _json_mode_text(inner)}
-    if isinstance(j, dict) and "data" in j:
-        return {"text": _json_mode_text(j.get("data"))}
-    raise NanoodleError(
-        'json mode expected { "text" } or { "data": ... } — not a chat/completions wrapper')
+def _parse_json_mode(j, _media):
+    if isinstance(j, dict) and (j.get("text") is not None or "data" in j or _looks_like_echo(j)):
+        return {"text": _json_mode_text(j if j.get("text") is not None or _looks_like_echo(j) else j["data"])}
+    raise _unusable('json mode expected { "text" } or { "data": ... } — not a chat/completions wrapper')
 
 
-def endpoint_parse_response(mode, resp, engine):
+_PARSERS = {"chat": _parse_chat, "image": _parse_image, "video": _parse_video, "audio": _parse_audio_json,
+            "json": _parse_json_mode}
+
+
+def endpoint_parse_response(mode, resp, engine, address):
+    """The step's output. ``address`` is the endpoint's own, which its relative links belong to."""
+    def media(link):
+        url = link if is_data_url(link) else urljoin(address, link.strip())
+        if not is_data_url(url) and origin_of(url) is None:
+            raise NanoodleError("the endpoint answered with a link that is not http(s)", code="download")
+        return engine._media_ref(url)
+
     ct = resp.header("content-type") or ""
-    if mode == "audio" and not re.search(r"json", ct, re.I):
-        mime = ct.split(";")[0].strip().lower()
-        if not mime or mime in ("application/octet-stream", "binary/octet-stream"):
-            mime = "audio/mpeg"
-        return {"audio": MediaRef(make_data_url(resp.body, mime), mime=mime,
-                                  fetcher=engine.fetch_media)}
-    raw = resp.text()
-    if not str(raw).strip():
-        raise NanoodleError("empty response — the endpoint returned no body; check the URL and mode")
+    mime = media_type(ct)
+    if mode == "audio" and "json" not in ct.lower() and not is_page_type(mime):
+        if not resp.body:
+            raise _unusable("no audio in response — the endpoint returned no body")
+        mime = mime or "audio/mpeg"
+        return {"audio": MediaRef(make_data_url(resp.body, mime), mime=mime, fetcher=engine.fetch_media)}
+    raw = resp.text().removeprefix("\ufeff")
+    if not raw.strip():
+        raise _unusable("empty response — the endpoint returned no body; check the URL and mode")
     try:
-        j = json.loads(raw)
+        answer = json.loads(raw)
     except ValueError:
-        raise NanoodleError(_not_json(mode, ct, raw))
-    if mode == "chat":
-        return _parse_chat(j)
-    if mode == "image":
-        return _parse_image(j, engine)
-    if mode == "video":
-        return _parse_video(j, engine)
-    if mode == "audio":
-        return _parse_audio_json(j, engine)
-    return _parse_json_mode(j)
+        raise _unusable(_not_json(mode, ct, raw)) from None
+    return _PARSERS[mode](answer, media)
 
 
-def endpoint_fetch_error(exc, url):
-    msg = str(exc or "")
-    opaque = bool(re.match(r"^(TypeError: )?(Failed to fetch|Load failed|NetworkError)", msg.strip(), re.I))
-    opaque = opaque or msg.startswith("could not reach")
-    if not opaque:
-        return msg
-    if not endpoint_url_is_local(url):
-        return "blocked by CORS — your server needs Access-Control-Allow-Origin"
-    return "blocked — CORS (Access-Control-Allow-Origin + OPTIONS) or the host refused the connection"
+def endpoint_may_follow(status, url, target):
+    """The graph's data and the Authorization field go to the address the user
+    typed. A server may move the request within its own host and nowhere else."""
+    return status in (307, 308) and same_origin(url, target)

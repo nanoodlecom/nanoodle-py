@@ -54,6 +54,21 @@ def text_of(value, what):
     raise NanoodleError("%s expects text — got %s" % (what, kind_name(value)), code="invalid-input")
 
 
+def indented_json(value, indent=""):
+    """JSON to read, exactly as JavaScript's JSON.stringify(value, null, 2) writes it."""
+    if not value or not isinstance(value, (dict, list)):
+        if is_scalar(value) and not isinstance(value, str):
+            return js_string(value) if math.isfinite(value) else "null"
+        return json.dumps(value, ensure_ascii=False)
+    inner = indent + "  "
+    if isinstance(value, dict):
+        rows = ["%s: %s" % (json.dumps(k, ensure_ascii=False), indented_json(v, inner)) for k, v in value.items()]
+    else:
+        rows = [indented_json(v, inner) for v in value]
+    first, last = "{}" if isinstance(value, dict) else "[]"
+    return "%s\n%s%s\n%s%s" % (first, inner, (",\n" + inner).join(rows), indent, last)
+
+
 def json_text(value):
     """Compact JSON, as JavaScript writes it: whole numbers without .0, media as its URL."""
     def plain(v):

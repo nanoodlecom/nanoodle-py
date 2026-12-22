@@ -390,21 +390,3 @@ class MediaLifecycleTest(unittest.TestCase):
                     self.assertEqual(result.nodes["n"].cost_usd, 0.2 if price else None)
                     self.assertEqual(result.cost_exact, price is not None)
                     self.assertEqual(result.remaining_balance, 4.5)
-
-    def test_cleanvoice_probe_tracks_child_and_honors_deadline(self):
-        from nanoodle.cleanvoice import clean_voice_media_seconds
-        check = mock.Mock()
-        with mock.patch("nanoodle.cleanvoice.shutil.which", return_value="/bin/ffprobe"), \
-             mock.patch("nanoodle.local_media._run", return_value=(b"6.05", "")) as run:
-            self.assertEqual(clean_voice_media_seconds("https://clip", check, 123), 6.05)
-            self.assertEqual(run.call_args.kwargs, {"timeout": 3, "cancel_check": check, "deadline": 123})
-            check.assert_called_once()
-
-    def test_cleanvoice_probe_cancellation_is_not_an_advisory_failure(self):
-        from nanoodle.cleanvoice import clean_voice_media_seconds
-        for error in (NodeCancelled("run cancelled"), NanoodleError("probe failed")):
-            check = mock.Mock(side_effect=[None, NodeCancelled("run cancelled")])
-            with mock.patch("nanoodle.cleanvoice.shutil.which", return_value="/bin/ffprobe"), \
-                 mock.patch("nanoodle.local_media._run", side_effect=error):
-                with self.assertRaises(NodeCancelled):
-                    clean_voice_media_seconds("https://clip", check)

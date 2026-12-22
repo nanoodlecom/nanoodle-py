@@ -3,7 +3,6 @@ import unittest
 
 from nanoodle import NanoodleError, RunError
 from nanoodle.engine import Engine
-from nanoodle.media import MEDIA_INLINE_MAX
 from nanoodle.transport import HttpResponse, default_http
 from tests._util import FAST, MockedTest
 from tests.harness import MockNanoGPT, video_status
@@ -80,11 +79,12 @@ class ResolverTest(unittest.TestCase):
 
     def test_redirect_errors_limits_and_secret_safe_transport_failures(self):
         for response, error in [
-            (HttpResponse(307, {}, b""), "no location"),
+            (HttpResponse(307, {}, b""), "HTTP 307"),
             (HttpResponse(307, {"location": RELATIVE}, b""), "did not resolve"),
             (HttpResponse(307, {"location": "javascript:bad"}, b""), "no usable location"),
             (HttpResponse(500, {}, b"Bearer test-key?X-Amz-Signature=secret"), "HTTP 500"),
-            (HttpResponse(200, {"content-type": "video/mp4"}, b"x" * MEDIA_INLINE_MAX), "too large"),
+            (HttpResponse(200, {"content-type": "text/html"}, b"<html>secret</html>"), "text/html instead of a file"),
+            (HttpResponse(200, {"content-type": "video/mp4"}, b""), "nothing instead of a file"),
             (RuntimeError("test-key " + SIGNED), "could not fetch"),
         ]:
             with self.subTest(error=error):
@@ -95,6 +95,6 @@ class ResolverTest(unittest.TestCase):
 
     def test_same_origin_api_hops_and_relative_locations(self):
         engine = self.engine(HttpResponse(302, {"location": "/files/clip.mp4?sig=secret"}, b""))
-        self.assertEqual(engine.resolve_content_url("https://nano-gpt.com/v1/video/content?id=1"),
+        self.assertEqual(engine.resolve_content_url("https://nano-gpt.com/v1/media/content?id=1"),
                          "https://nano-gpt.com/files/clip.mp4?sig=secret")
         self.assertEqual(len(self.calls), 1)

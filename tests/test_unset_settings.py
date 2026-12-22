@@ -407,33 +407,24 @@ class UnsetSettingsTest(unittest.TestCase):
             for v in UNSET + [7, "42"]:
                 self.assertEqual(priced(with_field(node, "seed", v)), absent, "%s seed=%s" % (m["id"], label(v)))
 
-    def test_more_images_than_the_catalog_lists_are_priced_as_asked(self):
-        # This runner sends the variation count as asked; it does not cut it to
-        # the catalog's max_output_images (1 when it lists none). The estimate
-        # priced the catalog's most as exact while 5 or 10 images went out, so it
-        # prices every image asked for, as a guess that strict refuses.
+    def test_more_images_than_the_catalog_lists_are_neither_sent_nor_priced(self):
+        # n is cut to the catalog's max_output_images (1 when it lists none).
         cats = {"image": [
             {"id": "test/four-at-most", "pricing": {"per_image": {"1024x1024": 0.06}},
              "supported_parameters": {"max_output_images": 4}},
             {"id": "test/count-not-listed", "pricing": {"per_image": {"1024x1024": 0.06}}},
             {"id": "test/free", "pricing": {"per_image": {"1024x1024": 0}}},
         ]}
-        for model, v, n, most in (("test/four-at-most", 5, 5, "4"), ("test/four-at-most", "10", 10, "4"),
-                                  ("test/count-not-listed", 4, 4, "1"), ("test/count-not-listed", "2.5", 2, "1")):
+        for model, v, n in (("test/four-at-most", 5, 4), ("test/four-at-most", "10", 4),
+                            ("test/count-not-listed", 4, 1), ("test/count-not-listed", "2.5", 1)):
             node = {"id": "i", "type": "image", "fields": {"model": model, "prompt": "a fox", "variations": v}}
             what = "%s variations=%s" % (model, label(v))
             self.assertEqual(sent_body(node, cats=cats)["n"], n, what)
             line = priced(node, cats)
-            self.assertTrue(close(line["loose"]["usd"], 0.06 * n), what)
-            self.assertEqual(line["loose"]["basis"], "guess", what)
-            self.assertEqual(line["loose"]["guesses"], [
-                "the run asks for %d images, and the catalog does not say the model returns more than %s" % (n, most)],
-                what)
-            self.assertIsNone(line["strict"]["usd"], what)
-        # Up to the most the catalog lists, the count is the catalog's price; and
-        # a count that does not change the price (a free model) is no guess.
+            self.assertTrue(close(line["strict"]["usd"], 0.06 * n), what)
+            self.assertEqual((line["strict"]["basis"], line["strict"]["guesses"]), ("catalog", []), what)
         for model, v, n, usd in (("test/four-at-most", 4, 4, 0.24), ("test/four-at-most", "1", 1, 0.06),
-                                 ("test/count-not-listed", None, 1, 0.06), ("test/free", 3, 3, 0)):
+                                 ("test/count-not-listed", None, 1, 0.06), ("test/free", 3, 1, 0)):
             node = {"id": "i", "type": "image", "fields": {"model": model, "prompt": "a fox", "variations": v}}
             what = "%s variations=%s" % (model, label(v))
             self.assertEqual(sent_body(node, cats=cats)["n"], n, what)
@@ -539,11 +530,9 @@ class UnsetSettingsTest(unittest.TestCase):
             zero = with_field(node, "model", "test/zero-to-zero")
             self.assertEqual(sent_body(zero, inp, cats).get("duration"), 60, ntype)
 
-    def test_a_length_past_the_largest_number_goes_out_as_null(self):
-        # JavaScript reads "1e400" or "Infinity" as an infinite length and its
-        # JSON writes that as null, so where a length goes out at all, null
-        # goes out (this runner left it out). The estimate prices it as no
-        # length. A whole number from 1e21 up is written in exponent form.
+    def test_a_length_past_the_largest_number_is_no_length(self):
+        # A stored number must be finite, so "1e400" and "Infinity" count as not
+        # set: nothing goes out and the estimate prices no length. A whole number from 1e21 up is written in exponent form.
         for ntype, inp, model, absent_usd in (("music", None, "test/music-per-second", 0.30),
                                               ("remix", {"audio": WAV_DATA_URL}, "test/remix-per-second", 0.60)):
             for m, cats in ((model, CATS), ("test/not-listed", None)):
@@ -551,8 +540,7 @@ class UnsetSettingsTest(unittest.TestCase):
                 for d in ("Infinity", "-Infinity", "1e400", "-1e400"):
                     what = "%s %s %s" % (ntype, m, d)
                     body = sent_body(with_field(node, "duration", d), inp, cats)
-                    self.assertIn("duration", body, what)
-                    self.assertIsNone(body["duration"], what)
+                    self.assertNotIn("duration", body, what)
                     if cats is not None:
                         self.assertEqual(priced(with_field(node, "duration", d)), priced(node), what)
                         self.assertTrue(close(priced(node)["loose"]["usd"], absent_usd), what)

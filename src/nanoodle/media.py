@@ -16,6 +16,8 @@ MEDIA_INLINE_MAX = int(4.4 * 1024 * 1024)
 # Transcribe uploads raw bytes (multipart) — its cap is on the byte size.
 TRANSCRIBE_MAX_BYTES = int(3.5 * 1024 * 1024)
 
+GENERIC_MIMES = ("application/octet-stream", "binary/octet-stream")
+
 MODEL_FILE_MIMES = {".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".ply": "model/ply"}
 
 _EXT_MIME = {
@@ -102,9 +104,25 @@ def make_data_url(data, mime=None):
     return "data:%s;base64,%s" % (mime, base64.b64encode(data).decode("ascii"))
 
 
+def is_data_url(url):
+    return isinstance(url, str) and url[:5].lower() == "data:"
+
+
+def media_type(content_type):
+    """The bare media type of a Content-Type header; None when missing or generic,
+    so that the bytes themselves are looked at instead."""
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    return None if mime in ("", *GENERIC_MIMES) else mime
+
+
+def is_page_type(mime):
+    """A web page or a JSON message: what a server sends when it has no file to give."""
+    return mime in ("text/html", "application/xhtml+xml", "application/json", "text/json")
+
+
 def parse_data_url(url):
     """data:[mime][;base64],payload -> (mime, bytes)."""
-    if not url.startswith("data:"):
+    if not is_data_url(url):
         raise NanoodleError("not a data: URL")
     head, _, payload = url.partition(",")
     meta = head[5:]
@@ -202,6 +220,11 @@ class MediaRef(object):
 
     def __hash__(self):
         return hash(self.url)
+
+
+def as_url(value):
+    """The URL of a media value, given as text or as a MediaRef."""
+    return value.url if isinstance(value, MediaRef) else value
 
 
 def media_from_file(path, mime=None):

@@ -7,21 +7,20 @@ and answer 202 + runId, then /api/tts/status returns a hosted audio file.
 
 The source MUST be a public http(s) URL. data: and blob: clips are refused
 before any request: NanoGPT downloads the file itself and rejects inline
-bytes, and this library has no file host. ``duration`` is only a quote; the
-server measures the file and bills that.
+bytes, and this library has no file host. ``duration`` is only a quote, always
+CLEANVOICE_QUOTED_SECS: the server measures the file and bills that, so
+the run does not download it to find out.
 """
 
 import math
 import re
-import shutil
 
 from .errors import NanoodleError
 from .unset import is_unset, js_parse_float
 
 CLEANVOICE_DEFAULT_MODEL = "elevenlabs/audio-isolation"
-CLEANVOICE_FALLBACK_SECS = 60
-# Estimate when the wired source has no duration knob. The run's own quote
-# falls back to CLEANVOICE_FALLBACK_SECS when the file's length can't be read.
+CLEANVOICE_QUOTED_SECS = 60
+# Estimate when the wired source has no duration knob.
 CLEANVOICE_EST_SECONDS = 30
 _VIDEO_EXT = re.compile(r"\.(mp4|m4v|mov|webm|mkv|avi)(\?|#|$)", re.I)
 _HTTP = re.compile(r"^https?://", re.I)
@@ -52,29 +51,17 @@ def clean_voice_source(inp, fields):
     is_video = False if audio else (True if video else bool(_VIDEO_EXT.search(link)))
     if not url:
         raise NanoodleError(
-            "no audio — wire audio or a video in, or paste a public link to the recording")
+            "no audio — wire audio or a video in, or paste a public link to the recording", code="missing-input")
     if not _HTTP.match(url):
         raise NanoodleError(
             "Clean voice needs a hosted file — NanoGPT downloads it from a public link, "
             "and a clip uploaded or made in your browser has none. Wire a generated video "
-            "or track, or paste a public https link to the recording.")
+            "or track, or paste a public https link to the recording.", code="invalid-input")
     return {"url": url, "video": is_video}
 
 
-def clean_voice_seconds(secs):
-    """Duration quote NanoGPT requires (0.6–3600 s). Unknown → 60 s."""
-    try:
-        s = float(secs)
-    except (TypeError, ValueError):
-        return CLEANVOICE_FALLBACK_SECS
-    if not math.isfinite(s) or s <= 0:
-        return CLEANVOICE_FALLBACK_SECS
-    rounded = int(math.floor(s * 100 + 0.5)) / 100.0
-    return min(3600.0, max(0.6, rounded))
-
-
-def clean_voice_extra(url, secs):
-    return {"audio": url, "duration": clean_voice_seconds(secs)}
+def clean_voice_extra(url):
+    return {"audio": url, "duration": CLEANVOICE_QUOTED_SECS}
 
 
 def clean_voice_est_seconds(src_fields):
@@ -92,51 +79,23 @@ def clean_voice_est_seconds(src_fields):
     return d if math.isfinite(d) and d > 0 else float(CLEANVOICE_EST_SECONDS)
 
 
+# What NanoGPT answers, and what to do about it.
+_PROVIDER_WORDS = (
+    (re.compile(r"verify the source (audio )?duration", re.I),
+     "NanoGPT couldn't read this file's length — use MP3, WAV, M4A/AAC or MP4 (OGG isn't accepted)."),
+    (re.compile(r"unable to download", re.I),
+     "NanoGPT couldn't download the file — the link must be public (no sign-in, not expired)."),
+    (re.compile(r"public http\(?s?\)? source", re.I),
+     "Clean voice needs a public https link — clips uploaded in the browser can't reach it."),
+)
+
+
 def clean_voice_error(exc):
     """Reword NanoGPT's 400s. Anything else, including a cancelled run, passes through."""
     if getattr(exc, "code", None) == "cancelled" or type(exc).__name__ == "NodeCancelled":
         return exc
-    m = str(exc or "")
-    if re.search(r"verify the source (audio )?duration", m, re.I):
-        return NanoodleError(
-            "NanoGPT couldn't read this file's length — use MP3, WAV, M4A/AAC or MP4 "
-            "(OGG isn't accepted).")
-    if re.search(r"unable to download", m, re.I):
-        return NanoodleError(
-            "NanoGPT couldn't download the file — the link must be public "
-            "(no sign-in, not expired).")
-    if re.search(r"public http\(?s?\)? source", m, re.I):
-        return NanoodleError(
-            "Clean voice needs a public https link — clips uploaded in the browser can't reach it.")
+    message = str(exc or "")
+    for pattern, fix in _PROVIDER_WORDS:
+        if pattern.search(message):
+            return NanoodleError(fix, code=getattr(exc, "code", None), status=getattr(exc, "status", None))
     return exc
-
-
-def clean_voice_media_seconds(url, cancel_check=None, deadline=None):
-    """Best-effort length via ffprobe. None when it can't be read (→ 60 s quote).
-
-    This is not a NanoGPT call. A missing ffprobe, a timeout, or an unreadable
-    URL all return None; the server re-measures before billing.
-    """
-    ffprobe = shutil.which("ffprobe")
-    if not ffprobe or not url:
-        return None
-    from .local_media import _run
-    from .engine import NodeCancelled
-    # Use the shared tracked-child lifecycle: cancelled daemon workers must not
-    # leave a probe running after the workflow or interpreter has exited.
-    if cancel_check:
-        cancel_check()
-    try:
-        stdout, _ = _run(ffprobe, [
-            "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", url],
-            timeout=3, cancel_check=cancel_check, deadline=deadline)
-        d = float(stdout.decode("utf-8", "replace").strip())
-    except NodeCancelled:
-        raise
-    except (OSError, ValueError, NanoodleError):
-        # Failure to measure is advisory; workflow cancellation is not.
-        if cancel_check:
-            cancel_check()
-        return None
-    return d if math.isfinite(d) and d > 0 else None

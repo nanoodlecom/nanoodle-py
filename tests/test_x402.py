@@ -367,24 +367,24 @@ class SettleFlowTest(unittest.TestCase):
                  if "/chat/completions" in c[1] and c[2].get("x-x402-payment-id")][0]
         return eng, retry[3]
 
-    def test_a_run_with_no_deadline_gives_the_paid_retry_the_full_http_budget(self):
+    def test_a_run_with_no_deadline_gives_the_paid_retry_the_full_submit_budget(self):
         # The bound above must not shrink the normal path: with no deadline at
-        # all the paid retry keeps the whole http_timeout, exactly as before.
+        # all the paid retry keeps the whole submit_timeout, exactly as before.
         eng, budget = self._budget_of_the_paid_retry()
-        self.assertEqual(budget, eng.http_timeout)
+        self.assertEqual(budget, eng.submit_timeout)
 
     def test_a_run_with_a_deadline_gives_the_paid_retry_what_the_run_has_left(self):
         # Pins what _redeem_timeout ACTUALLY does, which is not "a live run gets
-        # the full 120 s". A live run gets the time its own deadline has left,
-        # floored at redeem_grace and capped at http_timeout. The floor is the
+        # the whole submit limit". A live run gets the time its own deadline has left,
+        # floored at redeem_grace and capped at submit_timeout. The floor is the
         # part that matters for money — the request still lands — and the cap is
         # the part that matters for exit.
-        eng, budget = self._budget_of_the_paid_retry(deadline_in=300.0)
-        self.assertEqual(budget, eng.http_timeout, "capped at http_timeout")
+        eng, budget = self._budget_of_the_paid_retry(deadline_in=3600.0)
+        self.assertEqual(budget, eng.submit_timeout, "capped at submit_timeout")
 
         eng, budget = self._budget_of_the_paid_retry(deadline_in=60.0)
-        self.assertLess(budget, eng.http_timeout,
-                        "a 60 s run does not get the full 120 s")
+        self.assertLess(budget, eng.submit_timeout,
+                        "a 60 s run does not get the whole submit limit")
         self.assertGreater(budget, 55.0)
 
         eng, budget = self._budget_of_the_paid_retry(deadline_in=5.0)
