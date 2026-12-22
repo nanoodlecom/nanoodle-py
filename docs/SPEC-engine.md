@@ -123,9 +123,13 @@ payload without the data URL prefix, paired with its format. A wire to
 | `reasoningEffort` | `reasoning_effort` when explicitly selected. Check model support first. |
 
 Read `choices[0].message.content`. Text parts of an array are joined.
-Missing content, null and an empty string fail the step. See the
+Missing content and null fail the step; an empty string is an answer. See the
 [chat tests](../tests/test_chat_nodes.py). Vision sends an image and a question.
 When `q` is omitted, the default is “Describe this image.”
+
+With a catalog, a picture or sound wired to a chat model whose
+`capabilities` lack `vision` or `audio_input` is refused before anything
+is sent. Without a catalog, or without `capabilities`, everything is sent.
 
 Decide can choose an image or label, score a candidate or answer Yes/No.
 A No on a gate marks the step `gated` and skips its downstream path.
@@ -135,7 +139,8 @@ exactly one route. An invalid answer cannot select either route.
 ### Images, edits and masks
 
 The image request contains `model`, `size`, `n` and `response_format`
-(`b64_json`). A `size` that is blank, zero, or not text or a number sends `1024x1024`. The Image step's `variations` controls `n`. The runner
+(`b64_json`). A `size` that is blank, zero, or not text or a number sends `1024x1024`. The Image step's `variations` controls `n`, up to the catalog's
+`max_output_images` (1 when a listed model does not say). The runner
 can supply `prompt`, a numeric `seed` and model-specific options.
 Some upscalers accept a source image without an instruction. For a
 complete conversion that needs only a source image, see
@@ -143,7 +148,8 @@ complete conversion that needs only a source image, see
 
 - Edit reads `image`, `image2` and later references in order. A single
   input uses a string for `imageDataUrl`. Multiple inputs use an array.
-  Respect the model's role order. For a person and garment pair, the
+  Sources past the catalog's `max_input_images` (1 when a listed model
+  does not say) are left out with a notice. Respect the model's role order. For a person and garment pair, the
   person comes first.
 - Inpaint needs a source and a mask. White marks the area to repaint.
   The runner prepares the mask against black at the source dimensions
@@ -209,9 +215,10 @@ also transcribes both takes and compares the words.
   of an `extraJson` one, and on `minimax/music-cover` with an
   `audio_url` (see above) no `audio` goes out. A model that expects
   `prompt` gets no `input`, and an `extraJson` `prompt` wins over the
-  step's text.
+  step's text. Yue2 takes its text as `style` and gets neither.
 - Clean voice needs a **hosted** audio or video file that the provider
-  can fetch. An inline upload cannot serve as that public link.
+  can fetch. An inline upload cannot serve as that public link. The
+  request always quotes 60 seconds; the provider measures the file.
 - A response can contain audio bytes, a URL or a queued job ID. For
   a queued track, follow the status request until the service supplies
   the audio or reports an error.
@@ -224,6 +231,9 @@ also transcribes both takes and compares the words.
 A Custom endpoint sends a POST to the graph's URL. Review the URL and
 any field or wire that can change the target. The NanoGPT key is not used
 for this request. The endpoint has its own optional `auth` field.
+A redirect is followed only within the endpoint's own host (307, 308).
+Relative links in the answer belong to the endpoint, and no link in it is
+ever asked for with the NanoGPT key.
 The selected mode controls the request and result. See
 [the local endpoint guide](https://nanoodle.com/guide/custom-endpoint) before
 connecting a workflow to your own service.
@@ -240,7 +250,7 @@ When reading a model response, the runner checks these sources in order.
 2. The first available `costUsd`, `cost` or `amount` in `x_nanogpt_pricing`.
 3. `metadata.cost`.
 4. A numeric `cost`, including zero.
-5. The `x-cost` or `x-nano-cost` response header.
+5. The `x-cost`, `x-nano-cost` or `x-nanogpt-pricing` (JSON) response header.
 
 Only a finite figure of zero or more counts as a cost. A negative, NaN,
 infinite or blank figure, or text that is not a plain decimal number
@@ -272,9 +282,27 @@ retrying. When a job reaches a deadline, it may still be running at the
 provider. Check the job ID and any recorded charges before submitting
 another request.
 
+## Connections, redirects and links
+
+- The default transport keeps connections open and reuses them. A POST is
+  never sent twice: when a reused connection turns out to be dead, only a
+  GET is tried again. See the [transport tests](../tests/test_http_transport.py).
+- A request with the key follows redirects on the same host only, and at
+  most four of them. Any other fails with code `redirect`.
+- A result link on one of the provider's content paths
+  (`/api/generate-video/content`, `/api/images/content`, `/v1/audio/content`,
+  `/v1/media/content`) is fetched with the key. Statuses 408, 409, 425, 429
+  and 5xx and network errors are tried three times in all. Other addresses
+  under `/api` and `/v1` are refused. All other links are passed on.
+- A status check that fails in one of those ways is made again. After 60 in
+  a row (`Workflow(max_poll_failures=…)`) the step ends with `poll-timeout`.
+  Any other 4xx answer is final. Messages name the job.
+
 ## Deadlines
 
-Python uses seconds. The default video polling limit is open-ended.
+Python uses seconds. A request that can bill waits up to 1800 seconds for
+its answer (`timeouts["submit"]`), status checks and downloads 120
+(`timeouts["http"]`, which also sets the first when that is not given). The default video polling limit is open-ended.
 Audio polling defaults to five minutes. A 3D job has a 25-minute limit
 and can end earlier under a shorter video timeout. A workflow deadline
 can also end the wait sooner. A step can carry its own limit in the field
@@ -283,7 +311,8 @@ can also end the wait sooner. A step can carry its own limit in the field
 ## Implementation and tests
 
 - [Checks before a run](../src/nanoodle/preflight.py), [scheduling](../src/nanoodle/scheduler.py), [their tests](../tests/test_run_contract.py) and [branch tests](../tests/test_decider_branches.py)
-- [Request assembly and polling](../src/nanoodle/engine.py), [video tests](../tests/test_video_nodes.py) and [audio tests](../tests/test_audio_nodes.py)
+- Request assembly: [chat](../src/nanoodle/chat_nodes.py), [images](../src/nanoodle/image_nodes.py), [audio](../src/nanoodle/audio_nodes.py) and [their shared rules](../tests/test_provider_rules.py). What is known about single models is in [models.py](../src/nanoodle/models.py)
+- [Sending, polling, video and 3D](../src/nanoodle/engine.py), [video tests](../tests/test_video_nodes.py) and [audio tests](../tests/test_audio_nodes.py)
 - [Video and 3D assets](../tests/test_assets_surfacing.py) and [local media tests](../tests/test_local_media.py)
 
 ## Run deadline (`run(timeout=…)`)
@@ -322,17 +351,16 @@ Two earlier revisions of this document each wrote down one side of that race as 
 ### What the deadline must NOT bound
 The deadline governs work the run is still doing. Two things have a different lifetime and stay outside it:
 - **Media of a value the run already returned.** Every `MediaRef` carries `engine.fetch_media` as its lazy fetcher, and the caller may call it any time after `run()` returns — the CLI does exactly that in `_save_outputs`. That download uses the full `http_timeout` and never checks the cancel flag, so a successful run keeps its output and a lane that finished keeps its media after a sibling lane timed out. Fetches the run itself makes (`local_fetcher`, inlining hosted audio, transcribe input) pass `run_bound=True` and do stop with the run.
-- **The request a settled x402 deposit paid for.** Once `_settle_402` returns, real XNO has left the wallet. The retry carrying `x-x402-payment-id` is not cancelled by the deadline: a settled payment with no request ever sent is a money bug. Its budget is bounded, though, because it runs on a worker the run may already have abandoned. `_redeem_timeout()` gives it whatever the run has left, never less than `redeem_grace` (15 s) and never more than `http_timeout` (120 s). Exactly:
+- **The request a settled x402 deposit paid for.** Once `_settle_402` returns, real XNO has left the wallet. The retry carrying `x-x402-payment-id` is not cancelled by the deadline: a settled payment with no request ever sent is a money bug. Its budget is bounded, though, because it runs on a worker the run may already have abandoned. `_redeem_timeout()` gives it whatever the run has left, never less than `redeem_grace` (15 s) and never more than `submit_timeout` (1800 s). Exactly:
 
 | run state | socket budget for the paid retry |
 |---|---|
-| no `timeout=` (no deadline) | `http_timeout` — 120 s, unchanged |
-| live, more than 120 s of deadline left | 120 s |
+| no `timeout=` (no deadline) | `submit_timeout` — 1800 s |
 | live, 60 s of deadline left | 60 s |
 | live, less than 15 s left | 15 s (`redeem_grace`) |
 | cancelled or past the deadline | 15 s (`redeem_grace`) |
 
-So a run WITH a deadline can give the paid retry less than `http_timeout`. That is intentional and it is not a loss: the run dies at its deadline whatever this call does, and `redeem_grace` is the floor that keeps the request itself alive. The full 120 s on an abandoned worker re-created the process hang at 120 s.
+So a run WITH a deadline can give the paid retry less than `submit_timeout`. That is intentional and it is not a loss: the run dies at its deadline whatever this call does, and `redeem_grace` is the floor that keeps the request itself alive. A full request limit on an abandoned worker re-created the process hang.
 
 ### Traceability of a sent deposit
 The engine keeps a ledger of every deposit it asked the callback to send: `node_id`, `payment_id`, `amount`, `pay_to`, `explorer_url`, `trace`, `status`, `send_error`, `redeemed`. `redeemed` turns True only when the request the deposit paid for answered 2xx; a settled deposit whose paid retry answered 500 stays unredeemed, so the payment id reaches the node's error message next to the API's own message.

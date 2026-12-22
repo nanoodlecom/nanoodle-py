@@ -163,7 +163,8 @@ wf.run({"Image": raw_bytes})                               # raw bytes (MIME sni
 
 Media is sent inline as base64 (NanoGPT has no upload endpoint). Files over
 ~4.4 MB (~3.5 MB for transcription) are refused locally with a clear error
-before any paid call.
+before any paid call. An inline picture for an LLM, Vision or Edit step that is over the
+limit is made smaller instead, with a notice.
 
 ### Settings, progress, errors
 
@@ -182,6 +183,14 @@ starts no work. A numeric timeout must be finite, non-negative, and at most
 When the deadline fires, `run()` returns straight away and the in-flight nodes stop polling within about a second, so the process is
 free to exit. Without `timeout=`, each node still waits out its own limit
 (video has no default limit, audio 300 s, 3D 25 minutes).
+
+`Workflow(timeouts={...})` sets the limits of single steps and requests, in seconds: `video`
+and `audio` for a whole job, `submit` (1800) for a request that can bill and `http` (120) for
+status checks and downloads. An `http` limit without a `submit` one covers both. A request
+that can bill is sent once and never again by itself; when its answer does not come in time
+the step fails with code `timeout` and `cost_exact` is false. A status check that fails is
+made again, and after 60 failures in a row (`Workflow(max_poll_failures=60)`) the step fails
+with code `poll-timeout` and the job id.
 
 The deadline bounds the run, and nothing else. Media a node already produced
 stays fetchable after it: `result["Image"].save("out.png")` works once the
@@ -210,6 +219,10 @@ is behind a Decide gate or route or is saved with `onError: "skip"`, is checked 
 Errors, `result.errors` entries and `result.nodes[id]` have a `code` that stays the
 same when a message changes: `no-key`, `auth`, `funds`, `http`, `network`, `timeout`,
 `cancelled`, `missing-input`, `no-model`, `invalid-setting`, `upstream-failed` and so on.
+`redirect` means that a server sent the request on to another host: the key and the prompt
+are not sent there. `download` means that a finished result could not be fetched, and names
+the job. `unsupported-model-input` means that the catalog you passed says the model cannot
+take the wired picture or sound.
 
 Settings are checked before the first request too. A switch takes `true` or
 `false` (`True`, `yes`, `1`, `on`, `no`, `0` and `off` also work). A number must be a
@@ -316,6 +329,9 @@ output, then set `NANOGPT_API_KEY` in your environment. **Run pays for a
 prompt writer and one 2K image.** Check the lighting against the description.
 To compare the written prompt with the picture, add `--save-step n2` to
 the run command before you start. Running again costs money.
+
+`--base-url` sends the requests to another address. Without it `NANOGPT_BASE_URL` is used,
+and NanoGPT when that is not set either.
 
 ```bash
 python -m nanoodle inspect poster.noodle-graph.json
@@ -504,9 +520,8 @@ The run reads the first catalog entry with a model's id, and so does the estimat
 
 † **Local media** needs `ffmpeg` and `ffprobe` on your `PATH`. Install both with your system package manager. Combine fits each shot inside the first shot’s frame and keeps the sound in sync, including silent sections. It follows the numbered inputs, even if you use the same file twice. By default it skips the opening frame of each later clip to avoid a repeated picture. For independent takes, set `"dedup": false` in the Combine node’s `fields`. Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
 
-\* **inpaint:** the browser app composites the mask onto black at the source
-pixel size; this library passes your mask through verbatim. Supply a
-black/white mask matching the source dimensions.
+\* **inpaint:** white is repainted. The mask is put on black and scaled to the
+source's size before it is sent, so any size works and transparent parts are kept.
 
 ## Use it as an agent skill
 
