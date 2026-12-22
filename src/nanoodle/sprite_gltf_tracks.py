@@ -10,7 +10,7 @@ from .errors import NanoodleError
 
 def animation_selection(animations, clip, frames):
     if type(frames) is not int or not 1 <= frames <= 64:
-        raise NanoodleError("Animation frames must be an integer from 1 to 64.")
+        raise NanoodleError("Animation frames must be an integer from 1 to 64.", code="invalid-setting")
     if not clip and frames == 1:
         return None, None
     names = [anim.get("name") or f"Animation {i + 1}" for i, anim in enumerate(animations)]
@@ -20,8 +20,9 @@ def animation_selection(animations, clip, frames):
         return names[0], animations[0]
     available = ", ".join(names) or "(none)"
     if clip:
-        raise NanoodleError(f"Unknown animation clip {clip!r}. Available clips: {available}.")
-    raise NanoodleError("Multiple animation frames require a clip. Available clips: (none). Use frames=1 for a static pose.")
+        raise NanoodleError(f"Unknown animation clip {clip!r}. Available clips: {available}.", code="invalid-setting")
+    raise NanoodleError("Multiple animation frames require a clip. Available clips: (none). "
+                        "Use frames=1 for a static pose.", code="invalid-setting")
 
 
 def unit_quat(value):

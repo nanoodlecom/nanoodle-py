@@ -90,6 +90,8 @@ still need to download. See [the runner requirements](SPEC-engine.md#local-media
 | `vupload` | Video input | — | video | video |
 | `mupload` | 3D input | — | model | model |
 | `resize` | Resize / crop | image | image | mode, width, height |
+| `composite` | Composite images | image, image2… | image | layout, gap, background |
+| `depthshift` | Depth Shift | image, depth | video | shiftX, shiftY, frames, fps |
 | `vframes` | Video → frames | video | frame1…frame48 | frames (1–48), gap, dir, startSec, endSec, stride |
 | `combine` | Combine videos | clip1…, vid1… | video | dedup |
 | `soundtrack` | Soundtrack | video, audio | video | loop |

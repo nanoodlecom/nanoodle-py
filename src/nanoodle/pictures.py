@@ -1,0 +1,253 @@
+"""Resizing pictures and putting several into one. Pillow does the work, so no other program is needed.
+
+A PNG is drawn with a browser canvas's geometry: each new pixel is read at its
+centre and blends its four neighbours. Camera orientation counts everywhere.
+"""
+
+import io
+import math
+import re
+from array import array
+from operator import add, itemgetter
+
+from .errors import NanoodleError
+from .fields import number_of, round_half_up
+from .inline_images import MAX_SIDE
+from .media import make_data_url, media_bytes, sniff_mime
+
+_JPEG_QUALITY = 95
+_COLOURS = {"dark": (24, 26, 32, 255), "light": (242, 243, 245, 255)}
+
+
+def _open_upright(data, what="that image"):
+    """A decoded picture as it is meant to be seen, in mode RGB, RGBA or L."""
+    from PIL import Image, ImageOps
+    try:
+        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+        if image.mode.startswith("I"):      # 16 bits a pixel
+            image = image.point(lambda value: value / 256).convert("L")
+        elif image.mode not in ("RGB", "RGBA", "L"):
+            opaque = image.mode in ("CMYK", "YCbCr", "LAB", "HSV", "1") or (
+                image.mode == "P" and "transparency" not in image.info)
+            image = image.convert("RGB" if opaque else "RGBA")
+        elif "transparency" in image.info:  # one colour marked as clear
+            image = image.convert("RGBA")
+        image.load()
+    except Exception as error:   # noqa: BLE001 - whatever a broken file makes Pillow raise
+        raise NanoodleError("couldn't read %s (%s)" % (what, type(error).__name__), code="media-failed") from None
+    return image
+
+
+def _png_url(image):
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return make_data_url(out.getvalue(), "image/png")
+
+
+def _draw(image, size, x, y, w, h):
+    """canvas.drawImage(image, x, y, w, h) on an empty canvas of ``size``.
+
+    Every channel is blended for itself, in floating point: Pillow would weigh
+    colours by their opacity, and round halves another way.
+    """
+    from PIL import Image
+    step_x, step_y = image.width / w, image.height / h
+    bands = [
+        band.convert("F").transform(size, Image.Transform.AFFINE, (step_x, 0, -x * step_x, 0, step_y, -y * step_y),
+                                    Image.Resampling.BILINEAR).point(lambda value: value * 1 + 0.5).convert("L")
+        for band in image.split()]
+    return Image.merge(image.mode, bands)
+
+
+# ---- resize ---------------------------------------------------------------------
+
+def resize_plan(sw, sh, mode, tw, th):
+    """Canvas (cw, ch) and where the picture is drawn on it. ``tw``/``th`` of 0 are not set."""
+    if not (tw > 0) and not (th > 0):
+        return None
+    if mode == "fit":       # never makes it larger
+        scale = min([1] + [wanted / side for wanted, side in ((tw, sw), (th, sh)) if wanted > 0])
+        w, h = max(1, round_half_up(sw * scale)), max(1, round_half_up(sh * scale))
+        return {"cw": w, "ch": h, "dx": 0, "dy": 0, "dw": w, "dh": h}
+    bw = tw if tw > 0 else max(1, round_half_up(th * sw / sh))
+    bh = th if th > 0 else max(1, round_half_up(tw * sh / sw))
+    if mode == "exact":
+        return {"cw": bw, "ch": bh, "dx": 0, "dy": 0, "dw": bw, "dh": bh}
+    scale = max(bw / sw, bh / sh)
+    dw, dh = sw * scale, sh * scale
+    return {"cw": bw, "ch": bh, "dx": (bw - dw) / 2, "dy": (bh - dh) / 2, "dw": dw, "dh": dh}
+
+
+def _check_size(width, height):
+    if max(width, height) > MAX_SIDE:
+        raise NanoodleError("the resized image would be %s×%s — at most %d pixels a side"
+                            % (width or "?", height or "?", MAX_SIDE), code="invalid-setting")
+
+
+def resize_target(width, height):
+    """The (width, height) a step asks for, 0 where it says nothing."""
+    size = [max(0, int(number_of(value) or 0)) for value in (width, height)]
+    if not any(size):
+        raise NanoodleError("set a width or height to resize to", code="invalid-setting")
+    _check_size(*size)
+    return size
+
+
+def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None, deadline=None):
+    """A PNG stays a PNG, anything else becomes a JPEG. Whether the result fits into
+    a request is up to the step that sends it."""
+    from PIL import Image
+    target = resize_target(tw, th)
+    cancel_check()
+    data = media_bytes(url, fetcher)
+    image = _open_upright(data)
+    plan = resize_plan(image.width, image.height, mode or "fit", *target)
+    size = plan["cw"], plan["ch"]
+    _check_size(*size)
+    cancel_check()
+    if sniff_mime(data) == "image/png":
+        return _png_url(_draw(image.convert("RGBA"), size, plan["dx"], plan["dy"], plan["dw"], plan["dh"]))
+    # A photo keeps more detail when every one of its pixels counts.
+    shown_w, shown_h = image.width * plan["cw"] / plan["dw"], image.height * plan["ch"] / plan["dh"]
+    left, top = (image.width - shown_w) / 2, (image.height - shown_h) / 2
+    box = (max(0, left), max(0, top), min(image.width, left + shown_w), min(image.height, top + shown_h))
+    out = io.BytesIO()
+    image.convert("RGB").resize(size, Image.Resampling.BICUBIC, box=box).save(out, "JPEG", quality=_JPEG_QUALITY)
+    return make_data_url(out.getvalue(), "image/jpeg")
+
+
+# ---- composite --------------------------------------------------------------------
+
+def composite_plan(sizes, layout="over", gap=0):
+    """(width, height, [(x, y, w, h) of every picture]).
+
+    ``over`` stacks them at the widest width, ``row`` puts them side by side at
+    the tallest height, ``grid`` centres each in a cell of a near-square grid.
+    """
+    gap = max(0, round_half_up(gap))
+    placed = []
+    if layout == "row":
+        height, x = max(h for _w, h in sizes), 0
+        for w, h in sizes:
+            width = max(1, round_half_up(w * height / h))
+            placed.append((x, 0, width, height))
+            x += width + gap
+        return x - gap, height, placed
+    if layout == "grid":
+        columns = math.ceil(math.sqrt(len(sizes)))
+        rows = math.ceil(len(sizes) / columns)
+        cell_w, cell_h = max(w for w, _h in sizes), max(h for _w, h in sizes)
+        for i, (w, h) in enumerate(sizes):
+            scale = min(cell_w / w, cell_h / h)
+            width, height = max(1, round_half_up(w * scale)), max(1, round_half_up(h * scale))
+            placed.append((i % columns * (cell_w + gap) + round_half_up((cell_w - width) / 2),
+                           i // columns * (cell_h + gap) + round_half_up((cell_h - height) / 2), width, height))
+        return columns * (cell_w + gap) - gap, rows * (cell_h + gap) - gap, placed
+    width, y = max(w for w, _h in sizes), 0
+    for w, h in sizes:
+        height = max(1, round_half_up(h * width / w))
+        placed.append((0, y, width, height))
+        y += height + gap
+    return width, y - gap, placed
+
+
+def _background(value):
+    if value in _COLOURS:
+        return _COLOURS[value]
+    colour = re.fullmatch("#?([0-9a-f]{6})", str(value or "").strip(), re.I)
+    return (*bytes.fromhex(colour[1]), 255) if colour else (0, 0, 0, 0)
+
+
+def composite_images(urls, layout="over", gap=0, background="transparent",
+                     fetcher=None, cancel_check=lambda: None, deadline=None):
+    """Several pictures in one PNG, in order."""
+    from PIL import Image
+    if len(urls) < 2:
+        raise NanoodleError("composite: wire at least two images", code="missing-input")
+    images, pixels, limit = [], 0, MAX_SIDE * MAX_SIDE
+    width = height = 0
+    for url in urls:
+        cancel_check()
+        image = _open_upright(media_bytes(url, fetcher))
+        # Nothing is made smaller, so stop reading once the result cannot fit.
+        pixels += image.width * image.height
+        if pixels > limit:
+            break
+        images.append(image)
+    else:
+        width, height, placed = composite_plan([image.size for image in images], layout, gap)
+    if not 0 < max(width, height) <= MAX_SIDE:
+        raise NanoodleError("composite: result would exceed the max image dimension", code="media-failed")
+    canvas = Image.new("RGBA", (width, height), _background(background))
+    for image, (x, y, w, h) in zip(images, placed):
+        cancel_check()
+        canvas.alpha_composite(_draw(image.convert("RGBA"), (w, h), 0, 0, w, h), (x, y))
+    return _png_url(canvas)
+
+
+class DepthShift:
+    """A picture whose near parts can be moved one way and its far parts the other.
+
+    A pixel's way depends only on its depth, one of 256 levels. So each level gets one
+    offset into the pixels, and Pillow mixes the neighbours of a position between pixels.
+    """
+
+    def __init__(self, image_url, depth_url, reach, fetcher=None):
+        """``depth_url`` is white where the picture is near. ``reach`` is the largest (x, y) shift."""
+        from PIL import Image
+        image = _open_upright(media_bytes(image_url, fetcher)).convert("RGB").convert("RGBA")
+        depth = _open_upright(media_bytes(depth_url, fetcher), "the depth map").convert("RGB").convert("L")
+        if max(image.size) > MAX_SIDE:
+            raise NanoodleError("the picture is too large (at most %d pixels a side)" % MAX_SIDE, code="media-failed")
+        self.size = width, height = image.size
+        # The nearest depth pixel, counted from the corner as every other version of this step does.
+        self.depth = depth.transform(image.size, Image.Transform.AFFINE, (
+            depth.width / width, 0, -0.5 * depth.width / width + 1e-6,
+            0, depth.height / height, -0.5 * depth.height / height + 1e-6), Image.Resampling.NEAREST)
+        # Repeat the edge pixels as far as a shift can reach, so no position needs a check.
+        x, y = (math.ceil(abs(r)) + 1 if r else 0 for r in reach)
+        padded = Image.new("RGBA", (width + 2 * x, height + 2 * y))
+        inner = (x, y, x + width, y + height)
+        padded.paste(image, inner[:2])
+        for edge, box in (((0, 0, 1, height), (0, y, x, inner[3])),
+                          ((width - 1, 0, width, height), (inner[2], y, padded.width, inner[3]))):
+            if x:
+                padded.paste(image.crop(edge).resize((x, height)), box)
+        if y:
+            for row, box in ((y, (0, 0, padded.width, y)),
+                             (inner[3] - 1, (0, inner[3], padded.width, padded.height))):
+                padded.paste(padded.crop((0, row, padded.width, row + 1)).resize((padded.width, y)), box)
+        self.stride, self.origin = padded.width, y * padded.width + x
+        self.pixels = array("I", padded.tobytes())
+
+    def shifted(self, shift_x, shift_y, check_cancel=lambda: None):
+        """White moves by the whole shift, black by as much the other way, and middle grey stays."""
+        from PIL import Image
+        width, height = self.size
+        offsets, parts_x, parts_y = [], [], []
+        for level in range(256):
+            way = 2 * level / 255 - 1
+            x, y = -way * shift_x, -way * shift_y
+            offsets.append(math.floor(y) * self.stride + math.floor(x))
+            parts_x.append(round_half_up((x - math.floor(x)) * 255))
+            parts_y.append(round_half_up((y - math.floor(y)) * 255))
+        # The pixel at a position, then its neighbours to the right and below where a shift needs them.
+        steps = [(0, 1) if shift_x else (0,), (0, self.stride) if shift_y else (0,)]
+        corners = [(self.pixels[below + right:] if below + right else self.pixels, array("I"))
+                   for below in steps[1] for right in steps[0]]
+        levels = self.depth.tobytes()
+        for row in range(height):
+            if row % 64 == 0:
+                check_cancel()
+            start = self.origin + row * self.stride
+            pick = itemgetter(*map(add, range(start, start + width),
+                                   map(offsets.__getitem__, levels[row * width:(row + 1) * width])))
+            for pixels, out in corners:
+                found = pick(pixels)
+                out.extend(found if width > 1 else (found,))
+        found = [Image.frombytes("RGBA", self.size, out.tobytes()).convert("RGB") for _pixels, out in corners]
+        for steps, parts in ((steps[0], parts_x), (steps[1], parts_y)):
+            if len(steps) > 1:
+                mix = self.depth.point(parts)
+                found = [Image.composite(after, here, mix) for here, after in zip(found[::2], found[1::2])]
+        return found[0]

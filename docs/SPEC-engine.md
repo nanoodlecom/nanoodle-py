@@ -43,16 +43,24 @@ will send before you run it.
 
 Try [Join two shots](https://nanoodle.com/#library=join-two-shots) or
 [inspect four frames](https://nanoodle.com/#library=inspect-four-frames)
-before adding a model step. Install `ffmpeg` and `ffprobe` together on
+before adding a model step. Most of these steps need `ffmpeg` and `ffprobe`. Install both on
 your `PATH`. Check both commands with `-version`. For a recipe with
 downloadable inputs, see the [local editing examples](https://nanoodle.com/examples/library/#topic-local-video-editing).
 
-The Python runner uses FFmpeg and ffprobe for the following edits.
-They are separate system tools. [See the local media code](../src/nanoodle/local_media.py).
+Resize, Composite images, trims of WAV sound and joins of matching MP4 clips
+with `dedup` off need no other program ([pictures](../src/nanoodle/pictures.py),
+[WAV](../src/nanoodle/wav.py), [MP4](../src/nanoodle/mp4cat.py)). The other edits
+use FFmpeg and ffprobe, which are separate system tools
+([local media code](../src/nanoodle/local_media.py)). Steps that make a video
+encode H.264 with the first encoder that works on the computer, `libx264` where
+there is one. A step that is sure to miss a program is refused before anything is
+paid for.
 
 | Operation | How to check the result |
 | --- | --- |
-| `resize` | Try `fit` to keep the whole image, `fill` to cover a rectangle or `exact` to stretch it. Fit avoids enlarging a small source. |
+| `resize` | Try `fit` to keep the whole image, `fill` to cover a rectangle or `exact` to stretch it. Fit avoids enlarging a small source. PNG stays PNG; everything else becomes JPEG. A side can have at most 8192 pixels. |
+| `composite` | Wire at least two pictures to `image`, `image2` and so on. `over` puts each one below the one before, `row` puts them side by side and `grid` in rows and columns. `gap` is in pixels. `background` is `transparent`, `dark`, `light` or `#rrggbb`. |
+| `depthshift` | Supply `image` and `depth`, a picture that is white where the image is near. The result is a silent loop of `frames` pictures (2–240) in which near parts sway by `shiftX` and `shiftY` pixels. |
 | `vframes` | Ask for 1–48 JPEGs. Look for `frame1`, `frame2` and so on. A wire to a higher numbered frame raises the requested count within that limit. A short range can return fewer images. |
 | `combine` | Wire at least two clips to `clip1`, `clip2` and so on. The legacy `vid1` family also works. Clips play in numeric order. Reusing a clip repeats it. Listen for audio in the last shot. |
 | `soundtrack` | Supply `video` and `audio`. Enable `loop` to repeat a short track over the picture. |
@@ -80,7 +88,8 @@ A silent shot keeps its place on the timeline.
   separate FFmpeg installation.
 - Render 3D takes a 3D file directly. Try a still before a long turntable.
   The headless renderer needs the `render3d` extra and Chromium. Set
-  `NANOODLE_CHROME` if detection fails. A video also needs FFmpeg.
+  `NANOODLE_CHROME` if detection fails. A video also needs FFmpeg with an
+  H.264 encoder.
   [Check the setup for your runner](https://nanoodle.com/guide/run-headless#what-runs-where).
   A `model3d` step that generates a new model is a separate billed operation.
 
@@ -344,7 +353,7 @@ This matters because a live worker can block interpreter exit, not just `run()`.
 
 A daemon thread is frozen at interpreter finalization, which is right for a poll loop and wrong in the middle of a wallet callback. Those spans mark themselves money-critical (`engine._money_critical`) and an atexit hook waits up to `EXIT_MONEY_GRACE` (5 s) for them, then exits anyway.
 
-A frozen daemon also never reaches the `finally` that kills its ffmpeg child. Local media nodes shell out to ffmpeg/ffprobe, so every child `local_media._run` starts is registered and a second atexit hook kills whatever is still alive (`local_media._kill_children_at_exit`, hard-bounded by `EXIT_CHILD_GRACE`, 2 s).
+A frozen daemon also never reaches the `finally` that kills its ffmpeg child. Local media nodes shell out to ffmpeg/ffprobe, so every child `local_media._run` starts is registered and a second atexit hook kills whatever is still alive (`local_media._kill_children_at_exit`, hard-bounded by `EXIT_CHILD_GRACE`, 2 s). The same hook removes the steps' temporary folders. Before it comes to that, a run that is stopped waits up to 2 s (`scheduler._LOCAL_STOP_S`) for its local steps, which is normally enough for them to stop ffmpeg and tidy up themselves. The command line treats SIGTERM like Ctrl-C.
 
 **That hook is the only thing that bounds an orphaned child. Do not remove it. SIGPIPE is not a backstop, because it is a race that the orphan usually wins.**
 

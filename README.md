@@ -213,7 +213,7 @@ with `skip_reason` `"error"`, and the steps after it run without its value.
 
 What is certain to fail is refused **before** anything is spent: unknown node types,
 missing inputs, media or models, too few options, bad values and names, a missing
-API key, and missing ffmpeg for a step that needs it. A step that may not run, because it
+API key, and a missing ffmpeg, H.264 encoder or Chromium for a step that needs it. A step that may not run, because it
 is behind a Decide gate or route or is saved with `onError: "skip"`, is checked when its turn comes.
 
 Errors, `result.errors` entries and `result.nodes[id]` have a `code` that stays the
@@ -444,7 +444,7 @@ wf = Workflow.load("film.json", catalog={"video": video})
 | runs | node types |
 |---|---|
 | local | text, upload (image/audio/video/3D model), choice, join, comment, endpoint‡, slice-3d, sprite-stack-render, render3d |
-| local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
+| local media† | resize, composite, depthshift, vframes, combine, soundtrack, trim, extractaudio |
 | NanoGPT | llm (incl. vision + audio input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d, vedit, lipsync, music, remix, tts, transcribe, cleanvoice |
 
 ### Render a 3D model locally
@@ -524,7 +524,7 @@ The run reads the first catalog entry with a model's id, and so does the estimat
 
 `wf.estimate()` returns an `Estimate` with `usd`, `exact`, `priced`, `unpriced`, `guessed` and `items`: one dict per billable node, `{"node_id", "type", "kind", "model", "usd", "exact", "basis", "guesses"}`. `basis` is `"catalog"` when every price field that applies to the request was read from the catalog. It is `"guess"` when the catalog does not price exactly what the run sends: a size or tier it does not list, a clip length that neither the request nor the catalog states, billing by the length of an input the estimator cannot measure, a pricing shape or field it does not model, a `modelOpts` or `extraJson` key of the kinds listed above (with `strict=True`, any `modelOpts` or `extraJson` that is not empty), a model the catalog lists twice with different entries, and a setting a wire replaces at run time. `guesses` gives the reasons. Where the catalog bounds the unknown, a guess is priced at the dearest figure it allows (the dearest tier, the longest listed clip); otherwise the run can cost more, and a catalog whose only figure is a minimum charge is priced at that minimum with a guess that says so. A guess is never `exact`, and models billed on actual usage are never `exact`. `wf.estimate(catalogs, strict=True)` (or `estimate_graph_cost(graph, catalogs, strict=True)`) leaves guessed nodes out of `usd` and counts them as `unpriced`, for servers that hold a stranger's money against the forecast.
 
-† **Local media** needs `ffmpeg` and `ffprobe` on your `PATH`. Install both with your system package manager. Combine fits each shot inside the first shot’s frame and keeps the sound in sync, including silent sections. It follows the numbered inputs, even if you use the same file twice. By default it skips the opening frame of each later clip to avoid a repeated picture. For independent takes, set `"dedup": false` in the Combine node’s `fields`. Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
+† **Local media** needs `ffmpeg` and `ffprobe` on your `PATH`, except for `resize`, `composite`, trims of WAV sound and joins of matching MP4 clips with `"dedup": false`. Install both with your system package manager. Combine fits each shot inside the first shot’s frame and keeps the sound in sync, including silent sections. It follows the numbered inputs, even if you use the same file twice. By default it skips the opening frame of each later clip to avoid a repeated picture. For independent takes, set `"dedup": false` in the Combine node’s `fields`. Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
 
 \* **inpaint:** white is repainted. The mask is put on black and scaled to the
 source's size before it is sent, so any size works and transparent parts are kept.

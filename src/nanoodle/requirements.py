@@ -13,10 +13,11 @@ from .chat_nodes import decide_limits
 from .cleanvoice import clean_voice_source
 from .decide import check_decide_images, decide_mode, decide_question_for
 from .errors import NanoodleError
-from .fields import choice_options, is_blank
-from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT_RE, display_name,
+from .fields import choice_options, is_blank, number_of
+from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT_RE,
                     optional_node)
 from .image_nodes import image_extras, image_model_opts
+from .iodef import SETTING_SPECS
 from .lora import lora_params
 
 # Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
@@ -36,6 +37,7 @@ _MEDIA = {
     "extractaudio": (("video", "no video input"),),
     "soundtrack": (("video", "no video input"), ("audio", "no audio input")),
     "trim": (("audio", "no audio input"),),
+    "depthshift": (("image", "depthshift: wire an image"), ("depth", "depthshift: wire a depth map")),
     "transcribe": (("audio", "no audio input"),),
     "remix": (("audio", "no audio — wire a source track into the audio port"),),
     "render3d": (("model", "Render 3D needs a model input"),),
@@ -142,6 +144,9 @@ def _missing_media(node, ports, wired_fields, catalog):
     if ntype == "combine":
         clips = sum(1 for p in ports if CLIP_PORT_RE.match(p) or VID_PORT_RE.match(p))
         return None if clips >= 2 else "wire at least two clips to combine"
+    if ntype == "composite":
+        pictures = sum(1 for p in ports if EDIT_IMG_RE.match(p))
+        return None if pictures >= 2 else "composite: wire at least two images"
     if ntype == "cleanvoice":
         return (None if {"audio", "video"} & ports or "url" in wired_fields or not is_blank(fields.get("url"))
                 else "no audio — wire audio or a video in, or paste a public link to the recording")
@@ -159,8 +164,69 @@ def _missing_media(node, ports, wired_fields, catalog):
 _TEXT_FIELDS = {"prompt", "lyrics"}
 
 
+def _check_resize(fields):
+    from .pictures import resize_target
+    resize_target(fields.get("width"), fields.get("height"))
+
+
+def _check_vframes(fields):
+    from .local_media import frame_range
+    frame_range(fields.get("stride"), fields.get("startSec"), fields.get("endSec"))
+
+
+def _check_depthshift(fields):
+    from .local_media import depth_shift_plan
+    depth_shift_plan(fields.get("shiftX"), fields.get("shiftY"))
+
+
+def _check_render3d(fields):
+    from .render3d import render_plan
+    render_plan(fields)
+
+
+def _check_slices(fields):
+    from .sprite_geometry import slice_settings
+    slice_settings(fields)
+
+
+def _check_sprite_view(fields):
+    from .sprite_stack import check_render_settings
+    check_render_settings(fields)
+
+
+# Local steps whose settings alone can show that they will fail: the fields that decide it, and the check.
+_LOCAL_CHECKS = {
+    "resize": ({"width", "height"}, _check_resize),
+    "vframes": ({"stride", "startSec", "endSec"}, _check_vframes),
+    "depthshift": ({"shiftX", "shiftY"}, _check_depthshift),
+    "render3d": ({"mode", "width", "height", "clipAxis", "fps", "duration"}, _check_render3d),
+    "slice-3d": ({"preset", "resolution", "slices", "palette", "frames"}, _check_slices),
+    "sprite-stack-render": ({"yaw", "pitch", "scale", "spacing", "turntable", "fps", "duration",
+                             "yawStart", "yawEnd"}, _check_sprite_view),
+}
+
+
+def _check_limits(node, wired_fields):
+    """Refuse a number outside the limits that the step's settings are listed with."""
+    for field, _label, _kind, _default, _options, *more in SETTING_SPECS.get(node.type, ()):
+        limits = more[0] if more else {}
+        low, high = limits.get("min"), limits.get("max")
+        if (low is None and high is None) or field in wired_fields:
+            continue
+        value = number_of(node.fields.get(field))
+        if value is not None and not (low is None or low <= value) or (
+                value is not None and high is not None and value > high):
+            raise NanoodleError("%s must be %s — got %s" % (
+                field, "at least %s" % low if high is None else "between %s and %s" % (low, high), value),
+                code="invalid-setting")
+
+
 def _check_settings(node, wired_fields):
-    """Refuse stored settings that no request can carry, by putting them together as the request will."""
+    """Refuse stored settings that no step can work with, by reading them as the step will."""
+    _check_limits(node, wired_fields)
+    fields, check = _LOCAL_CHECKS.get(node.type, ((), None))
+    if check and not wired_fields & fields:
+        check(node.fields)
     if not wired_fields <= _TEXT_FIELDS:
         return      # the settings that count arrive later
     if node.type in ("image", "edit", "inpaint"):
@@ -225,13 +291,38 @@ def check_step(node, ports, wired_fields=(), catalog=None):
         decide_question_for(mode, node.fields, sum(1 for p in ports if IMG_PORT_RE.match(p)))
 
 
-def check_tools(node, ports=()):
-    """Raise when a program the step always needs is not installed. ``ports`` are the wired ones."""
-    shrinks = node.type == "decide" and any(IMG_PORT_RE.match(port) for port in ports)
-    if node.spec().get("ffmpeg") or shrinks:
-        from .local_media import require_tool   # only local steps load the ffmpeg code
-        try:
-            require_tool("ffmpeg")
-        except NanoodleError as error:
-            raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)),
-                                code=error.code, node_id=node.id, node_name=display_name(node)) from None
+H264, CHROMIUM = "h264", "chromium"
+_FFMPEG_TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "vframes": ("ffmpeg", "ffprobe"),
+                 "depthshift": ("ffmpeg", H264)}
+
+
+def needed_tools(node, ports=(), wired_fields=()):
+    """The programs a step cannot do without. Others may still use one for unusual files."""
+    fields = node.fields
+    if node.type == "combine":      # matching clips are joined without ffmpeg when every picture stays
+        from .local_media import drops_seam
+        return ("ffmpeg", "ffprobe", H264) if "dedup" not in wired_fields and drops_seam(fields.get("dedup")) else ()
+    if node.type == "render3d":
+        video = "mode" not in wired_fields and fields.get("mode") == "video"
+        return ("ffmpeg", H264, CHROMIUM) if video else (CHROMIUM,)
+    if node.type == "decide":       # pictures are made smaller for the decision model
+        return ("ffmpeg", "ffprobe") if any(IMG_PORT_RE.match(port) for port in ports) else ()
+    return _FFMPEG_TOOLS.get(node.type, ())
+
+
+def check_tool(tool):
+    """Raise when a program is not installed, or cannot do what is asked of it."""
+    if tool == CHROMIUM:
+        from .render3d import require_browser   # inspection never imports Playwright
+        require_browser()
+        return
+    from .local_media import h264_args, require_tool    # only local steps load the ffmpeg code
+    if tool != H264:
+        require_tool(tool)
+        return
+    try:
+        h264_args()
+    except NanoodleError as error:
+        if error.code == "missing-tool":
+            raise
+        # No answer in time: let the step find out.

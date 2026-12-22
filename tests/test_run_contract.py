@@ -109,9 +109,9 @@ class PreflightTest(RunCase):
         self.refuse("no-key", "no API key", [], key="")
 
     def test_no_ffmpeg(self):
-        nodes = [step("u", "upload", image=IMG), step("r", "resize", width=8)]
+        nodes = [step("u", "vupload", video="data:video/mp4;base64,AAAA"), step("r", "vframes")]
         with mock.patch("nanoodle.local_media.shutil.which", return_value=None):
-            self.refuse("missing-tool", "need ffmpeg", nodes, [link("u", "image", "r", "image")])
+            self.refuse("missing-tool", "need ffmpeg", nodes, [link("u", "video", "r", "video")])
 
     def test_a_list_in_a_text_field(self):
         self.refuse("invalid-input", "expects text", [llm("b", system=["a"])])

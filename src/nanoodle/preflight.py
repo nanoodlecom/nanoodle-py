@@ -13,7 +13,7 @@ from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, opt
                     unconditional_competing_input_issues, wire_problem)
 from .inputs import input_value, setting_value, tidy_fields
 from .iodef import INPUT_SPECS, InputResolver, SettingResolver
-from .requirements import check_step, check_tools
+from .requirements import check_step, check_tool, needed_tools
 
 
 def needs_network(graph):
@@ -124,6 +124,21 @@ def check_steps(steps, wires, catalog):
                                 node_id=nid, node_name=display_name(node)) from None
 
 
+def check_programs(steps, wires):
+    """Refuse the run when a step that will run lacks a program."""
+    checked = set()
+    for node in steps:
+        for tool in needed_tools(node, *classify_inbound(node, wires.inbound(node.id))):
+            if tool in checked:
+                continue
+            checked.add(tool)
+            try:
+                check_tool(tool)
+            except NanoodleError as error:
+                raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)), code=error.code,
+                                    node_id=node.id, node_name=display_name(node)) from None
+
+
 def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, can_pay):
     """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole
     run. Returns (order, wires). Raises before any request when the run cannot work."""
@@ -147,11 +162,5 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         raise NanoodleError("no API key — pass api_key=, set the NANOGPT_API_KEY "
                             "environment variable, or pass payment= for accountless "
                             "x402 runs (this workflow calls NanoGPT)", code="no-key")
-    for node in steps:
-        check_tools(node, classify_inbound(node, wires.inbound(node.id))[0])
-    renders = [node for node in steps if node.type == "render3d"]
-    if renders:
-        # Inspection never imports Playwright.
-        from .render3d import preflight
-        preflight(renders)
+    check_programs(steps, wires)
     return order, wires

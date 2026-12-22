@@ -44,7 +44,7 @@ def frame_count(fields, wires, node_id):
 # Node type registry. outputs = [(port, kind)] with the PRIMARY port first.
 # extra_source_ports can be wired but don't change how terminal outputs are derived.
 # static = declared input port names; dynamic = port-name regexes.
-# network nodes need an API key; ffmpeg marks local steps that always need it on PATH.
+# network nodes need an API key.
 NODE_TYPES = {
     "text":       {"title": "Text",             "outputs": [("text", "text")]},
     "upload":     {"title": "Image input",      "outputs": [("image", "image")]},
@@ -70,7 +70,11 @@ NODE_TYPES = {
     "sprite-stack-render": {"title": "Sprite stack render", "static": ["sheet"],
                             "outputs": [("image", "image"), ("video", "video")]},
     "resize":     {"title": "Resize / crop",    "outputs": [("image", "image")],
-                   "static": ["image"], "ffmpeg": True},
+                   "static": ["image"]},
+    "composite":  {"title": "Composite images", "outputs": [("image", "image")],
+                   "dynamic": [EDIT_IMG_RE]},
+    "depthshift": {"title": "Depth Shift",      "outputs": [("video", "video")],
+                   "static": ["image", "depth"]},
     "vision":     {"title": "Vision",           "outputs": [("text", "text")],
                    "static": ["image"], "network": True},
     # ⚖️ Decide: text in + img1… candidates (IMG_PORT_RE); text out (the answer) + image out
@@ -88,11 +92,11 @@ NODE_TYPES = {
     "vedit":      {"title": "Video edit",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
                    "static": ["video", "image", "keyframe", "background"], "dynamic": [REF_PORT_RE], "network": True},
     "vframes":    {"title": "Video → frames",   "outputs": [("frame1", "image")],
-                   "static": ["video"], "ffmpeg": True},
+                   "static": ["video"]},
     "combine":    {"title": "Combine videos",   "outputs": [("video", "video")],
-                   "dynamic": [VID_PORT_RE, CLIP_PORT_RE], "ffmpeg": True},
+                   "dynamic": [VID_PORT_RE, CLIP_PORT_RE]},
     "soundtrack": {"title": "Soundtrack",       "outputs": [("video", "video")],
-                   "static": ["video", "audio"], "ffmpeg": True},
+                   "static": ["video", "audio"]},
     "lipsync":    {"title": "Avatar / lipsync", "outputs": [("video", "video")],
                    "static": ["image", "audio"], "network": True},
     "music":      {"title": "Music",            "outputs": [("audio", "audio")], "network": True},
@@ -100,9 +104,9 @@ NODE_TYPES = {
                    "static": ["audio"], "network": True},
     "tts":        {"title": "Speech",           "outputs": [("audio", "audio")], "network": True},
     "trim":       {"title": "Trim audio",       "outputs": [("audio", "audio")],
-                   "static": ["audio"], "ffmpeg": True},
+                   "static": ["audio"]},
     "extractaudio": {"title": "Extract audio",  "outputs": [("audio", "audio")],
-                     "static": ["video"], "ffmpeg": True},
+                     "static": ["video"]},
     "transcribe": {"title": "Transcribe",       "outputs": [("text", "text")],
                    "static": ["audio"], "network": True},
     # 🎧 Clean voice: audio OR video in, cleaned audio out. NanoGPT downloads a public URL.
@@ -143,6 +147,8 @@ _WIRE_FIELDS = {
     "sprite-stack-render": ("yaw", "pitch", "spacing", "scale", "turntable", "fps", "duration",
                             "yawStart", "yawEnd"),
     "resize": ("mode", "width", "height"),
+    "composite": ("layout", "gap", "background"),
+    "depthshift": ("shiftX", "shiftY", "frames", "fps"),
     "vision": ("model", "q"),
     "decide": ("model", "mode", "question", "options", "levels", "gate"),  # branching is authored
     "tvideo": (*_VIDEO_FIELDS, *_LORA_FIELDS),

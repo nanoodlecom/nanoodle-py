@@ -21,10 +21,10 @@ from . import audio_nodes, billing, chat_nodes, content, image_nodes, video_node
 from .audio_nodes import AUDIO_ENDPOINT, is_json_type
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of
-from .graph import MAX_FRAMES, display_name
+from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
 from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MODEL_FILE_MIMES, MediaRef, as_url
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
-from .steps import WAITING, as_dict, job_status, text_field
+from .steps import WAITING, as_dict, job_status, media_ports, port_number, text_field
 from .transport import (HttpBodyReadError, RequestNotSent, default_http, download_to_file, may_pass, origin_of,
                         send, shown_url, to_any_host, within_origin)
 from .video_nodes import VIDEO_SUBMIT, _asset_outputs, _parse_status_assets   # noqa: F401
@@ -980,8 +980,7 @@ def _run_join(engine, node, inp, on_cost):
     return {"text": sep.join(v for v in (inp.get("a"), inp.get("b")) if v)}
 
 
-# ---- local media (ffmpeg on PATH) ---------------------------------------------
-
+# ---- local media --------------------------------------------------------------
 
 def _run_render3d(engine, node, inp, on_cost):
     from .render3d import render
@@ -995,8 +994,7 @@ def _run_sprite(engine, node, inp, on_cost):
 
 
 def _run_resize(engine, node, inp, on_cost):
-    from .local_media import resize_crop_image
-    engine.check_cancel()
+    from .pictures import resize_crop_image
     img = inp["image"]
     return {"image": engine._media_ref(resize_crop_image(
         as_url(img), node.fields.get("mode") or "fit",
@@ -1004,74 +1002,59 @@ def _run_resize(engine, node, inp, on_cost):
         **engine._local_opts()))}
 
 
+def _run_composite(engine, node, inp, on_cost):
+    from .pictures import composite_images
+    f = node.fields
+    return {"image": engine._media_ref(composite_images(
+        media_ports(inp, EDIT_IMG_RE), f.get("layout") or "over", number_of(f.get("gap")) or 0,
+        f.get("background"), **engine._local_opts()))}
+
+
+def _run_depthshift(engine, node, inp, on_cost):
+    from .local_media import depth_shift_video
+    f = node.fields
+    return {"video": engine._media_ref(depth_shift_video(
+        as_url(inp["image"]), as_url(inp["depth"]), f.get("shiftX"), f.get("shiftY"),
+        f.get("frames"), f.get("fps"), **engine._local_opts()))}
+
+
 def _run_vframes(engine, node, inp, on_cost):
     from .local_media import extract_video_frames
-    engine.check_cancel()
-    vid = inp["video"]
     # The scheduler raises the count to the highest wired frame.
     # Keep direct engine calls within the supported range too.
-    count = max(1, min(MAX_FRAMES, int(number_of(node.fields.get("frames")) or 1)))
+    f = node.fields
     frames = extract_video_frames(
-        as_url(vid),
-        count=count,
-        gap=node.fields.get("gap", 0.5),
-        dir=node.fields.get("dir") or "end",
-        stride=node.fields.get("stride"),
-        start_sec=node.fields.get("startSec"),
-        end_sec=node.fields.get("endSec"),
-        **engine._local_opts())
+        as_url(inp["video"]), count=f.get("frames"), gap=f.get("gap"), dir=f.get("dir") or "end",
+        stride=f.get("stride"), start_sec=f.get("startSec"), end_sec=f.get("endSec"), **engine._local_opts())
     return {k: engine._media_ref(v) for k, v in frames.items()}
 
 
 def _run_combine(engine, node, inp, on_cost):
-    from .local_media import concat_videos
-    from .graph import CLIP_PORT_RE, VID_PORT_RE
-
-    engine.check_cancel()
-
-    def port_idx(name):
-        m = re.search(r"(\d+)$", name)
-        return int(m.group(1)) if m else 1
-
+    from .local_media import concat_videos, drops_seam
     # Keep repeated takes. The numbered ports set the order on the timeline.
-    keys = sorted(
-        [k for k in inp if CLIP_PORT_RE.match(k) or VID_PORT_RE.match(k)],
-        key=lambda k: (port_idx(k), k))
-    ordered = [clip for k in keys if (clip := as_url(inp[k]))]
-    dedup_raw = node.fields.get("dedup")
-    dedup = dedup_raw is None or str(dedup_raw).lower() in ("true", "1")
+    ports = sorted((k for k in inp if inp[k] and (CLIP_PORT_RE.match(k) or VID_PORT_RE.match(k))),
+                   key=lambda k: (port_number(k), k))
     return {"video": engine._media_ref(concat_videos(
-        ordered, dedup=dedup, **engine._local_opts()))}
+        [as_url(inp[k]) for k in ports], dedup=drops_seam(node.fields.get("dedup")), **engine._local_opts()))}
 
 
 def _run_soundtrack(engine, node, inp, on_cost):
     from .local_media import mux_soundtrack
-    engine.check_cancel()
-    loop_raw = node.fields.get("loop")
-    loop = str(loop_raw).lower() in ("true", "1") if loop_raw is not None else False
+    loop = str(node.fields.get("loop")).strip().lower() in ("true", "1")
     return {"video": engine._media_ref(mux_soundtrack(
-        as_url(inp["video"]), as_url(inp["audio"]), loop=loop,
-        **engine._local_opts()))}
+        as_url(inp["video"]), as_url(inp["audio"]), loop=loop, **engine._local_opts()))}
 
 
 def _run_trim(engine, node, inp, on_cost):
     from .local_media import trim_audio_to_wav
-    engine.check_cancel()
-    start = number_of(node.fields.get("start")) or 0
-    length = number_of(node.fields.get("length")) or 0
-    if length <= 0:
-        length = 30
     return {"audio": engine._media_ref(trim_audio_to_wav(
-        as_url(inp["audio"]), start, length, 16000, **engine._local_opts()))}
+        as_url(inp["audio"]), node.fields.get("start"), node.fields.get("length"), **engine._local_opts()))}
 
 
 def _run_extractaudio(engine, node, inp, on_cost):
     from .local_media import extract_audio_to_wav
-    engine.check_cancel()
-    start = number_of(node.fields.get("start")) or 0
-    length = max(0, number_of(node.fields.get("length")) or 0)
     return {"audio": engine._media_ref(extract_audio_to_wav(
-        as_url(inp["video"]), start, length, 16000, **engine._local_opts()))}
+        as_url(inp["video"]), node.fields.get("start"), node.fields.get("length"), **engine._local_opts()))}
 
 
 def _run_mupload(engine, node, inp, on_cost):
@@ -1120,6 +1103,8 @@ _EXECUTORS = {
     "sprite-stack-render": _run_sprite,
     "render3d": _run_render3d,
     "resize": _run_resize,
+    "composite": _run_composite,
+    "depthshift": _run_depthshift,
     "vframes": _run_vframes,
     "combine": _run_combine,
     "soundtrack": _run_soundtrack,

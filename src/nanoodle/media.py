@@ -133,9 +133,21 @@ def parse_data_url(url):
         except (binascii.Error, ValueError) as e:
             raise NanoodleError("invalid base64 in data: URL (%s)" % e)
     else:
-        from urllib.parse import unquote
-        data = unquote(payload).encode("utf-8")
+        from urllib.parse import unquote_to_bytes
+        data = unquote_to_bytes(payload)
     return mime, data
+
+
+def media_bytes(url, fetcher=None):
+    """The bytes of a MediaRef, or of a data: or http(s) URL. ``fetcher(url)`` downloads."""
+    url = as_url(url)
+    if is_data_url(url):
+        return parse_data_url(url)[1]
+    if isinstance(url, str) and re.match("https?://", url, re.I):
+        if fetcher is None:
+            raise NanoodleError("can't download media: no fetcher available")
+        return fetcher(url)
+    raise NanoodleError("media must be a data: or http(s) URL", code="invalid-input")
 
 
 def _write_atomic(path, data):

@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from nanoodle import NanoodleError, Workflow, media_from_file
-from nanoodle.render3d import _check_model, _plan, _serve_asset
+from nanoodle.render3d import _check_model, _serve_asset, render_plan
 from tests import fixture
 from tests._util import tripwire_http
 
@@ -61,14 +61,14 @@ class Render3DTest(unittest.TestCase):
             external = ('{"%s":[{"uri":"https://other.invalid/file.png"}]}' % key).encode()
             with self.assertRaisesRegex(NanoodleError, "external assets"):
                 _check_model(external)
-        for invalid in ({"width": "2049"}, {"duration": "inf"}, {"fps": "0"},
+        for invalid in ({"width": "2049"}, {"duration": "11"}, {"fps": "0"},
                         {"width": "301"}, {"fps": 30, "duration": 9}, {"height": 2048, "width": 2048}):
             with self.subTest(invalid=invalid), self.assertRaises(NanoodleError):
-                _plan({"mode": "video", **invalid})
+                render_plan({"mode": "video", **invalid})
 
     def test_plan_article_shots(self):
         for width, height, duration, fps, count in [(720, 720, 6, 24, 144), (1184, 880, 2, 12, 24)]:
-            plan = _plan({"mode": "video", "width": width, "height": height,
+            plan = render_plan({"mode": "video", "width": width, "height": height,
                           "duration": duration, "fps": fps, "isolate": "2", "animClip": "Idle"})
             self.assertEqual(plan[3], count)
             self.assertEqual(plan[0]["isolate"], 2)

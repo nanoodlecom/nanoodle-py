@@ -98,12 +98,28 @@ def tidy_number(n):
     return int(n) if n == int(n) and abs(n) < 1e21 else n
 
 
+def round_half_up(n):
+    """The nearest whole number as JavaScript finds it: 2.5 is 3 (Python's own round makes it 2)."""
+    return math.floor(n + 0.5)
+
+
 def number_of(value):
     """``value`` as a finite number in JavaScript's syntax, or None when it is blank or not one."""
     if is_blank(value) or isinstance(value, bool) or not is_scalar(value):
         return None
     n = js_number(value)
     return tidy_number(n) if math.isfinite(n) else None
+
+
+def number_within(fields, key, default, low, high, integer=False):
+    """A numeric field, ``default`` when it is blank, refused outside its limits."""
+    if is_blank(fields.get(key)):
+        return default
+    value = number_of(fields[key])
+    if value is None or not low <= value <= high or (integer and not isinstance(value, int)):
+        raise NanoodleError("%s must be %sbetween %s and %s — got %s" % (
+            key, "an integer " if integer else "", low, high, shown(fields[key])), code="invalid-setting")
+    return value
 
 
 def choice_options(value):
