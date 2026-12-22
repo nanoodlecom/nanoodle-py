@@ -196,6 +196,8 @@ class Graph(object):
         self.nodes = nodes          # ordered dict id -> Node
         self.links = links          # list of Link
         self.warnings = warnings    # list of str
+        # A run sets this on its own copy once every wire has passed wire_problem.
+        self.wires_checked = False
 
     def node(self, node_id):
         try:
@@ -205,6 +207,8 @@ class Graph(object):
 
     def valid_links(self):
         """Links that count for inspection and estimation. Run validates every link."""
+        if self.wires_checked:
+            return iter(self.links)
         return (link for link in self.links if not wire_issue(self, link))
 
     def wires(self):

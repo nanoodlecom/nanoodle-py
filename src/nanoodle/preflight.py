@@ -9,7 +9,7 @@ those whose failure the author chose to skip.
 from .branches import potentially_skipped_nodes
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
-from .graph import (NODE_TYPES, WireIndex, classify_inbound, display_name, locked_node, optional_node, topo_order,
+from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, optional_node, topo_order,
                     unconditional_competing_input_issues, wire_problem)
 from .inputs import input_value, setting_value, tidy_fields
 from .iodef import INPUT_SPECS, InputResolver, SettingResolver
@@ -32,13 +32,14 @@ def check_structure(graph):
         problem = wire_problem(graph, link)
         if problem:
             raise NanoodleError(problem[1], code=problem[0])
+    graph.wires_checked = True
 
 
 def apply_values(graph, specs, unlisted, inputs, settings, setting_specs):
     """Write the caller's inputs and settings into the run's own copy of the graph.
 
-    Every key and value is checked before anything is written. Returns the ids of
-    the specs the caller named, so an explicit blank is not filled by a default.
+    Returns the ids of the input specs the caller named, so that a default does
+    not fill an explicit blank.
     """
     has_network = needs_network(graph)
     supplied = set()
@@ -122,7 +123,7 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
     issues = unconditional_competing_input_issues(graph)
     if issues:
         raise NanoodleError(issues[0], code="competing-input-wires")
-    wires = WireIndex(graph.links)   # check_structure has refused every wire that leads nowhere
+    wires = graph.wires()
     for node in graph.nodes.values():
         tidy_fields(node, wires)
     apply_defaults(graph, specs, supplied)
