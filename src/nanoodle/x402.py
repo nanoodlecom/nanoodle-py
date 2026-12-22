@@ -82,7 +82,9 @@ def parse_nano_invoice(body: Any, base_url: str) -> Optional[dict[str, Any]]:
             url = urllib.parse.urljoin(base_url + "/", u) if isinstance(u, str) and u else ""
         except ValueError:
             return None
-        return url if origin_of(url) else None
+        if origin_of(url) is None or "@" in urllib.parse.urlsplit(url).netloc:
+            return None
+        return url
 
     amount_raw = str(nano.get("maxAmountRequired") or nano.get("amount") or "")
     usd = nano.get("maxAmountRequiredUSD", nano.get("amountUsd", (pay or {}).get("amountUsd")))

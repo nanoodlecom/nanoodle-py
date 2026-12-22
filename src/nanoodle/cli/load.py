@@ -3,11 +3,11 @@
 import json
 import os
 import re
-import sys
 
 from .. import NanoodleError, Workflow
 from ..errors import file_error_code
 from ..unset import js_trim
+from .report import say
 
 DEFAULT_BASE_URL = "https://nano-gpt.com"
 _CATALOG_LISTS = ("chat", "image", "video", "audio", "model3d")
@@ -59,8 +59,7 @@ def _api_key(args):
             "NANOGPT_API_KEY is empty" if "NANOGPT_API_KEY" in variables else "no NANOGPT_API_KEY entry",
             args.env_file), code="no-key")
     if not _given(args.api_key) and ambient and key and ambient != key:
-        print("warning: using the key from %r, not the different one in the NANOGPT_API_KEY variable"
-              % args.env_file, file=sys.stderr)
+        say("warning: using the key from %r, not the different one in the NANOGPT_API_KEY variable" % args.env_file)
     return key
 
 
@@ -106,15 +105,15 @@ def _read_catalog(flag, path):
 def _print_invoice(inv):
     # accountless x402: print the Nano invoice on stderr and let the engine wait
     # for the deposit. The send happens in the user's own wallet — never here.
-    print("", file=sys.stderr)
+    say()
     usd = " (~$%s)" % inv["amountUsd"] if inv.get("amountUsd") is not None else ""
-    print("⚡ payment required: %s%s" % (inv.get("amount") or inv.get("amountRaw") + " raw", usd), file=sys.stderr)
-    print("send with your Nano wallet:", file=sys.stderr)
-    print("  %s" % inv.get("payTo"), file=sys.stderr)
-    print("  %s" % inv.get("uri"), file=sys.stderr)
+    say("⚡ payment required: %s%s" % (inv.get("amount") or inv.get("amountRaw") + " raw", usd))
+    say("send with your Nano wallet:")
+    say("  %s" % inv.get("payTo"))
+    say("  %s" % inv.get("uri"))
     if inv.get("explorerUrl"):
-        print("  explorer: %s" % inv["explorerUrl"], file=sys.stderr)
-    print("waiting for the deposit… (Ctrl-C aborts)\n", file=sys.stderr)
+        say("  explorer: %s" % inv["explorerUrl"])
+    say("waiting for the deposit… (Ctrl-C aborts)\n")
 
 
 def load_workflow(args):

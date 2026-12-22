@@ -1,4 +1,4 @@
-"""The JSON reports. Every report of `run` has the same keys, whether the run finished, failed
+"""Printing, and the JSON reports. Every report of `run` has the same keys, whether the run finished, failed
 or never started.
 
 Python's own spellings (node_id, payment_id) came first and stay beside the shared ones.
@@ -6,7 +6,9 @@ Python's own spellings (node_id, payment_id) came first and stay beside the shar
 
 import json
 import math
+import os
 import re
+import sys
 
 from .. import MediaRef
 from ..graph import display_name, output_ports
@@ -15,6 +17,57 @@ CONTRACT = 1
 _NO_KEY = ("no API key — this workflow calls the NanoGPT API. Set NANOGPT_API_KEY, or pass --api-key K or "
            "--env-file PATH (get a key at https://nano-gpt.com), or use --pay for an accountless Nano invoice")
 
+
+# ---- printing --------------------------------------------------------------------
+# It cannot end a run. What reads our output can go away, or its disk can fill up, while a step
+# that was paid for is still at work.
+
+def _silence(stream):
+    """Send what is still to come to nowhere, so that no later flush, at exit either, fails again."""
+    try:
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(nowhere, stream.fileno())
+        finally:
+            os.close(nowhere)
+        stream.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _write(stream, text):
+    """Whether ``text`` arrived."""
+    if stream is None:      # closed before the program began
+        return False
+    try:
+        try:
+            stream.write(text)
+        except UnicodeEncodeError:
+            stream.write(text.encode("ascii", "backslashreplace").decode())
+        stream.flush()
+        return True
+    except (OSError, ValueError):   # ValueError: the stream was closed
+        _silence(stream)
+        return False
+
+
+def say(text=""):
+    """A line on stderr."""
+    _write(sys.stderr, "%s\n" % text)
+
+
+def put(text):
+    """Text on stdout. False when it got lost."""
+    return _write(sys.stdout, text)
+
+
+def finish():
+    """Leave nothing in the streams that could fail when the program ends."""
+    _write(sys.stdout, "")
+    _write(sys.stderr, "")
+
+
+# ---- values ----------------------------------------------------------------------
 
 def _strict(value):
     """The same value without NaN and Infinity, which are not JSON. JavaScript writes null too."""
@@ -26,7 +79,8 @@ def _strict(value):
 
 
 def print_json(report):
-    print(json.dumps(_strict(report), indent=2, allow_nan=False))
+    """Whether the report arrived on stdout."""
+    return put(json.dumps(_strict(report), indent=2, allow_nan=False) + "\n")
 
 
 def cli_message(error):
@@ -55,9 +109,12 @@ def _warning_entry(warning):
     """One of Workflow.warnings (a LoadWarning, or text a caller added) or of RunResult.notices."""
     if isinstance(warning, dict):
         code, message, node_id = warning["code"], warning["message"], warning.get("node_id")
+        url = warning.get("url")
     else:
         code, message, node_id = getattr(warning, "code", "graph"), str(warning), getattr(warning, "node_id", None)
-    return {"code": code, "message": message, **({"nodeId": node_id} if node_id is not None else {})}
+        url = None
+    return {"code": code, "message": message, **({"nodeId": node_id} if node_id is not None else {}),
+            **({"url": url} if url else {})}
 
 
 def _node_entry(run):

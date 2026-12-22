@@ -19,7 +19,7 @@ from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
 from .graph import (NODE_TYPES, Node, classify_inbound, competing_input_issues, display_name,
                     frame_count)
-from .inputs import wired_field, wired_input
+from .inputs import defaults_of, wired_field, wired_input
 from .iodef import derive_outputs
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
 from .result import NodeRun, RunResult, main_port
@@ -208,6 +208,7 @@ class GraphRun(object):
         # (node id, future). Not a SimpleQueue: a signal that arrives as its get(timeout) runs
         # out can make it wait for ever, and Ctrl-C would then not stop the run.
         self.finished = queue.Queue()
+        self.failures = {}        # node id -> what else its error says: "url", "payment_id"
         self.abandoned = False    # a worker was left behind: do not wait for its thread
         self.stopping = []        # futures of local steps that were given up on
 
@@ -225,6 +226,7 @@ class GraphRun(object):
     def run(self):
         try:
             self._loop()
+            result, failure = self._result()
         except BaseException as error:
             # Ctrl-C/SystemExit (including one raised by a worker), also a second one while
             # the first is dealt with. What was paid for until now goes along on the exception.
@@ -234,7 +236,6 @@ class GraphRun(object):
             except BaseException:   # noqa: BLE001 - the first interruption is what matters
                 pass
             raise
-        result, failure = self._result()
         if failure is not None:
             raise failure
         return result
@@ -386,12 +387,16 @@ class GraphRun(object):
         def value(source):
             return (self.runs[source[0]].out or {}).get(source[1])
 
-        inbound = [link for link in inbound if value((link.from_node, link.from_port)) is not None]
+        empty = [link for link in inbound if value((link.from_node, link.from_port)) is None]
+        inbound = [link for link in inbound if link not in empty]
         issues = competing_input_issues(inbound)
         if issues:
             raise NanoodleError(issues[0], code="competing-input-wires")
         inputs, overrides = classify_inbound(node, inbound)
         fields = node.fields
+        if empty:
+            unwired = [field for field in classify_inbound(node, empty)[1] if field not in overrides]
+            fields = {**fields, **defaults_of(node, unwired)}
         if overrides:
             fields = {**fields, **{field: wired_field(node, field, value(source))
                                    for field, source in overrides.items()}}
@@ -437,6 +442,8 @@ class GraphRun(object):
         run, node = self.runs[nid], self.graph.node(nid)
         run.error = str(error) or type(error).__name__
         run.code = error.code if isinstance(error, NanoodleError) else None
+        self.failures[nid] = {name: value for name in ("url", "payment_id")
+                              if (value := getattr(error, name, None)) is not None}
         report = {"error": run.error, "code": run.code}
         # A route decider that failed chose nothing, so its branches cannot go on.
         decides = node.type == "decide" and node.fields.get("branch") is True
@@ -538,11 +545,21 @@ class GraphRun(object):
             if _spent_usd(usd):
                 self.cost_usd += usd
                 self.runs[nid].cost_usd = (self.runs[nid].cost_usd or 0.0) + usd
+                self.engine.settle_bill()       # inside the lock: the result sees one of the two
             else:
                 self.cost_known = False
             if balance is not None:
                 self.balance = balance
         return True
+
+    def _count_stated(self):
+        """Add the prices of answers whose headers came and whose body did not. Called with the lock."""
+        for nid, usd, balance in self.engine.take_stated_prices():
+            self.cost_usd += usd
+            if nid in self.runs:
+                self.runs[nid].cost_usd = (self.runs[nid].cost_usd or 0.0) + usd
+            if balance is not None:
+                self.balance = balance
 
     # ---- reports --------------------------------------------------------------
 
@@ -572,7 +589,14 @@ class GraphRun(object):
         # Catch any deposit that settled after its step was given up on, so no
         # sent XNO is left without a payment id in the result.
         self._note_payments(runs)
-        errors = [{"node_id": nid, "name": self._name(nid), "code": runs[nid].code, "message": runs[nid].error}
+        payments = {}
+        for payment in self.engine.payments():
+            payments.setdefault(payment["node_id"], []).append(payment["payment_id"])
+        for nid, ids in payments.items():
+            if len(ids) == 1 and nid in self.failures:
+                self.failures[nid].setdefault("payment_id", ids[0])
+        errors = [{"node_id": nid, "name": self._name(nid), "code": runs[nid].code, "message": runs[nid].error,
+                   **self.failures.get(nid, {})}
                   for nid in self.order if runs[nid].error is not None]
         outputs, gated_outputs, failed, skipped = {}, {}, [], []
         specs = derive_outputs(self.graph)
@@ -591,6 +615,7 @@ class GraphRun(object):
         with self.lock:
             # From here on a late price is refused, and its request stays counted as unpriced.
             self.closed = True
+            self._count_stated()
             result = RunResult(outputs, runs, errors, cost_usd=self.cost_usd,
                                cost_exact=self.cost_known and not self.engine.unpriced_requests(),
                                remaining_balance=self.balance, prompt_trims=list(self.prompt_trims),

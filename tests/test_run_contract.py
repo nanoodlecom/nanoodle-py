@@ -621,7 +621,9 @@ class AbsentWireTest(RunCase):
         self.assertEqual(self.feed("temperature", "0.5")["temperature"], 0.5)
         self.assertEqual(self.feed("temperature", "warm")["temperature"], 0.8)
         self.assertEqual(self.feed("model", " m2 ")["model"], "m2")
-        self.assertEqual(len(self.feed("system", ["no", "text"])["messages"]), 1)
+        for stored in (["no", "text"], "", None):      # nothing usable: the default, as without the wire
+            self.assertEqual([m["role"] for m in self.feed("system", stored)["messages"]], ["system", "user"])
+        self.assertEqual(self.feed("system", "Be brief.")["messages"][0]["content"], "Be brief.")
 
 
 class SharedWorkflowTest(unittest.TestCase):
@@ -676,10 +678,10 @@ class HostileAnswerTest(RunCase):
             with self.assertRaises(NanoodleError) as ctx:
                 decide_merge_orders([js, js], [[0, 1], [1, 0]])
             self.assertEqual(ctx.exception.code, "empty-result")
-        self.answers(self.json({"answers": {"answer": answer}, "usage": "x"}))
-        self.assertEqual(self.run_graph([step("d", "decide", model="m", question="ok?", mode="yesno")])["d"], "yes")
-        self.answers(self.json({"answers": {"answer": {"type": "score", "score": 10 ** 400}}}))
-        self.assertEqual(self.run_graph([step("d", "decide", model="m", question="ok?", mode="score")])["d"], "Infinity")
+        for mode, endless in (("yesno", answer), ("score", {"type": "score", "score": 10 ** 400})):
+            self.answers(self.json({"answers": {"answer": endless}, "usage": "x"}))
+            error = self.fail_graph([step("d", "decide", model="m", question="ok?", mode=mode)])
+            self.assertEqual(error.code, "empty-result")
 
     def test_half_a_character_goes_on_to_an_endpoint(self):
         self.assertEqual(json_text({"a": "\ud83d é"}), '{"a":"\\ud83d é"}')
@@ -726,7 +728,8 @@ class LostFileTest(RunCase):
         self.assertEqual(result["v"].url, "https://cdn.test/v.mp4")
         self.assertNotIn("matte", result.nodes["v"].out)
         (notice,) = result.notices
-        self.assertEqual((notice["code"], notice["node_id"]), ("output-dropped", "v"))
+        self.assertEqual((notice["code"], notice["node_id"]), ("download", "v"))
+        self.assertTrue(notice["url"].endswith("/v1/media/content?id=matte1"))
         self.assertIn("matte", notice["message"])
         self.assertIn("job-7", notice["message"])
 
@@ -736,17 +739,27 @@ class LostFileTest(RunCase):
         result = self.run_step([step("i", "image", model="m", prompt="p")], answer, "id=p1")
         self.assertEqual((len(result.nodes["i"].out["images"]), result.cost_usd), (2, 0.4))
         self.assertIn("id p1", result.notices[0]["message"])
-        self.assertNotIn("secret", str(result.notices))
+        (notice,) = result.notices
+        self.assertNotIn("secret", notice["message"])
+        self.assertTrue(notice["url"].endswith("/api/images/content?id=p1&sig=secret"))
         nodes = [step("u", "upload", image=IMG), step("e", "edit", model="m", prompt="p")]
         out = self.run_step(nodes, answer, "id=p1", [link("u", "image", "e", "image")]).nodes["e"].out
         self.assertEqual([layer["name"] for layer in out["layers"]], ["l0", "l2"])
         self.assertEqual(len(out["images"]), 2)
 
+    def test_another_picture_stands_in_for_a_chosen_one_that_is_lost(self):
+        answer = {"data": [{"url": "/api/images/content?id=p0&sig=secret"}, {"url": "https://cdn.test/1.png"},
+                           {"url": "https://cdn.test/2.png"}]}
+        result = self.run_step([step("i", "image", model="m", prompt="p", sel=0)], answer, "id=p0")
+        self.assertEqual((result["i"].url, len(result.notices)), ("https://cdn.test/1.png", 1))
+
     def test_the_result_itself_is_needed_and_can_be_found(self):
-        answer = {"data": [{"url": "/api/images/content?id=p0&sig=secret"}, {"url": "https://cdn.test/1.png"}]}
+        answer = {"data": [{"url": "/api/images/content?id=p0&sig=secret"}]}
         with self.assertRaises(RunError) as ctx:
             self.run_step([step("i", "image", model="m", prompt="p")], answer, "id=p0")
         self.assertEqual(ctx.exception.code, "download")
+        self.assertEqual(ctx.exception.result.notices, [])
+        self.assertTrue(ctx.exception.result.errors[0]["url"].endswith("/api/images/content?id=p0&sig=secret"))
         self.assertIn("id p0", str(ctx.exception))
         self.assertNotIn("secret", str(ctx.exception))
 

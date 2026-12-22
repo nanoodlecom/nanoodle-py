@@ -259,15 +259,16 @@ class NothingIsLostTest(ContractTest):
         with unittest.mock.patch.object(Workflow, "run", run):
             return self.report("run", self.graph(WRITER), "--key", "k", code=130)
 
-    def test_an_interrupted_run_without_a_result_is_not_free(self):
+    def test_a_run_that_cannot_say_what_it_did_prints_no_report(self):
         def run(wf, *args, on_progress, **options):
             on_progress({"type": "node-start", "node_id": "w", "name": "Writer"})
             on_progress({"type": "node-run-id", "node_id": "w", "name": "Writer", "run_id": "JOB-77"})
             signal.raise_signal(signal.SIGINT)
             signal.raise_signal(signal.SIGINT)
-        report = self.interrupted(run)
-        self.assertEqual((report["costExact"], report["nodes"]["w"]["runId"], report["runError"]["code"]),
-                         (False, "JOB-77", "cancelled"))
+        with unittest.mock.patch.object(Workflow, "run", run):
+            code, out, err = run_cli(["run", self.graph(WRITER), "--key", "k", "--json"])
+        self.assertEqual((code, out), (130, ""))
+        self.assertIn("JOB-77", err)
 
     def test_an_interrupt_before_the_first_step_is(self):
         def run(wf, *args, **options):
@@ -289,7 +290,7 @@ class NothingIsLostTest(ContractTest):
         graph = {"nodes": [{"id": "u%d" % i, "type": "upload", "name": "n" * 300 + str(i), "fields": {"image": PNG}}
                            for i in range(2)]}
         report = self.report("run", self.graph(graph), "--out", str(self.dir / "out"))
-        self.assertEqual(sorted(p.name for p in (self.dir / "out").iterdir()), ["n" * 80 + ".png", "n" * 80 + "_2.png"])
+        self.assertEqual(sorted(p.name for p in (self.dir / "out").iterdir()), ["n" * 100 + ".png", "n" * 100 + "_2.png"])
         self.assertEqual(len({o["file"] for o in report["outputs"].values()}), 2)
 
     def program(self, encoding, *argv):

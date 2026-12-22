@@ -14,13 +14,17 @@ class NanoodleError(Exception):
     executors: match on it, not on the message. None when the failure has no
     code of its own. ``status`` is the HTTP status when a server answered.
     ``node_id`` and ``node_name`` name the step to blame when a run is refused
-    before it starts and one step is the reason.
+    before it starts and one step is the reason. ``payment_id`` is the x402 payment a failed
+    request belongs to. ``url`` is the link of a result that could not be fetched. It may be
+    signed, so it is in no message: keep it private.
     """
 
     code: Optional[str] = None
     status: Optional[int] = None
     node_id: Optional[str] = None
     node_name: Optional[str] = None
+    payment_id: Optional[str] = None
+    url: Optional[str] = None
 
     def __init__(self, message: str = "", code: Optional[str] = None, status: Optional[int] = None,
                  node_id: Optional[str] = None, node_name: Optional[str] = None) -> None:

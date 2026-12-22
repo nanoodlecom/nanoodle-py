@@ -2,16 +2,21 @@
 have been paid for."""
 
 import os
+import queue
 import re
 import stat
 import tempfile
+import threading
 
 from .. import MediaRef, NanoodleError
+from ..media import is_data_url
 from ..result import main_port
 
 DEFAULT_OUT = "noodle-out"
-# Characters of a file name taken from a name in the graph: systems refuse names over 255 bytes.
-_MAX_STEM = 80
+# Of a file name taken from a name in the graph: systems refuse names over 255 bytes, and a suffix
+# such as _2 and the extension come after this. Only ASCII is kept, so 180 bytes are never reached.
+_MAX_STEM = 100
+_WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)", re.I)
 
 
 def check_out_dir(out_dir):
@@ -97,8 +102,35 @@ def place_file(part, out_dir, stem, ext, used, avoid=()):
         return path
 
 
-def _safe(name):
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", name)
+def _safe(name, strip=""):
+    """A name as a file name: no sign a system refuses, not a Windows device, not too long."""
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip(strip)
+    return ("_" + stem if _WINDOWS_DEVICE.match(stem) else stem)[:_MAX_STEM]
+
+
+def _in_time(work, seconds_left):
+    """``work()``, on a thread of its own, for as long as ``seconds_left()`` is not 0 or less
+    (None: no limit). A download that hangs cannot be stopped, only left behind."""
+    done = queue.Queue()
+
+    def run():
+        try:
+            done.put((work(), None))
+        except BaseException as error:   # noqa: BLE001 - raised below
+            done.put((None, error))
+
+    threading.Thread(target=run, daemon=True).start()
+    while True:
+        left = seconds_left()
+        try:
+            result, error = done.get(timeout=0.1 if left is None else max(0.0, min(0.1, left)))
+        except queue.Empty:
+            if left is not None and left <= 0:
+                raise NanoodleError("interrupted before the download finished", code="download") from None
+            continue
+        if error is not None:
+            raise error
+        return result
 
 
 def _file_text(text):
@@ -122,8 +154,9 @@ class ResultSaver(object):
     result without a path has not been saved.
     """
 
-    def __init__(self, wf, result, out_dir):
+    def __init__(self, wf, result, out_dir, seconds_left=lambda: None):
         self.wf = wf
+        self.seconds_left = seconds_left    # for hosted results, None for no limit
         self.result = result
         self.out_dir = out_dir      # None: list the results, write nothing
         self.outputs = {}           # output key -> path
@@ -138,7 +171,7 @@ class ResultSaver(object):
         wanted = []                 # (is secondary, output, port, filename stem, value)
         for output in self.wf.outputs:
             node = self.wf.graph.node(output.node_id)
-            stem = _safe(output.key).strip("_")[:_MAX_STEM] or "output"
+            stem = _safe(output.key, strip="_") or "output"
             results = list(results_of(node, self.result.nodes.get(node.id)))
             if not results or not isinstance(results[0][2], MediaRef):
                 continue
@@ -167,9 +200,10 @@ class ResultSaver(object):
         for node in steps:
             for port, suffix, value in results_of(node, self.result.nodes.get(node.id)):
                 if (node.id, port) not in self._paths:
-                    label = "step-" + node.id[:_MAX_STEM] + suffix
+                    label = "step-" + node.id
                     ext = _known_extension(value) if isinstance(value, MediaRef) else "txt"
-                    self._paths[node.id, port] = self._save(node.id, node.id, label, _safe(label), value, ext)
+                    self._paths[node.id, port] = self._save(node.id, node.id, label + suffix, _safe(label) + suffix,
+                                                            value, ext)
                 self.step_files.setdefault(node.id, {})[port] = self._paths[node.id, port]
 
     def _save(self, node_id, name, label, stem, value, ext, avoid=()):
@@ -177,10 +211,13 @@ class ResultSaver(object):
         media = isinstance(value, MediaRef)
         try:
             os.makedirs(self.out_dir, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=self.out_dir) as temp:
+            # A download that was left behind can still write a file while the folder is removed.
+            with tempfile.TemporaryDirectory(dir=self.out_dir, ignore_cleanup_errors=True) as temp:
                 part = os.path.join(temp, "result")
-                if media:
+                if media and is_data_url(value.url):
                     value.save(part)
+                elif media:
+                    _in_time(lambda: value.save(part), self.seconds_left)
                 else:
                     with open(part, "wb") as text:
                         text.write(_file_text(value))

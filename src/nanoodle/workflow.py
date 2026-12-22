@@ -17,7 +17,7 @@ from .preflight import prepare
 from .result import NodeRun, RunResult   # noqa: F401 - imported from here by callers
 from .scheduler import DEFAULT_MAX_CONCURRENCY, GraphRun
 from .share import decode_share_url, is_share_ref
-from .transport import default_http, resolve_api_key
+from .transport import check_api_key, check_base_url, default_http, resolve_api_key
 from .x402 import assert_payment_option
 
 # Not used here. These could be imported from this module in 0.9 and still can.
@@ -168,6 +168,8 @@ class Workflow(object):
     def check_balance(self) -> Optional[float]:
         """The balance of the API key's account in USD, asked from NanoGPT."""
         engine = self._make_engine(None)
+        check_api_key(self._api_key)
+        check_base_url(engine.base_url)
         resp = engine._post_json("/api/check-balance", {})
         j = json.loads(resp.text())
         return float(j.get("usd_balance")) if j.get("usd_balance") is not None else None
@@ -202,7 +204,8 @@ class Workflow(object):
         order, wires = prepare(
             graph, specs=self.inputs, unlisted=self._unlisted_inputs, setting_specs=self.settings,
             inputs=self._normalize_inputs(inputs), settings=settings, catalog=self.catalog,
-            can_pay=bool(self._api_key) or self._payment is not None)
+            can_pay=bool(self._api_key) or self._payment is not None, api_key=self._api_key,
+            base_url=self._make_engine(None).base_url)
         return GraphRun(graph, order, wires, self._make_engine, catalog=self.catalog,
                         prompt_caps=self._prompt_caps, on_progress=on_progress, timeout=limit,
                         cancel=cancel, max_concurrency=max_concurrency).run()

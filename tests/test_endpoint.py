@@ -289,8 +289,9 @@ class EndpointRunTest(MockedTest):
                 "url": "http://example.com/v1", "mode": "chat", "prompt": "hi",
             }},
         ]}, api_key="test-key", **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:       # before the run, so not a RunError
             wf.run()
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("invalid-setting", "e"))
         self.assertIn("localhost", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
 

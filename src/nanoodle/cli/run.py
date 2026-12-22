@@ -1,42 +1,62 @@
 """nanoodle run: load, check, run, save, and with --json always one report on stdout."""
 
 import signal
-import sys
 import threading
+import time
 
-from .. import MediaRef, NanoodleError, NodeRun, RunError, RunResult
+from .. import MediaRef, NanoodleError, RunError
 from ..graph import output_ports
 from .load import load_workflow
-from .report import cli_message, print_json, refused_report, run_report
+from .report import cli_message, print_json, put, refused_report, run_report, say
 from .save import DEFAULT_OUT, ResultSaver, check_out_dir, select_steps
 from .values import read_inputs, read_settings
 
 
+# After an interruption hosted results get this long to be saved.
+_SAVE_GRACE_S = 5.0
+
+
 class _Interrupts(object):
-    """What Ctrl-C and SIGTERM do, which depends on ``phase``:
+    """What Ctrl-C and the signals that ask a program to end do, which depends on ``phase``:
 
     - RAISE: KeyboardInterrupt ends what is going on at once.
     - RUN: the first one asks the run to stop. A job NanoGPT already accepted goes on there and
       is billed, so its id, the cost and the finished outputs must still be reported. The second
-      one raises.
+      one raises, once: a run that is making its report must be able to finish that.
+    - SAVE: the first one limits how long hosted results may still take. The second one raises.
     - HOLD: it is only noted. The run is over and the report is all that is left to do.
     """
 
-    RAISE, RUN, HOLD = range(3)
+    RAISE, RUN, SAVE, HOLD = range(4)
 
     def __init__(self):
         self.stop_run = threading.Event()
         self.phase = self.RAISE
-        self.source = None       # "Ctrl-C" or "SIGTERM" once one arrived
+        self.source = None       # "Ctrl-C" or the signal's name once one arrived
+        self.since = None        # when it arrived, or when saving began if that was later
         self._before = {}
 
     def _arrived(self, signum, _frame):
         first = self.source is None
-        self.source = self.source or ("SIGTERM" if signum == signal.SIGTERM else "Ctrl-C")
-        if self.phase == self.RUN and first:
+        if first:
+            self.source = "Ctrl-C" if signum == signal.SIGINT else signal.Signals(signum).name
+            self.since = time.monotonic()
+        if self.phase == self.HOLD or (first and self.phase == self.SAVE):
+            return
+        if first and self.phase == self.RUN:
             self.stop_run.set()
-        elif self.phase != self.HOLD:
-            raise KeyboardInterrupt
+            return
+        if self.phase != self.RAISE:
+            self.phase = self.HOLD
+        raise KeyboardInterrupt
+
+    def start_saving(self):
+        if self.since is not None:
+            self.since = time.monotonic()
+        self.phase = self.SAVE
+
+    def seconds_left(self):
+        return None if self.since is None else self.since + _SAVE_GRACE_S - time.monotonic()
 
     def error(self):
         return NanoodleError("interrupted (%s) — steps already sent may still be billed and may still finish on "
@@ -44,7 +64,11 @@ class _Interrupts(object):
 
     def __enter__(self):
         if threading.current_thread() is threading.main_thread():     # the only one that may set handlers
-            for signum in (signal.SIGINT, signal.SIGTERM):
+            for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):     # Windows has the first two
+                signum = getattr(signal, name, None)
+                # nohup ignores a hangup, and a run started with it is meant to go on.
+                if signum is None or (name == "SIGHUP" and signal.getsignal(signum) == signal.SIG_IGN):
+                    continue
                 self._before[signum] = signal.signal(signum, self._arrived)
         return self
 
@@ -83,24 +107,13 @@ class _Progress(object):
 
     def __init__(self, quiet):
         self.quiet = quiet
+        self.started = False               # did any step begin
         self._lock = threading.Lock()      # steps finish on threads; their lines must not mix
         self._status = {}                  # node id -> last job status shown
-        self._seen = {}                    # node id -> job id or None, of every step that began
-
-    def result(self):
-        """What is known of an interrupted run that could not report itself, None when no step
-        began: something may have been billed, and these jobs may still finish."""
-        nodes = {}
-        for node_id, run_id in list(self._seen.items()):
-            run = nodes[node_id] = NodeRun()
-            run.status, run.run_id = "error", run_id
-            run.error, run.code = "interrupted before its result was known", "cancelled"
-        return RunResult({}, nodes, [], cost_usd=0.0, cost_exact=False, remaining_balance=None) if nodes else None
 
     def __call__(self, event):
         kind = event["type"]
-        if "node_id" in event:
-            self._seen[event["node_id"]] = event.get("run_id") or self._seen.get(event["node_id"])
+        self.started = True
         # A job's id is the only way to find it again should this process die, so it is always shown.
         if kind not in _LINES or (self.quiet and kind != "node-run-id"):
             return
@@ -109,8 +122,7 @@ class _Progress(object):
                 if not event.get("status") or self._status.get(event["node_id"]) == event["status"]:
                     return
                 self._status[event["node_id"]] = event["status"]
-            sys.stderr.write(_LINES[kind](event) + "\n")
-            sys.stderr.flush()
+            say(_LINES[kind](event))
 
 
 # ---- text output -----------------------------------------------------------------
@@ -123,28 +135,30 @@ def _shown_media(value, path):
     return value.url      # whole: a cut link cannot be opened
 
 
-def _print_text(wf, result, saved):
+def _text_report(wf, result, saved):
+    lines = []
     for output in wf.outputs:
         key, value = output.key, result.outputs.get(output.key)
         if isinstance(value, MediaRef):
-            print("%s: %s" % (key, _shown_media(value, saved.outputs.get(key))))
+            lines.append("%s: %s" % (key, _shown_media(value, saved.outputs.get(key))))
             for number, path in enumerate(saved.frame_files.get(key, [])[1:], 2):
                 if path:
-                    print("%s_frame%d: %s" % (key, number, path))
+                    lines.append("%s_frame%d: %s" % (key, number, path))
         elif value is not None:
-            print("%s:\n%s" % (key, value))
+            lines.append("%s:\n%s" % (key, value))
         elif key.strip().lower() in result._gated_outputs:
-            print("%s: (skipped — the gate %r answered no)" % (key, result._gated_outputs[key.strip().lower()]))
+            lines.append("%s: (skipped — the gate %r answered no)" % (key, result._gated_outputs[key.strip().lower()]))
         else:
-            print("%s: (no result)" % key)
+            lines.append("%s: (no result)" % key)
     for node_id, ports in saved.extras.items():
         for port, (_value, path) in ports.items():
             if path:
-                print("%s.%s: %s" % (node_id, port, path))
+                lines.append("%s.%s: %s" % (node_id, port, path))
     for node_id, ports in saved.step_files.items():
         for port, path in ports.items():
             if path:
-                print("%s.%s: %s" % (node_id, port, path))
+                lines.append("%s.%s: %s" % (node_id, port, path))
+    return "".join(line + "\n" for line in lines)
 
 
 def _print_cost(result):
@@ -154,15 +168,15 @@ def _print_cost(result):
     line = "cost: %s$%s" % ("" if result.cost_exact else "~", amount)
     if result.remaining_balance is not None:
         line += " · balance: $%s" % result.remaining_balance
-    print(line, file=sys.stderr)
+    say(line)
 
 
 def _print_job_notes(result):
     """Name the NanoGPT job of every async step that stopped after its paid submit."""
     for node_id, run in result.nodes.items():
         if run.status == "error" and run.run_id is not None:
-            print("note: step %s started NanoGPT job %s before it stopped — the job may still "
-                  "finish and bill" % (node_id, run.run_id), file=sys.stderr)
+            say("note: step %s started NanoGPT job %s before it stopped — the job may still "
+                "finish and bill" % (node_id, run.run_id))
 
 
 # ---- the command -----------------------------------------------------------------
@@ -192,8 +206,9 @@ def _execute(args, wf, inputs, settings, interrupts):
     except RunError as error:
         return error.result, error
     except KeyboardInterrupt as error:      # a second Ctrl-C did not wait for the steps to stop
-        result = getattr(error, "result", None) or progress.result()
-        if result is None:      # stopped before the first step
+        result = getattr(error, "result", None)
+        if result is None:      # stopped before the first step, or nothing certain can be said
+            error.started = progress.started
             raise
         return result, interrupts.error()
     finally:
@@ -202,11 +217,11 @@ def _execute(args, wf, inputs, settings, interrupts):
 
 def _save(saved, steps, interrupts):
     try:
-        interrupts.phase = interrupts.RAISE
+        interrupts.start_saving()
         saved.save_outputs()
         saved.save_steps(steps)
     except KeyboardInterrupt:
-        print("not everything was saved: interrupted", file=sys.stderr)
+        say("not everything was saved: interrupted")
     finally:
         interrupts.phase = interrupts.HOLD
 
@@ -219,21 +234,21 @@ def run_command(args):
             # A graph recovered from a damaged link, a media path that could not be
             # used, or a wire that was dropped changes what the run sends.
             for warning in wf.warnings:
-                print("warning: %s" % warning, file=sys.stderr)
+                say("warning: %s" % warning)
             inputs, settings, steps = _prepare(args, wf)
             result, failure = _execute(args, wf, inputs, settings, interrupts)
-        except (NanoodleError, KeyboardInterrupt) as error:
+        except (NanoodleError, KeyboardInterrupt) as caught:
             # Refused before any step ran: there is no RunResult.
-            stopped = isinstance(error, KeyboardInterrupt)
-            error = interrupts.error() if stopped else error
-            if args.json:
+            stopped = isinstance(caught, KeyboardInterrupt)
+            error = interrupts.error() if stopped else caught
+            if args.json and not getattr(caught, "started", False):     # it would say that nothing was billed
                 print_json(refused_report(error, wf))
-            print("error: %s" % cli_message(error), file=sys.stderr)
+            say("error: %s" % cli_message(error))
             return 130 if stopped else 1
 
-        saved = ResultSaver(wf, result, args.out or None)
+        saved = ResultSaver(wf, result, args.out or None, interrupts.seconds_left)
         if default_out and args.out and any(isinstance(value, MediaRef) for value in result.outputs.values()):
-            print("saving media under ./%s (choose another folder with --out DIR)" % args.out, file=sys.stderr)
+            say("saving media under ./%s (choose another folder with --out DIR)" % args.out)
         _save(saved, steps, interrupts)
         if interrupts.source and (failure is None or failure.code == "cancelled"):
             failure = interrupts.error()
@@ -241,15 +256,17 @@ def run_command(args):
             failure = NanoodleError(saved.errors[0]["message"], code="output-save-failed")
 
         if args.json:
-            print_json(run_report(wf, result, saved, failure))
+            arrived = print_json(run_report(wf, result, saved, failure))
         else:
-            _print_text(wf, result, saved)
+            arrived = put(_text_report(wf, result, saved))
             _print_cost(result)
+        if not arrived:
+            say("error: stdout is closed or full, so the result could not be printed")
         for error in saved.errors:
-            print("error: %s" % error["message"], file=sys.stderr)
+            say("error: %s" % error["message"])
         if interrupts.source:
-            print("error: %s" % interrupts.error(), file=sys.stderr)
+            say("error: %s" % interrupts.error())
         elif isinstance(failure, RunError):
-            print("run failed: %s" % failure, file=sys.stderr)
+            say("run failed: %s" % failure)
         _print_job_notes(result)
-        return 130 if interrupts.source else 1 if failure else 0
+        return 130 if interrupts.source else 1 if failure or not arrived else 0

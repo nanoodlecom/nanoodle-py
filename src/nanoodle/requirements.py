@@ -7,11 +7,12 @@ and again by the engine about the values that actually arrived.
 
 import re
 
-from .audio_nodes import audio_params
+from .audio_nodes import AUDIO_URL_MODELS, audio_params
 from .catalog import catalog_item, chat_model_can, video_input_mods
 from .chat_nodes import decide_limits
 from .cleanvoice import clean_voice_source
 from .decide import check_decide_images, decide_mode, decide_question_for
+from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of
 from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT_RE,
@@ -19,6 +20,7 @@ from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT
 from .image_nodes import image_extras, image_model_opts
 from .iodef import SETTING_SPECS
 from .lora import lora_params
+from .media import MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, is_data_url
 
 # Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
 MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
@@ -51,6 +53,8 @@ _UPLOADS = {
     "vupload": ("video", "no video provided — supply it as a run input"),
     "mupload": ("model", "no 3D file — supply a .glb, self-contained .gltf or Gaussian .ply"),
 }
+
+UPLOAD_FIELDS = {ntype: field for ntype, (field, _message) in _UPLOADS.items()}
 
 # Edit models that demand a FIXED, ORDERED set of input images. Nothing in the live catalog
 # declares a minimum — a full 215-model scan (2026-07-31) found no min_items/min_input_images
@@ -264,11 +268,42 @@ def _check_model_input(node, ports, catalog):
                                 code="unsupported-model-input")
 
 
-def check_step(node, ports, wired_fields=(), catalog=None):
+def _check_held_media(node, media, wired_fields):
+    """Refuse a clip or picture the graph itself holds and no request can carry. The steps refuse
+    them too, but by then an earlier step may have been paid for."""
+    def held(port):
+        url = media.get(port)
+        return url if is_data_url(url) else ""
+
+    def refuse(message):
+        raise NanoodleError(message, code="body-too-large")
+
+    sound = held("audio")
+    if node.type == "remix" and len(sound) > MEDIA_INLINE_MAX and not wired_fields & {"model", "extraJson"}:
+        linked = (str(node.fields.get("model") or "").strip().lower() in AUDIO_URL_MODELS
+                  and not is_blank(audio_params(node).get("audio_url")))
+        if not linked:
+            refuse("source audio is too large to inline (~4 MB send limit) — use a shorter clip")
+    if node.type == "llm" and len(sound) > MEDIA_INLINE_MAX:
+        refuse("audio clip is too large to inline (~4 MB send limit) — use a shorter clip")
+    if node.type == "transcribe" and ";base64," in sound[:200].lower() and len(sound) > TRANSCRIBE_MAX_BYTES / 3 * 4 + 200:
+        refuse("this clip is too big to transcribe directly (~3.5 MB max) — use a shorter clip")
+    if node.type == "inpaint":      # other steps make a picture smaller; this one has to fit its mask
+        stored = as_url(node.fields.get("image")) if "image" not in media and "image" not in wired_fields else None
+        if len(held("image") or (stored if is_data_url(stored) else "")) > MEDIA_INLINE_MAX:
+            refuse("the image to repaint is too large to send (~4 MB max) — use a smaller one")
+    if node.type == "cleanvoice":
+        port = "audio" if "audio" in media else "video"
+        if held(port):
+            clean_voice_source({port: held(port)}, node.fields)
+
+
+def check_step(node, ports, wired_fields=(), catalog=None, media=None):
     """Raise the first reason ``node`` cannot run.
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
-    value a wire brings later, so what is stored there says nothing yet.
+    value a wire brings later, so what is stored there says nothing yet. ``media``: port ->
+    the clip or picture that is already known to arrive there.
     """
     ports, wired_fields = set(ports), set(wired_fields)
     if node.type in MODEL_STEPS and "model" not in wired_fields and is_blank(node.fields.get("model")):
@@ -279,6 +314,9 @@ def check_step(node, ports, wired_fields=(), catalog=None):
     if message:
         raise NanoodleError(message, code="missing-input")
     _check_settings(node, wired_fields)
+    _check_held_media(node, media or {}, wired_fields)
+    if node.type == "endpoint" and not {"url", "mode"} & (ports | wired_fields):
+        endpoint_url(endpoint_resolve_target(node, None)["url"])
     if "model" not in wired_fields:
         _check_model_input(node, ports, catalog)
     if node.type == "cleanvoice" and not {"audio", "video", "url"} & (ports | wired_fields):

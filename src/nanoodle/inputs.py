@@ -13,7 +13,7 @@ from .errors import NanoodleError
 from .fields import (is_blank, is_scalar, kind_name, number_of, shown, text_of, timeout_ms,
                      wired_text)
 from .iodef import INPUT_SPECS, SETTING_SPECS
-from .media import MEDIA_INLINE_MAX, MediaRef, make_data_url, media_from_file
+from .media import MEDIA_INLINE_MAX, MediaRef, is_media_link, make_data_url, media_from_file
 from .unset import js_string, js_trim
 
 MEDIA_KINDS = ("image", "audio", "video", "model3d")
@@ -33,8 +33,8 @@ def _field_kinds():
 
 _FIELD_KINDS = _field_kinds()
 _TEXT_KINDS = ("text", "textarea", "model")
-# Text arrives here; every other input port takes media.
-_TEXT_PORTS = {"join": ("a", "b"), "decide": ("text",), "endpoint": ("text", "url", "mode")}
+# Text arrives here and at every port called "text"; every other input port takes media.
+_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode")}
 # These fields hold an object or a list and take one from a wire as it is.
 _OBJECT_FIELDS = ("modelOpts", "loras")
 
@@ -175,6 +175,12 @@ def tidy_fields(node, wires):
             node.fields[field] = number_of(value)
 
 
+def defaults_of(node, fields):
+    """The defaults of those ``fields`` whose wire brings nothing and that hold nothing either."""
+    return {row[0]: row[4] for row in INPUT_SPECS.get(node.type, ())
+            if row[0] in fields and is_blank(node.fields.get(row[0])) and not is_blank(row[4])}
+
+
 def wired_field(node, field, value):
     """The value a wire puts into ``field``. A number that cannot be read is an error here:
     the sender meant something, and the default would be a different paid request."""
@@ -195,12 +201,19 @@ def wired_field(node, field, value):
 def wired_input(node, port, value):
     """The value a wire puts into an input port. An ``images`` output is a list. Edit sends every
     picture of it and a custom endpoint gets it as it is; any other step takes the first one."""
-    if port in _TEXT_PORTS.get(node.type, ()):
+    if port == "text" or port in _TEXT_PORTS.get(node.type, ()):
         return wired_text(value)
     if node.type == "endpoint":
         return value
-    several = isinstance(value, list) and value
-    if not all(isinstance(v, (str, MediaRef)) for v in (several or [value])):
-        raise NanoodleError("the %s input takes media — the wire brings %s" % (port, kind_name(value)),
-                            code="invalid-input")
-    return value[0] if several and node.type != "edit" else value
+    several = [v for v in value if not is_blank(v)] if isinstance(value, list) else [value]
+    for v in several:
+        if isinstance(v, MediaRef) or is_blank(v):
+            continue
+        # A path is a link on the provider's site; the step reads it, or refuses it, itself.
+        if not isinstance(v, str) or not (is_media_link(v) or js_trim(v).startswith("/")):
+            raise NanoodleError("the %s input takes media — the wire brings %s" % (
+                port, "text that is neither a link nor a file" if isinstance(v, str) else kind_name(v)),
+                code="invalid-input")
+    if isinstance(value, list) and node.type == "edit" and len(several) > 1:
+        return several
+    return several[0] if several else ""

@@ -18,6 +18,7 @@ import sys
 
 from .cli.args import build_parser
 from .cli.inspect import inspect_command
+from .cli.report import finish, say
 from .cli.run import run_command
 
 
@@ -27,7 +28,7 @@ def main(argv=None):
     try:
         return run_command(args) if args.cmd == "run" else inspect_command(args)
     except KeyboardInterrupt:
-        print("error: interrupted (Ctrl-C)", file=sys.stderr)
+        say("error: interrupted (Ctrl-C)")
         return 130
 
 
@@ -43,7 +44,15 @@ def program():
     """The console script."""
     _print_anything(sys.stdout)
     _print_anything(sys.stderr)
-    sys.exit(main())
+    code = 1
+    try:
+        code = main()
+    except SystemExit as error:     # --help, --version and wrong usage
+        code = error.code
+    finally:
+        # Python turns a stream that cannot be flushed at exit into a code of its own.
+        finish()
+    sys.exit(code)
 
 
 if __name__ == "__main__":

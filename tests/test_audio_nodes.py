@@ -348,8 +348,9 @@ class RemixTest(MockedTest):
             {"id": "n2", "type": "remix", "fields": {"model": "m", "prompt": "p"}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "audio"},
                       "to": {"node": "n2", "port": "audio"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:       # before the run, so not a RunError
             wf.run()
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("body-too-large", "n2"))
         self.assertIn("too large", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
 

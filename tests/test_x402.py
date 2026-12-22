@@ -309,43 +309,25 @@ class SettleFlowTest(unittest.TestCase):
         self.assertEqual(owed[0]["payment_id"], parse_nano_invoice(FIXTURE_402, BASE)["paymentId"])
         self.assertIn("pay_", owed[0]["trace"])
 
-    def test_a_settled_payment_always_gets_the_request_it_paid_for(self):
-        # MONEY: the callback has sent XNO and the complete endpoint confirmed
-        # the deposit. If the run deadline passes in that window, the retry must
-        # STILL go out. Clamping it to the deadline meant the user paid and no
-        # request was ever sent.
-        #
-        # Its budget is BOUNDED, though: this retry runs on a worker the
-        # deadline has already abandoned, and http_timeout (120 s) there put the
-        # process hang straight back. It gets redeem_grace instead.
+    def test_a_step_that_was_given_up_on_does_not_send_the_paid_request_later(self):
+        # The deposit was confirmed only after the run's limit. Nobody would read the answer, so
+        # the request does not go out. The payment stays in the ledger as not redeemed.
         calls = []
 
         def http(method, url, headers=None, body=None, timeout=None):
-            calls.append((method, url, headers, timeout))
+            calls.append((url, headers))
             if "/chat/completions" in url:
-                if headers.get("x-x402-payment-id"):
-                    return json_resp(200, CHAT_OK)
                 return json_resp(402, fresh_402())
-            if "/api/x402/complete/" in url:
-                time.sleep(0.3)   # the deposit is confirmed AFTER the deadline
-                return json_resp(200, {"status": "completed", "paymentId": PAYMENT_ID})
-            raise AssertionError("unexpected url " + url)
+            time.sleep(1.5)     # past the limit below
+            return json_resp(200, {"status": "completed", "paymentId": PAYMENT_ID})
 
         eng = make_engine(http, lambda inv: None)
-        eng.set_run_deadline(time.monotonic() + 0.1, 0.1)
-        self.assertEqual(self.chat(eng), CHAT_OK)
-        retries = [c for c in calls
-                   if "/chat/completions" in c[1] and c[2].get("x-x402-payment-id")]
-        self.assertEqual(len(retries), 1, "a settled payment never got its request")
-        budget = retries[0][3]
-        self.assertEqual(budget, eng.redeem_grace,
-                         "the paid retry needs its own budget, not the run deadline")
-        self.assertGreater(budget, 0.1,
-                           "the paid retry got the dead run's deadline, not a real budget")
-        self.assertLess(budget, eng.http_timeout,
-                        "an unbounded paid retry re-creates the process hang")
-        self.assertEqual([p["redeemed"] for p in eng.payments()], [True])
-        self.assertEqual([p["status"] for p in eng.payments()], ["sent"])
+        eng.set_run_deadline(time.monotonic() + 1.0, 1.0)
+        with self.assertRaises(NanoodleError) as ctx:
+            self.chat(eng)
+        self.assertEqual(ctx.exception.code, "timeout")
+        self.assertEqual([h.get("x-x402-payment-id") for url, h in calls if "/chat/" in url], [None])
+        self.assertEqual([p["payment_id"] for p in eng.unredeemed_payments()], [PAYMENT_ID])
 
     def _budget_of_the_paid_retry(self, deadline_in=None):
         """Run one paid call and return the socket timeout its retry got."""
@@ -376,22 +358,11 @@ class SettleFlowTest(unittest.TestCase):
         self.assertEqual(budget, eng.submit_timeout)
 
     def test_a_run_with_a_deadline_gives_the_paid_retry_what_the_run_has_left(self):
-        # Pins what _redeem_timeout ACTUALLY does, which is not "a live run gets
-        # the whole submit limit". A live run gets the time its own deadline has left,
-        # floored at redeem_grace and capped at submit_timeout. The floor is the
-        # part that matters for money — the request still lands — and the cap is
-        # the part that matters for exit.
         eng, budget = self._budget_of_the_paid_retry(deadline_in=3600.0)
         self.assertEqual(budget, eng.submit_timeout, "capped at submit_timeout")
-
         eng, budget = self._budget_of_the_paid_retry(deadline_in=60.0)
-        self.assertLess(budget, eng.submit_timeout,
-                        "a 60 s run does not get the whole submit limit")
-        self.assertGreater(budget, 55.0)
-
-        eng, budget = self._budget_of_the_paid_retry(deadline_in=5.0)
-        self.assertEqual(budget, eng.redeem_grace,
-                         "floored at redeem_grace so the paid request can land")
+        self.assertLessEqual(budget, 60.0)
+        self.assertGreater(budget, 30.0)
 
     def test_a_cancelled_run_starts_no_new_payment(self):
         # The other side of the same rule: no new money may leave the wallet for

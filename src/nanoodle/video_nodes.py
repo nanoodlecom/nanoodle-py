@@ -385,21 +385,35 @@ def run_vedit(engine, node, inp, on_cost):
                      _source("video", inp["video"]), wired, drop_opts)
 
 
+def _words(source):
+    """Matches the words of a refusal whole, "enlarge" is not "large", and in an ERROR_CODE too."""
+    return re.compile(r"(?<![a-z0-9])(?:%s)(?![a-z0-9])" % source, re.I)
+
+
+_SOUND_LIMIT = _words(r"up to\s+(\d+(?:\.\d+)?)\s*seconds?")
+_SOUND_LENGTH = _words(r"audio.{0,15}duration")
+_TOO_LARGE = _words(r"large|inline|4 MB")
+_TWO_VOICES = _words(r"left.{0,6}audio|right.{0,6}audio|left and right")
+
+
 def _shorter_track(error):
     """How many seconds of sound to send instead, or None when another length would not help.
 
     Avatar models limit the length of the sound, and the catalog does not say so reliably.
+    Only what never left, or was refused without a price, a job or a redirect, may go out again.
     """
-    refused = error.code in ("http", "x402") and error.status is not None and error.status < 500
+    refused = error.code == "http" and getattr(error, "unbilled", False)
+    if error.code == "x402":
+        refused = error.status in (400, 413, 415, 422)
     if not refused and error.code != "body-too-large":
         return None
     said = str(error)
-    limit = re.search(r"up to\s+(\d+(?:\.\d+)?)\s*second", said, re.I)
-    if limit and re.search(r"INVALID_AUDIO_DURATION|audio.{0,15}duration", said, re.I):
+    limit = _SOUND_LIMIT.search(said)
+    if limit and _SOUND_LENGTH.search(said):
         return min(60, max(1, float(limit[1]) - 0.1))
-    if re.search(r"\blarge\b|MEDIA_INLINE|~4 MB|inline", said, re.I):
+    if _TOO_LARGE.search(said):
         return 15       # a guess that also fits the models that take 30 seconds
-    if re.search(r"left.{0,6}audio|right.{0,6}audio|left and right", said, re.I):
+    if _TWO_VOICES.search(said) and error.code != "x402":
         raise NanoodleError("This avatar model needs two separate audio tracks (multi-speaker). "
                             "Pick a single-speaker avatar model.", code="unsupported-model-input") from None
     return None
@@ -434,10 +448,12 @@ def run_lipsync(engine, node, inp, on_cost):
         if seconds is None:
             raise
         if error.code == "x402":
-            raise NanoodleError("%s — the track is too long for this model: shorten it to %ds with a Trim audio "
-                                "node before the next run. It was not trimmed here, because sending it again "
-                                "would take a second deposit" % (error, int(seconds)),
-                                code="x402", status=error.status) from None
+            advice = NanoodleError("%s — the track is too long for this model: shorten it to %ds with a Trim audio "
+                                   "node before the next run. It was not trimmed here, because sending it again "
+                                   "would take a second deposit" % (error, int(seconds)),
+                                   code="x402", status=error.status)
+            advice.payment_id = error.payment_id
+            raise advice from None
         engine.note(node, "the model takes no more than %ds of audio here — trimming the track" % round(seconds))
         track = _trimmed_track(engine, as_url(inp["audio"]), seconds)
         run_id = _submit(engine, node, on_cost, prompt, {**sources, "audioDataUrl": track})

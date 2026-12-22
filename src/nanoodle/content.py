@@ -11,7 +11,7 @@ import re
 import urllib.parse
 
 from .errors import NanoodleError
-from .media import MediaRef, is_page_type, make_data_url, media_type
+from .media import MediaRef, is_data_url, is_page_type, make_data_url, media_type
 from .result import main_port
 from .transport import MAX_REQUESTS, origin_of, redirect_target, same_origin, shown_url
 from .unset import js_trim
@@ -111,22 +111,24 @@ def publish(engine, node, inp, out):
     left alone, because it may be another server's: such a link must never be
     asked for with the key.
 
-    Only the step's own output decides whether it worked. Another picture or a
-    companion file that cannot be fetched is left out, with a notice.
+    Only the step's own output decides whether it worked. A companion file or one of
+    several pictures that cannot be fetched is left out, with a notice, and the first
+    picture that arrived stands in for a chosen one that is lost. The whole link of what is
+    lost is in the notice's or the error's ``url``, never in the words.
     """
     if not isinstance(out, dict) or node.type == "endpoint":
         return out
     from_provider = node.spec().get("network")
     arrived = set().union(*map(_links, inp.values()))
-    resolved = {}
+    resolved, lost = {}, {}
 
     def usable(ref):
         if not ref.url or ref.url.startswith("data:") or ref.url in arrived:
             return ref
         if ref.url not in resolved:
             url = engine.resolve_content_url(ref.url)
-            if from_provider and origin_of(url) is None and not url.startswith("data:"):
-                url = _absolute(url, engine.base_url)
+            if from_provider and origin_of(url) is None and not is_data_url(url):
+                raise NanoodleError("the result is not an http(s) link", code="download")
             resolved[ref.url] = ref if url == ref.url else engine._media_ref(url, mime=ref.mime)
         return resolved[ref.url]
 
@@ -137,39 +139,59 @@ def publish(engine, node, inp, out):
             return "%s — the finished result is NanoGPT job %s" % (error, job)
         return "%s — the finished file has the id %s" % (error, file_id) if file_id else str(error)
 
-    def collect(ref):
+    def collect(label, ref, told=True):
+        """The file, or None when it cannot be had. ``told``: a notice says so, once per link."""
+        if ref.url in lost:
+            return None
         try:
             return usable(ref)
         except NanoodleError as error:
             if error.code not in ("download", "redirect"):
                 raise
-            raise NanoodleError(uncollected(ref, error), code=error.code, status=error.status) from error
-
-    def collect_extra(port, ref):
-        """The file, or None when it was left out."""
-        if ref.url not in lost:
-            try:
-                return usable(ref)
-            except NanoodleError as error:
-                if error.code not in ("download", "redirect"):
-                    raise
-                lost.add(ref.url)
-                engine.output_dropped(node, "%s left out: %s" % (port, uncollected(ref, error)))
+            lost[ref.url] = failure = NanoodleError(uncollected(ref, error), code="download", status=error.status)
+            failure.url = whole_link(ref.url)
+            if told:
+                engine.output_dropped(node, "%s left out: %s" % (label, failure), failure.url)
         return None
 
-    lost = set()
-    main = main_port(node, out)
-    done = {main: collect(out[main]) if isinstance(out.get(main), MediaRef) else out.get(main)}
+    def whole_link(link):
+        try:
+            return _absolute(js_trim(link), engine.base_url)
+        except NanoodleError:
+            return link
+
+    def collect_all(port, refs):
+        """[(position, file)] of what arrived."""
+        found = [(i, collect("%s %d" % (port, i + 1), ref, told=False)) for i, ref in enumerate(refs)]
+        return [(i, ref) for i, ref in found if ref is not None]
+
+    def tell(port, refs):
+        for link in dict.fromkeys(ref.url for ref in refs if ref.url in lost):
+            engine.output_dropped(node, "one of the %s left out: %s" % (port, lost[link]), lost[link].url)
+
+    def is_list(value):
+        return isinstance(value, list) and value and all(isinstance(v, MediaRef) for v in value)
+
+    main, done = main_port(node, out), {}
+    value = out.get(main)
+    pictures = out.get("images") if main == "image" and is_list(out.get("images")) else None
+    if isinstance(value, MediaRef):
+        arrived_pictures = collect_all("images", pictures) if pictures else []
+        done[main] = collect(main, value, told=False) or (arrived_pictures[0][1] if arrived_pictures else None)
+        if done[main] is None:
+            raise lost[value.url]
+    else:
+        done[main] = value
     for port, value in out.items():
         if port == main:
             continue
         if isinstance(value, MediaRef):
-            value = collect_extra(port, value)
+            value = collect(port, value)
             if value is None:
                 continue
-        elif isinstance(value, list) and value and all(isinstance(v, MediaRef) for v in value):
-            kept = [(i, ref) for i, ref in enumerate(collect_extra("%s %d" % (port, n), v)
-                                                     for n, v in enumerate(value, 1)) if ref is not None]
+        elif is_list(value):
+            kept = collect_all(port, value)
+            tell(port, value)
             value = [ref for _i, ref in kept]
             if port == "images" and isinstance(out.get("layers"), list):
                 done["layers"] = [out["layers"][i] for i, _ref in kept]     # one entry per picture

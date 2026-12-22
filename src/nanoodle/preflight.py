@@ -16,7 +16,9 @@ from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, opt
                     unconditional_competing_input_issues, wire_problem)
 from .inputs import input_value, setting_value, tidy_fields
 from .iodef import INPUT_SPECS, InputResolver, SettingResolver
-from .requirements import check_step, check_tool, needed_tools
+from .media import as_url
+from .requirements import UPLOAD_FIELDS, check_step, check_tool, needed_tools
+from .transport import check_api_key, check_base_url
 
 
 @contextmanager
@@ -144,12 +146,20 @@ def certain_steps(graph, order, wires):
             if node.id not in may_skip and node.fields.get("onError") != "skip"]
 
 
-def check_steps(steps, wires, catalog):
-    """Refuse what is certain to fail: no model, no media, too few options."""
+def _held_media(graph, wires, source):
+    """The clip or picture an upload step already holds, None when only the run can tell."""
+    node = graph.node(source[0])
+    field = UPLOAD_FIELDS.get(node.type)
+    return as_url(node.fields.get(field)) if field and not wires.fed(node.id, field) else None
+
+
+def check_steps(graph, steps, wires, catalog):
+    """Refuse what is certain to fail: no model, no media, too few options, too large a clip."""
     for node in steps:
         ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
+        media = {port: _held_media(graph, wires, source) for port, source in ports.items()}
         with blamed(node):
-            check_step(node, ports, wired_fields, catalog)
+            check_step(node, ports, wired_fields, catalog, media)
             _check_locked_inputs(node, {*ports, *wired_fields})
 
 
@@ -177,7 +187,8 @@ def _step_limit(node, wires):
         raise
 
 
-def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, can_pay):
+def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, can_pay, api_key=None,
+            base_url=None):
     """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole
     run. Returns (order, wires). Raises before any request when the run cannot work."""
     check_structure(graph)
@@ -195,10 +206,14 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         with blamed(node):
             node.fields["timeoutMs"] = _step_limit(node, wires)
     steps = certain_steps(graph, order, wires)
-    check_steps(steps, wires, catalog)
-    if needs_network(graph) and not can_pay:
-        raise NanoodleError("no API key — pass api_key=, set the NANOGPT_API_KEY "
-                            "environment variable, or pass payment= for accountless "
-                            "x402 runs (this workflow calls NanoGPT)", code="no-key")
+    check_steps(graph, steps, wires, catalog)
+    if needs_network(graph):
+        if not can_pay:
+            raise NanoodleError("no API key — pass api_key=, set the NANOGPT_API_KEY "
+                                "environment variable, or pass payment= for accountless "
+                                "x402 runs (this workflow calls NanoGPT)", code="no-key")
+        check_api_key(api_key)
+        if base_url is not None:
+            check_base_url(base_url)
     check_programs(steps, wires)
     return order, wires

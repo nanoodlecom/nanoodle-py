@@ -640,18 +640,37 @@ def concat_videos(urls, dedup=True, fetcher=None, cancel_check=None, deadline=No
         return _data_url_from_file(out_path, "video/mp4")
 
 
+def _last_picture_end(path, ra):
+    """When the last picture ends, from the start of the file, or None when its pictures carry no
+    times. Streaming Matroska has no duration header, and what a decode reports can be the time
+    at which its last picture starts."""
+    found = _ffprobe(["-select_streams", "V:0", "-show_entries",
+                      "packet=pts_time,duration_time:format=start_time"], path, **ra)
+    times = sorted((at, number_of(packet.get("duration_time"))) for packet in found.get("packets") or ()
+                   if (at := number_of(packet.get("pts_time"))) is not None)
+    if not times:
+        return None
+    last, length = times[-1]
+    if not length or length <= 0:
+        if len(times) < 2:
+            return None
+        length = last - times[-2][0]
+    return last + length - (number_of((found.get("format") or {}).get("start_time")) or 0)
+
+
 def _picture_duration(path, ra):
     # The old audio track can outlast the picture. Ignore attached covers.
     try:
         streams = _ffprobe(["-select_streams", "V:0", "-show_entries", "stream=duration"], path, **ra).get("streams")
         duration = number_of(streams[0].get("duration")) if streams else None
+        if duration is None or duration <= 0:
+            duration = _last_picture_end(path, ra)
         if duration and duration > 0:
             return duration
     except NanoodleError as error:
         if error.code not in ("missing-tool", "media-failed"):
             raise
-    # Streaming Matroska can have no duration header. Only in that case
-    # (or without ffprobe), read the final time of a video-only decode.
+    # Pictures without times (or no ffprobe). Only in that case read the final time of a video-only decode.
     data = _ffmpeg(["-i", path, "-map", "0:V:0", "-fps_mode", "passthrough",
                     "-f", "null", "-", "-progress", "pipe:1"], **ra)
     times = re.findall(rb"^out_time_us=(\d+)", data, re.M)

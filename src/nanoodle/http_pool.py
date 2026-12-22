@@ -128,13 +128,17 @@ class _Exchange(object):
     byte of the request may have left."""
 
     began = False
-    _limit = _deadline = None
+    _connecting = False
+    _limit = _deadline = _leaving = None
 
-    def start(self, timeout):
-        """Before each request. ``timeout`` (seconds or None) limits all of it together."""
+    def start(self, timeout, since=None, leaving=None):
+        """Before each request. ``timeout`` (seconds or None) limits all of it together, counted
+        from ``since``. ``leaving()`` is called right before its first byte leaves, and can still
+        stop it by raising."""
         self.began = False
         self._limit = timeout
-        self._deadline = None if timeout is None else time.monotonic() + timeout
+        self._deadline = None if timeout is None else (time.monotonic() if since is None else since) + timeout
+        self._leaving = leaving
 
     def limit_each_read(self):
         """From here on the limit is for one wait, for a body that may be long."""
@@ -148,16 +152,20 @@ class _Exchange(object):
         return functools.partial(_Answer, exchange=self)
 
     def connect(self):
+        self._connecting = True     # asking a proxy for a tunnel sends nothing of the request
         try:
             super().connect()
         finally:
-            self.began = False      # asking a proxy for a tunnel sends nothing of the request
+            self._connecting = False
 
     def send(self, data):
         if self.sock is None:
             self.connect()
         self.limit_wait(self.sock)
-        self.began = True
+        if not self._connecting and not self.began:
+            if self._leaving is not None:
+                self._leaving()
+            self.began = True
         super().send(data)
 
 

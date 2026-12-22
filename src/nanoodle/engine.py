@@ -22,11 +22,11 @@ from .audio_nodes import AUDIO_ENDPOINT, is_json_type
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
-from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MODEL_FILE_MIMES, MediaRef, as_url
+from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MODEL_FILE_MIMES, MediaRef, as_url, is_media_link
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
 from .steps import WAITING, as_dict, job_status, media_ports, port_number, text_field
-from .transport import (HttpBodyReadError, RequestNotSent, default_http, download_to_file, may_pass, origin_of,
-                        send, shown_url, to_any_host, within_origin)
+from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, default_http,
+                        download_to_file, may_pass, origin_of, send, shown_url, to_any_host, within_origin)
 from .video_nodes import VIDEO_SUBMIT, _asset_outputs, _parse_status_assets   # noqa: F401
 from .x402 import assert_payment_option, looks_like_result, parse_json, parse_nano_invoice
 
@@ -38,7 +38,7 @@ from .graph import IMG_PORT_RE, REF_PORT_RE, optional_node   # noqa: F401
 from .image_nodes import IMG_ENDPOINT   # noqa: F401
 from .media import TRANSCRIBE_MAX_BYTES, b64_image_mime, make_data_url, parse_data_url   # noqa: F401
 from .transport import encode_multipart   # noqa: F401
-from .unset import is_unset, js_number, js_trim   # noqa: F401
+from .unset import is_unset, js_number, js_trim   # noqa: F401 - the first two are public here
 from .video_nodes import VIDEO_STATUS   # noqa: F401
 
 # Image→3D usually lands in a couple of minutes.
@@ -80,6 +80,13 @@ def disclose(msg):
             pass
 
 
+def _text_of(resp):
+    try:
+        return resp.text()
+    except HttpBodyReadError:
+        return ""
+
+
 def user_agent():
     from . import __version__   # set after this module has loaded
     return "nanoodle-py/" + __version__
@@ -98,16 +105,32 @@ def _maybe_billed(error):
                 code=error.code, status=error.status)
 
 
+class _Bill(object):
+    """What is known about the price of one request that can bill."""
+
+    __slots__ = ("node_id", "unknown", "stated")
+
+    def __init__(self, node_id):
+        self.node_id = node_id
+        self.unknown = False    # it left, or a deposit was made for it, and no price was counted yet
+        self.stated = None      # (usd, balance) from the headers, while the rest is under way
+
+
+def _refused_unbilled(resp, usd):
+    """Whether an error answer shows that nothing was started and nothing was charged."""
+    return resp.status in (400, 413, 415, 422) and not usd and not getattr(resp, "redirects", ())
+
+
 class _X402CompletionError(NanoodleError):
     code = "x402"
 
     def __init__(self, invoice, response, detail):
         self.response = response
-        self.payment_id = invoice["paymentId"]
         self.status_url = invoice.get("statusUrl")
         recovery = self.status_url or invoice.get("completeUrl") or "the original payment status"
         super().__init__(f"NanoGPT x402 completion {detail} (HTTP {response.status}). "
                          f"Payment {self.payment_id} was sent. Check {recovery} before paying again.")
+        self.payment_id = invoice["paymentId"]
 
 
 def _x402_completion_response(resp, invoice, request_path):
@@ -199,7 +222,7 @@ class Engine(object):
         self._api_key = api_key
         assert_payment_option(payment)  # a callback or nothing — never a seed/private key
         self._payment = payment
-        self.base_url = (base_url or "https://nano-gpt.com").rstrip("/")
+        self.base_url = js_trim(base_url or "https://nano-gpt.com").rstrip("/")
         self.http = http
         pi = poll_intervals or {}
         to = timeouts or {}
@@ -213,15 +236,11 @@ class Engine(object):
         self.timeout_video = to["video"] if "video" in to else None
         self.timeout_model3d = to.get("model3d", MODEL3D_TIMEOUT_S)
         self.timeout_audio = to.get("audio", 300.0)
-        self.http_timeout = to.get("http", 120.0)     # polls and downloads
+        self.http_timeout = to.get("http", 120.0)     # one status check
+        self.download_timeout = to.get("http", DOWNLOAD_IDLE_S)     # each wait of a download
         # Requests that can bill. A caller's own "http" limit covers them too, as it always did.
         self.submit_timeout = to.get("submit", to.get("http", SUBMIT_TIMEOUT_S))
         self.max_poll_failures = max_poll_failures
-        # Socket budget for the one request a SETTLED x402 deposit has already
-        # paid for, when the run that ordered it is already abandoned. It must
-        # be long enough for that request to reach the API, and short enough
-        # that it never re-creates the process hang this module removes.
-        self.redeem_grace = to.get("redeem", 15.0)
         self.on_progress = on_progress
         # Set by scheduler.GraphRun when the run has a time limit, so that local
         # media and long poll loops can stop promptly.
@@ -243,8 +262,7 @@ class Engine(object):
         # bills on NanoGPT's side whatever happens here, so a timed-out or
         # abandoned step must still say which job it started.
         self._run_ids = {}
-        # node id -> requests sent that can bill and have reported no price (yet).
-        self._unpriced = {}
+        self._bills = []        # a _Bill per request that can bill
         # What steps left out of their requests (RunResult.notices).
         self.notices = []
         # Which node the calling thread is executing, and that step's own time limit.
@@ -355,39 +373,6 @@ class Engine(object):
         left = max(0.05, deadline - time.monotonic())
         return left if limit is None else min(limit, left)
 
-    def _redeem_timeout(self):
-        """Socket timeout for the request a SETTLED deposit already paid for.
-
-        Two rules meet here and both must hold:
-
-        - The user's XNO is gone, so this request must go out and be given a
-          real chance to land. The run deadline must not cancel it.
-        - It runs on a worker the run may already have abandoned, so it must
-          not block for the full submit_timeout. Measured, when that was 120 s:
-          it did, and that put the process hang back at 120 s instead of 600 s.
-
-        So it gets whatever the run has left, never less than ``redeem_grace``
-        and never more than ``submit_timeout``. Exactly, with the defaults:
-
-        - no deadline (``run()`` with no ``timeout=``): submit_timeout, 1800 s.
-        - live run, 60 s of deadline left: 60 s.
-        - live run, less than 15 s left: redeem_grace, 15 s.
-        - cancelled, or the deadline has passed: redeem_grace, 15 s.
-
-        A run WITH a deadline can therefore get less than submit_timeout here.
-        That is deliberate: the run dies at its deadline whatever this one call
-        does, and redeem_grace is the floor that still lets the request land.
-        On an abandoned run redeem_grace is also what bounds process exit.
-        """
-        deadline = self._deadline_now()
-        if deadline is None and not self._cancel.is_set():
-            return self.submit_timeout
-        left = 0.0
-        if deadline is not None and not self._cancel.is_set():
-            left = max(0.0, deadline - time.monotonic())
-        left = max(self.redeem_grace, left)
-        return left if self.submit_timeout is None else min(self.submit_timeout, left)
-
     # ---- x402 payment ledger ------------------------------------------------
 
     def payments(self):
@@ -433,11 +418,24 @@ class Engine(object):
         """How many requests that can bill were sent without a price coming back.
         While this is not 0 the run's cost is a lower bound."""
         with self._payments_lock:
-            return sum(self._unpriced.values())
+            return sum(bill.unknown for bill in self._bills)
 
-    def _count_unpriced(self, step):
-        nid = getattr(self._tls, "node_id", None)
-        self._unpriced[nid] = max(0, self._unpriced.get(nid, 0) + step)
+    def take_stated_prices(self):
+        """[(node id, usd, balance)] of answers whose headers name a price and whose body nobody
+        waited for. Each is given out once, and then counts as priced."""
+        with self._payments_lock:
+            open_bills = [bill for bill in self._bills if bill.stated]
+            found = [(bill.node_id, *bill.stated) for bill in open_bills]
+            for bill in open_bills:
+                bill.unknown, bill.stated = False, None
+        return found
+
+    def settle_bill(self):
+        """The calling thread's last paid request turned out to be free, or its price is counted."""
+        bill = getattr(self._tls, "bill", None)
+        if bill is not None:
+            with self._payments_lock:
+                bill.unknown, bill.stated = False, None
 
     def unredeemed_payments(self):
         """Deposits whose request never returned a result — any send status.
@@ -472,6 +470,8 @@ class Engine(object):
         with self._payments_lock:
             self.check_cancel()
             self._payments.append(record)
+            if (bill := getattr(self._tls, "bill", None)) is not None:
+                bill.unknown = True       # from here on only a price can say what it cost
         return record
 
     def _mark_sent(self, record):
@@ -535,15 +535,21 @@ class Engine(object):
         pays at most once; a second 402 after settling is an error, never a
         second send."""
         timeout = self._timeout_now(self.submit_timeout)
+        bill = self._tls.bill = _Bill(getattr(self._tls, "node_id", None))
         with self._payments_lock:
-            # Under the lock cancel() takes: once a run stopped, no request that
-            # its report does not know about can still go out.
-            self.check_cancel()
-            self._count_unpriced(+1)
+            self._bills.append(bill)
+
+        def leaving():
+            # Under the lock cancel() takes: once a run or step stopped, no request can still go
+            # out, not even one that was only waiting for its connection or was redirected.
+            with self._payments_lock:
+                self.check_cancel()
+                bill.unknown = True
+
         try:
-            resp = self._send_keyed(method, url, headers, body, timeout)
+            resp = self._send_keyed(method, url, headers, body, timeout, leaving, self._note_stated)
         except RequestNotSent:
-            self._nothing_billed()
+            self.settle_bill()
             raise
         except NodeCancelled:
             raise
@@ -555,29 +561,30 @@ class Engine(object):
             resp.body_error = _maybe_billed(resp.body_error)
         if resp.status != 402 or self._payment is None or self._api_key:
             return resp
-        try:
-            invoice, record = self._accept_invoice(resp)
-        except BaseException:   # the wallet was not asked
-            self._nothing_billed()
-            raise
+        if not getattr(resp, "redirects", ()):      # it costs nothing until the wallet is asked
+            self.settle_bill()
+        invoice, record = self._accept_invoice(resp)
         settled = self._settle_402(invoice, record, urllib.parse.urlsplit(url).path)
         if settled.get("response") is not None:
             self._mark_redeemed(record)
             return settled["response"]  # complete replayed the stored request
         retry_headers = dict(headers)
         retry_headers["x-x402-payment-id"] = settled["paymentId"]
-        # The deposit is settled: real XNO has left the wallet and the API owes
-        # this request. The run deadline governs work the run MAY abandon, so it
-        # must not cancel the one request the user already paid for. It gets its
-        # own budget, independent of the deadline — but a BOUNDED one, see
-        # _redeem_timeout: an unbounded budget here re-created the process hang.
+        # A step that was given up on meanwhile does not send it: nobody would read the answer.
+        # The payment stays in the ledger as not redeemed, with its id.
         with _money_critical():
-            resp2 = self._send_keyed(method, url, retry_headers, body, self._redeem_timeout())
+            try:
+                resp2 = self._send_keyed(method, url, retry_headers, body, self._timeout_now(self.submit_timeout),
+                                         self.check_cancel, self._note_stated)
+            except NodeCancelled:
+                raise
+            except NanoodleError as error:
+                raise self._paid_error(error, record) from None
         if resp2.status == 402:
-            raise NanoodleError(
+            raise self._paid_error(NanoodleError(
                 "payment %s settled, but the API still answered 402 on retry — check %s "
                 "before paying again" % (settled["paymentId"], settled.get("statusUrl") or "the payment status"),
-                code="x402", status=402)
+                status=402), record)
         # Only a 2xx redeems the deposit. On a 500 (or any other error status)
         # the XNO is gone and the caller got nothing for it, so the deposit
         # stays unredeemed and Workflow names it in the node error next to the
@@ -586,22 +593,28 @@ class Engine(object):
         if 200 <= resp2.status < 300:
             self._mark_redeemed(record)
             return resp2
-        self._note_price(resp2)     # without one the charge is unknown: the deposit is gone
-        self._raise_paid(resp2)
+        self._raise_paid(resp2, record)
 
-    def _raise_paid(self, resp):
-        """Report an error answer to a request a deposit was sent for. Code "x402" keeps every
-        caller from sending the request again, which would ask for a second deposit."""
+    def _paid_error(self, error, record):
+        """A failure of a request a deposit was sent for. Code "x402" keeps every caller from
+        sending the request again, which would ask for a second deposit."""
+        found = NanoodleError(str(error), code="timeout" if error.code == "timeout" else "x402", status=error.status)
+        found.payment_id = record["payment_id"]
+        return found
+
+    def _raise_paid(self, resp, record):
+        self._note_price(resp)      # without one the charge is unknown: the deposit is gone
         try:
             self._raise_http(resp)
         except NanoodleError as error:
-            raise NanoodleError(str(error), code="x402", status=error.status) from None
+            raise self._paid_error(error, record) from None
 
     def _accept_invoice(self, resp):
         """(the invoice of a 402 answer, its open ledger entry). Raises while no money has moved."""
         body = parse_json(resp.text())
         invoice = parse_nano_invoice(body, self.base_url) if body else None
-        if not invoice or not invoice.get("paymentId") or not invoice.get("completeUrl"):
+        if not invoice or not isinstance(invoice.get("paymentId"), str) or not invoice["paymentId"] or not invoice.get(
+                "completeUrl"):
             raise NanoodleError(
                 "payment required, but the 402 response offered no usable Nano option"
                 + (" — " + resp.text()[:200] if body else ""), code="x402", status=402)
@@ -647,14 +660,16 @@ class Engine(object):
             limit = self._timeout_now(self.submit_timeout)
             try:
                 cr = self._send_keyed("POST", invoice["completeUrl"],
-                                      {"Content-Type": "application/json", "x-x402": "true"}, "{}", limit)
+                                      {"Content-Type": "application/json", "x-x402": "true"}, "{}", limit,
+                                      self.check_cancel, self._note_stated)
             except NodeCancelled:
                 raise
             except NanoodleError as error:
                 # Asking again never pays again, so a connection that failed is no reason to give up.
-                if error.code != "network" or time.time() >= deadline:
-                    raise NanoodleError("%s — a Nano deposit was already sent %s before paying again"
-                                        % (error, trace), code=error.code, status=error.status) from None
+                passing = error.code == "network" or isinstance(error, RequestNotSent)
+                if not passing or time.time() >= deadline:
+                    raise self._paid_error(NanoodleError("%s — a Nano deposit was already sent %s before paying again"
+                                                         % (error, trace), code=error.code), record) from None
                 self.sleep(self.poll_x402)
                 continue
             if 200 <= cr.status < 300:
@@ -663,21 +678,19 @@ class Engine(object):
                         "response": replay}
             passing = cr.status == 402 or may_pass(cr.status)
             if not passing or (cr.status != 402 and time.time() >= deadline):
-                self._raise_paid(cr)
+                self._raise_paid(cr, record)
             if time.time() >= deadline:
                 raise NanoodleError(
                     "payment window expired before the Nano deposit was detected " + trace, code="x402-expired")
             self.sleep(self.poll_x402)   # wakes early on cancel/deadline
 
-    def _send_keyed(self, method, url, headers, body=None, timeout=None):
+    def _send_keyed(self, method, url, headers, body, timeout, leaving, answered):
         """Every request that carries the key or a payment: it never leaves the host it was meant for."""
-        return send(self.http, method, url, headers, body, timeout, may_follow=within_origin)
+        return send(self.http, method, url, headers, body, timeout, may_follow=within_origin, leaving=leaving,
+                    answered=answered)
 
     def _raise_http(self, resp):
-        try:
-            body = resp.text()
-        except HttpBodyReadError:
-            body = ""
+        body = _text_of(resp)
         status = resp.status
         if status == 403 and (resp.header("x-vercel-mitigated") == "challenge" or _CHALLENGE_PAGE_RE.match(body)):
             raise NanoodleError("NanoGPT's automated traffic protection challenged this request (HTTP 403).",
@@ -697,28 +710,46 @@ class Engine(object):
         resp = self._paid_send("POST", self.base_url + path,
                                {**self._auth_headers(), "Content-Type": content_type}, body)
         if not (200 <= resp.status < 300):
-            # A price in the headers was charged. Without one, only the statuses that refuse a
-            # request before any work is done are known to be free. After a redirect the status
-            # speaks for the new address and not for the one that took the request.
-            if not self._note_price(resp) and resp.status in (401, 402, 403, 404) and not getattr(
-                    resp, "redirects", ()):
-                self._nothing_billed()
-            self._raise_http(resp)
+            # A price was charged. Without one, only the statuses that refuse a request before
+            # any work is done are known to be free. After a redirect the status speaks for the
+            # new address and not for the one that took the request.
+            usd = self._note_price(resp)
+            if usd is None and resp.status in (401, 402, 403, 404) and not getattr(resp, "redirects", ()):
+                self.settle_bill()
+            job = self._note_refused_job(path, resp)
+            try:
+                self._raise_http(resp)
+            except NanoodleError as error:
+                error.unbilled = _refused_unbilled(resp, usd) and job is None
+                raise
         return resp
 
-    def _nothing_billed(self):
-        """The paid request sent last turned out to be free."""
-        with self._payments_lock:
-            self._count_unpriced(-1)
+    def _note_refused_job(self, path, resp):
+        """The job an error answer names, which may have started all the same."""
+        answer = as_dict(parse_json(_text_of(resp))) if path in (VIDEO_SUBMIT, AUDIO_ENDPOINT) else {}
+        job = answer.get("runId") if answer.get("runId") is not None else answer.get("id")
+        node = getattr(self._tls, "node", None)
+        if not isinstance(job, str) or not job:
+            return None
+        if node is not None:
+            self.note_run_id(node, job)
+        return job
+
+    def _note_stated(self, resp):
+        """A price in the headers is known before the body, which may never end."""
+        usd, balance = billing.cost_from_headers(resp)
+        if usd is not None and resp.status != 402:
+            with self._payments_lock:
+                self._tls.bill.stated = usd, balance
 
     def _note_price(self, resp):
-        """Count the price an error answer to a paid request names. False when it names none."""
-        usd, balance = billing.cost_from_headers(resp)
+        """Count the price an error answer to a paid request names, in its headers or its body,
+        and return it. None when it names none."""
+        usd, balance = billing.cost_of(parse_json(_text_of(resp)), resp)
         on_reply = getattr(self._tls, "on_reply", None)
-        if usd is None or not on_reply:
-            return False
-        on_reply(usd, balance)
-        return True
+        if usd is not None and on_reply:
+            on_reply(usd, balance)
+        return usd
 
     def _post_json(self, path, body):
         payload = json_text(body)
@@ -850,19 +881,26 @@ class Engine(object):
             raise NanoodleError("could not download media (%d)" % resp.status, code="download", status=resp.status)
         return resp.body, resp.header("content-type") or ""
 
-    def _read(self, ask, run_bound):
-        """``ask(timeout)`` for a file. Reading bills nothing, so a passing failure is tried again."""
+    def _read(self, url, ask, run_bound):
+        """``ask(timeout)`` for the file at ``url``. Reading bills nothing, so a passing failure is tried again."""
         for delay in (*_READ_RETRY_DELAYS_S, None):
-            timeout = self._timeout_now(self.http_timeout) if run_bound else self.http_timeout
+            timeout = self._timeout_now(self.download_timeout) if run_bound else self.download_timeout
             try:
                 resp = ask(timeout)
-                if delay is None or not (may_pass(resp.status) or (resp.status < 300 and not resp.complete)):
+                broken = resp.body_error if resp.status < 300 and not resp.complete else None
+                if broken is not None and (delay is None or broken.code == "timeout"):
+                    raise broken
+                if delay is None or not (may_pass(resp.status) or broken):
                     return resp
             except NodeCancelled:
                 raise
             except NanoodleError as error:
+                if run_bound:
+                    self.check_cancel()     # that is the reason, not the silence
                 if error.code == "redirect":
                     raise
+                if error.code == "timeout":     # asking again would wait as long once more
+                    raise SilentDownload(url, timeout) from None
                 if delay is None:
                     raise NanoodleError(str(error), code="download") from None
             (self.sleep if run_bound else time.sleep)(delay)
@@ -870,8 +908,8 @@ class Engine(object):
     def _read_public(self, url, run_bound):
         """Any host's file, asked for without credentials."""
         headers = {"User-Agent": user_agent()}
-        return self._read(lambda timeout: send(self.http, "GET", url, headers, None, timeout,
-                                               may_follow=to_any_host), run_bound)
+        return self._read(url, lambda timeout: send(self.http, "GET", url, headers, None, timeout,
+                                                    may_follow=to_any_host), run_bound)
 
     def read_media(self, url):
         """(mime or None, bytes) of public media the run needs inline."""
@@ -898,10 +936,11 @@ class Engine(object):
                              "node_id": node.id, "name": display_name(node)})
         self.note(node, message)
 
-    def output_dropped(self, node, message):
-        """Say, also in the result, that the step worked but one of its files could not be collected."""
-        self.notices.append({"code": "output-dropped", "message": message,
-                             "node_id": node.id, "name": display_name(node)})
+    def output_dropped(self, node, message, url):
+        """Say, also in the result, that the step worked but one of its files could not be collected.
+        ``url`` may be signed, so only the result has it."""
+        self.notices.append({"code": "download", "message": message,
+                             "node_id": node.id, "name": display_name(node), "url": url})
         self.note(node, message)
 
     def download_media(self, url, path, run_bound=False):
@@ -913,7 +952,7 @@ class Engine(object):
         a completed generation's output is not lost to one flaky CDN read.
         Returns the response content type.
         """
-        timeout = self._timeout_now(self.http_timeout) if run_bound else self.http_timeout
+        timeout = self._timeout_now(self.download_timeout) if run_bound else self.download_timeout
         return download_to_file(url, path, headers={"User-Agent": user_agent()},
                                 timeout=timeout)
 
@@ -928,13 +967,16 @@ class Engine(object):
         they are fetched here (see content.py); every other link comes back as it is."""
         if not isinstance(url, str) or not url:
             return url
-        # On the API host only Authorization is needed, so x-api-key is not sent.
-        headers = {k: v for k, v in self._auth_headers().items() if k.lower() != "x-api-key"}
+        # On the API host only Authorization is needed, so x-api-key is not sent. Without a key
+        # there is nothing to send: a download is not paid for with x402.
+        headers = {"User-Agent": user_agent()}
+        if self._api_key:
+            headers["Authorization"] = "Bearer " + self._api_key
 
         def read(link):
             try:
-                return self._read(lambda timeout: self.http("GET", link, headers=headers, timeout=timeout), True)
-            except NodeCancelled:
+                return self._read(link, lambda timeout: self.http("GET", link, headers=headers, timeout=timeout), True)
+            except (NodeCancelled, SilentDownload):
                 raise
             except Exception:
                 # Transport errors may contain signed URLs or credentials.
@@ -983,16 +1025,16 @@ class Engine(object):
             # The amount first: a run that is over does not take it, and must then still know
             # that a price is missing.
             if on_cost(usd, balance) is not False and usd is not None:
-                self._nothing_billed()
+                self.settle_bill()
 
         # Stamp the worker thread so an x402 deposit sent inside this node can
         # be reported against it later, even if the node itself is abandoned.
-        self._tls.node_id = node.id
+        self._tls.node_id, self._tls.node = node.id, node
         self._tls.on_reply = on_reply
         try:
             if node.spec().get("network"):
                 # A link typed into a text step has not been through publish.
-                inp = {port: self.resolve_content_url(value) if isinstance(value, str) and port != "text" else value
+                inp = {port: self._readable_link(port, value) if isinstance(value, str) and port != "text" else value
                        for port, value in inp.items()}
             return content.publish(self, node, inp, fn(self, node, inp, on_reply))
         except _X402CompletionError as exc:
@@ -1006,7 +1048,14 @@ class Engine(object):
                 error.code = "media-failed"
             raise
         finally:
-            self._tls.node_id = self._tls.on_reply = None
+            self._tls.node_id = self._tls.node = self._tls.on_reply = None
+
+    def _readable_link(self, port, value):
+        url = self.resolve_content_url(value)
+        if url and not is_media_link(url):
+            raise NanoodleError("the %s input takes media — the wire brings text that is neither a link nor a file"
+                                % port, code="invalid-input")
+        return url
 
 
 # ---- local nodes --------------------------------------------------------------
@@ -1136,7 +1185,8 @@ def _run_endpoint(engine, node, inp, on_cost):
     headers = ep.endpoint_headers(node.fields.get("auth"))
     try:
         resp = send(engine.http, "POST", url, headers, json_text(body),
-                    engine._timeout_now(engine.submit_timeout), may_follow=ep.endpoint_may_follow)
+                    engine._timeout_now(engine.submit_timeout), may_follow=ep.endpoint_may_follow,
+                    leaving=engine.check_cancel)
         if not getattr(resp, "complete", True):
             raise resp.body_error
     except NodeCancelled:

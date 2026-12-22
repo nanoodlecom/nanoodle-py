@@ -11,7 +11,7 @@ import re
 from functools import partial
 
 from .errors import NanoodleError
-from .fields import is_true
+from .fields import is_true, number_of
 from .steps import as_dict
 from .unset import js_string
 
@@ -142,10 +142,29 @@ def _fmt_score(x):
     return str(int(r)) if r == int(r) else repr(r)
 
 
+def _is_figure(value):
+    """A number, or text that holds one."""
+    return number_of(value) is not None
+
+
+def _is_usable(mode, ans):
+    """Whether the answer holds what its mode reads: else a made-up verdict would go downstream."""
+    if not isinstance(ans, dict) or not ans.get("type"):
+        return False
+    if mode in ("pick", "choose"):
+        choice = ans.get("choice")
+        return isinstance(choice, (str, int, float)) and not isinstance(choice, bool) and choice != ""
+    return _is_figure(ans.get("score" if mode == "score" else "noul"))
+
+
+def _no_answer():
+    return NanoodleError("the decision model returned no answer", code="empty-result")
+
+
 def decide_outputs(mode, ans, q, imgs, usage, model):
     """API answer -> node outputs: text, image (pick: the winner; else the first image), decision."""
-    if not isinstance(ans, dict) or not ans.get("type"):
-        raise NanoodleError("the decision model returned no answer", code="empty-result")
+    if not _is_usable(mode, ans):
+        raise _no_answer()
     cost = as_dict(usage).get("cost")
     d = {"mode": mode, "model": model,
          "cost": cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
@@ -196,8 +215,8 @@ def decide_merge_orders(js, orders):
     for r, j in enumerate(js):
         a = as_dict(as_dict(j).get("answers")).get("answer")
         probabilities = as_dict(as_dict(a).get("probabilities"))
-        if not probabilities:
-            raise NanoodleError("the decision model returned no answer", code="empty-result")
+        if not any(map(_is_figure, probabilities.values())):
+            raise _no_answer()
         for k, orig in enumerate(orders[r]):
             total[orig] += _num(probabilities.get("image_%d" % (k + 1))) / len(js)
         c = as_dict(j.get("usage")).get("cost")

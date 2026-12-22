@@ -82,8 +82,10 @@ def _ran_out(error, timeout):
     return isinstance(error, TimeoutError) and error.errno is None and timeout is not None
 
 
-def _read_response(resp, url, timeout):
+def _read_response(resp, url, timeout, answered):
     status, headers = resp.status, dict((resp.headers or {}).items())
+    if answered is not None:
+        answered(HttpResponse(status, headers, None))
     try:
         return HttpResponse(status, headers, resp.read())
     except (HTTPException, OSError) as error:
@@ -109,7 +111,10 @@ def shown_host(url):
     return "%s://%s" % (parts.scheme, host) if host else "an address that is not http(s)"
 
 
-def _not_sent(url, reason):
+def _not_sent(url, reason, timeout=None):
+    if _ran_out(reason, timeout) and timeout <= http_pool.CONNECT_TIMEOUT_S:
+        return RequestNotSent("could not connect to %s within %g s — nothing was sent" % (shown_url(url), timeout),
+                              code="timeout")
     return RequestNotSent("could not reach %s (%s)" % (shown_url(url), reason))
 
 
@@ -123,15 +128,16 @@ def _no_answer(url, error, timeout):
 class _ProxyHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
     """urllib's way through a proxy, on a connection that follows our limits."""
 
-    def __init__(self, timeout):
+    def __init__(self, timeout, leaving):
         super().__init__(context=http_pool.tls_context())
         self.conn = None
         self._timeout = timeout
+        self._leaving = leaving
 
     def _open(self, connection_class, req, **options):
         def connection(host, timeout, **options):
             self.conn = connection_class(host, timeout=http_pool.connect_limit(self._timeout), **options)
-            self.conn.start(self._timeout)
+            self.conn.start(self._timeout, leaving=self._leaving)
             return self.conn
         return self.do_open(connection, req, **options)
 
@@ -142,14 +148,14 @@ class _ProxyHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
         return self._open(http_pool.HttpsConnection, req, context=http_pool.tls_context())
 
 
-def _through_proxy(method, url, headers, body, timeout, whole):
+def _through_proxy(method, url, headers, body, timeout, whole, leaving, answered):
     """One request through the proxy the environment names, on its own connection."""
-    handler = _ProxyHandler(timeout)
+    handler = _ProxyHandler(timeout, leaving)
 
     def read(resp):
         if not whole:
             handler.conn.limit_each_read()
-        return _read_response(resp, url, timeout)
+        return _read_response(resp, url, timeout, answered)
 
     try:
         with urllib.request.build_opener(_NoRedirect(), handler).open(
@@ -161,7 +167,7 @@ def _through_proxy(method, url, headers, body, timeout, whole):
     except (HTTPException, OSError) as e:
         reason = e.reason if isinstance(e, urllib.error.URLError) else e
         sent = handler.conn is not None and handler.conn.began
-        raise (_no_answer(url, reason, timeout) if sent else _not_sent(url, reason)) from None
+        raise (_no_answer(url, reason, timeout) if sent else _not_sent(url, reason, timeout)) from None
 
 
 def _exchange(conn, method, target, headers, body, may_retry):
@@ -179,12 +185,15 @@ def _exchange(conn, method, target, headers, body, may_retry):
     return conn.getresponse(), True
 
 
-def default_http(method, url, headers=None, body=None, timeout=None, *, whole=None):
+def default_http(method, url, headers=None, body=None, timeout=None, *, whole=None, leaving=None, answered=None):
     """Send one request and return its answer, a redirect included: whoever sends
     credentials decides where they may go (see ``send``).
 
     ``whole``: ``timeout`` limits the exchange with its body. The default is every method but GET.
+    ``leaving()`` is called right before the first byte of the request leaves, and stops it by
+    raising. ``answered(response)`` is called with the status and the headers, before the body.
     """
+    since = time.monotonic()
     if isinstance(body, str):
         body = body.encode("utf-8")
     whole = method != "GET" if whole is None else whole
@@ -194,7 +203,7 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
     url = quote(url, safe=_URL_SAFE, errors="replace")
     headers = dict(headers or {})
     if http_pool.uses_proxy(url):
-        return _through_proxy(method, url, headers, body, timeout, whole)
+        return _through_proxy(method, url, headers, body, timeout, whole, leaving, answered)
     parts = urlsplit(url)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
     conn = http_pool.POOL.take(origin, http_pool.IDLE_GET_S if method == "GET" else http_pool.IDLE_POST_S)
@@ -202,7 +211,7 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
         may_retry = conn is not None and method == "GET"
         try:
             conn = conn or http_pool.connect(origin, timeout)
-            conn.start(timeout)
+            conn.start(timeout, since, leaving)
             resp, sent_whole = _exchange(conn, method, target, headers, body, may_retry)
             break
         except (HTTPException, OSError) as e:
@@ -212,16 +221,19 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
                 conn = None     # the server closed it meanwhile; only a GET may go out again
                 continue
             sent = conn is not None and conn.began
-            raise (_no_answer(url, e, timeout) if sent else _not_sent(url, e)) from None
+            raise (_no_answer(url, e, timeout) if sent else _not_sent(url, e, timeout)) from None
         except ValueError:
             if conn is None:
                 raise _not_sent(url, "the host name is not valid") from None
             conn.close()
             # The exception quotes the header, and the header can be the key.
             raise RequestNotSent("the request has a header HTTP does not allow — check the API key") from None
+        except NanoodleError:   # leaving() stopped it
+            conn.close()
+            raise
     if not whole:
         conn.limit_each_read()
-    result = _read_response(resp, url, timeout)
+    result = _read_response(resp, url, timeout, answered)
     # Only a connection whose answer was read to its end can carry another request.
     if sent_whole and resp.status >= 200 and resp.isclosed() and not resp.will_close and result.complete:
         http_pool.POOL.put(origin, conn)
@@ -250,19 +262,28 @@ def same_origin(a, b):
     return a is not None and a == origin_of(b)
 
 
-def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow):
+def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow, leaving=None, answered=None):
     """Send a request and follow the redirects ``may_follow(status, from_url, to_url)`` allows.
 
     Everything this library sends goes through here, because a redirect carries
     the headers and the body along. A refused hop raises code "redirect" and
     nothing is sent to the new address. The answer, or the error, has the answers
     on the way in ``redirects``: they can say what the request cost.
+
+    ``leaving`` and ``answered`` as in ``default_http``, for each hop. Another transport cannot say
+    when a request leaves, so there they come before and after its call.
     """
     hops = ()
+    ours = http is default_http
+    hooks = {name: hook for name, hook in (("leaving", leaving), ("answered", answered)) if ours and hook}
     try:
         for _ in range(MAX_REQUESTS):
             opts = {} if body is None else {"body": body}
-            resp = http(method, url, headers=headers, timeout=timeout, **opts)
+            if leaving and not ours:
+                leaving()
+            resp = http(method, url, headers=headers, timeout=timeout, **opts, **hooks)
+            if answered and not ours:
+                answered(resp)
             if isinstance(resp, HttpResponse):
                 resp.redirects = hops
             target = redirect_target(resp, url)
@@ -304,6 +325,19 @@ def may_pass(status):
 
 
 _DOWNLOAD_CHUNK = 256 * 1024
+# A download that gets nothing for this long is given up. It may take as long as it likes otherwise.
+DOWNLOAD_IDLE_S = 300.0
+
+
+class SilentDownload(NanoodleError):
+    """Nothing came for too long. Asking again would only wait as long once more."""
+
+    code = "download"
+
+    def __init__(self, url, timeout):
+        super().__init__("no data from %s for %g s" % (shown_url(url), timeout))
+
+
 # Resume attempts are cheap progress, not restarts: the cap bounds the
 # request count, and the stall guard in download_to_file stops a download
 # that stops gaining bytes long before the cap matters.
@@ -431,6 +465,8 @@ def download_to_file(url, path, headers=None, timeout=None,
                     raise err
             except (urllib.error.URLError, OSError) as e:
                 reason = getattr(e, "reason", e)
+                if _ran_out(reason, timeout):
+                    raise SilentDownload(url, timeout) from None
                 last_error = NanoodleError("could not reach %s (%s)"
                                            % (url.split("?")[0], reason), code="download")
             else:
@@ -462,6 +498,8 @@ def download_to_file(url, path, headers=None, timeout=None,
                         os.replace(tmp_path, path)
                         tmp_path = None
                         return ctype
+                    if err is not None and _ran_out(err.__cause__, timeout):
+                        raise SilentDownload(url, timeout) from None
                     last_error = err or HttpBodyReadError("could not read HTTP response body")
             if received > before:
                 stalled = 0
@@ -502,6 +540,23 @@ def encode_multipart(fields, file_field, filename, file_bytes, file_mime):
     lines.append(b"")
     body = b"\r\n".join(lines)
     return "multipart/form-data; boundary=%s" % boundary, body
+
+
+def check_api_key(key):
+    """Refuse a key that no request can carry. It is not quoted."""
+    if key and not re.fullmatch(r"[\x20-\x7e]*", str(key)):
+        raise NanoodleError("the API key holds a line break or a character that no key has — check your NanoGPT "
+                            "key / NANOGPT_API_KEY", code="auth")
+
+
+def check_base_url(url):
+    """Refuse an API address that is not http(s). It is not quoted: it may hold a login."""
+    if origin_of(url) is None or re.search(r"[\x00-\x20\x7f\\]", url):
+        raise NanoodleError("the base URL is not an http(s) address — check base_url / NANOGPT_BASE_URL",
+                            code="invalid-setting")
+    if "@" in urlsplit(url).netloc:
+        raise NanoodleError("the base URL holds a user name or password, which cannot be sent — check base_url / "
+                            "NANOGPT_BASE_URL", code="invalid-setting")
 
 
 def resolve_api_key(api_key):

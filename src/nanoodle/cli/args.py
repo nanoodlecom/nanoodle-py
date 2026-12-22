@@ -25,8 +25,9 @@ in the editor and use Save to get the JSON file. Inspect each workflow before
 running paid model steps.
 
 Exit codes: 0 success, 1 the run or the graph failed, 2 wrong usage,
-130 stopped with Ctrl-C or SIGTERM (finished outputs, the cost and job ids are
-still reported; a second Ctrl-C does not wait for files to be saved)."""
+130 stopped with Ctrl-C, SIGTERM, SIGHUP or SIGQUIT (finished outputs, the cost
+and job ids are still reported, and hosted results get 5 more seconds to be
+saved; a second Ctrl-C does not wait for them)."""
 
 
 def docs_dir():
