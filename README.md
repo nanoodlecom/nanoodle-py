@@ -184,8 +184,8 @@ When the deadline fires, `run()` returns straight away and the in-flight nodes s
 free to exit. Without `timeout=`, each node still waits out its own limit
 (video has no default limit, audio 300 s, 3D 25 minutes).
 
-`Workflow(timeouts={...})` sets the limits of single steps and requests, in seconds: `video`
-and `audio` for a whole job, `submit` (1800) for a request that can bill and `http` (120) for
+`Workflow(timeouts={...})` sets the limits of single steps and requests, in seconds: `video`,
+`model3d` and `audio` for a whole job, `submit` (1800) for a request that can bill and `http` (120) for
 status checks and downloads. An `http` limit without a `submit` one covers both. A request
 that can bill is sent once and never again by itself; when its answer does not come in time
 the step fails with code `timeout` and `cost_exact` is false. A status check that fails is

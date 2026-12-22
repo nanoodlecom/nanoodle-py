@@ -146,7 +146,8 @@ class Model3dRunTest(MockedTest):
         before = len(self.mock.requests)
         with self.assertRaises(RunError) as ctx:
             wf.run()
-        self.assertIn("3D photo is a bit large", str(ctx.exception))
+        self.assertIn("too large to send inline", str(ctx.exception))
+        self.assertEqual(ctx.exception.code, "body-too-large")
         self.assertEqual(len(self.mock.requests), before)
 
     def test_model_id_is_not_scrubbed_and_upload_placeholder_is(self):

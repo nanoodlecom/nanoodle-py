@@ -1775,7 +1775,7 @@ def _free_form_guesses(opts, where, c):
     what matters for this step: ``model`` (the step's own), ``handled`` (keys
     the pricing reads), ``count_param``, ``length_matters``, ``size_re`` and
     ``consumed``, ``media`` and ``lora`` (whether a key still goes out), and
-    ``text_matters``. Only a dict is merged into a request (engine._gen_video,
+    ``text_matters``. Only a dict is merged into a request (video_nodes._submit,
     audio_nodes.audio_params), so nothing else is read."""
     if not isinstance(opts, dict):
         return
@@ -2126,7 +2126,7 @@ def _model3d_input_price(model, node, wiring):
 
 
 def _model3d_inputs(model, node, wiring):
-    """What the 3D runner does with the wired inputs (engine._run_model3d): a
+    """What the 3D runner does with the wired inputs (video_nodes.run_model3d): a
     wired mesh goes out only to a model that takes one, after modelOpts, so it
     replaces a saved model_url. Wired views go out as one list only to a model
     that takes images and lists such an input (model3d_view_spec), and not
@@ -2389,7 +2389,7 @@ _NOT_PLAIN = "the catalog does not say how the provider reads a length that is n
 
 
 def _video_request_fields(model, f, node_type):
-    """The resolution and duration a video request sends (engine._video_dims):
+    """The resolution and duration a video request sends (video_nodes._video_dims):
     fields.resolution only when the catalog lists a resolution parameter, else a
     modelOpts copy, else nothing, and the provider bills its default. A blank
     duration goes out as the duration parameter's default; a shorter one than
@@ -2531,13 +2531,13 @@ def _video_request_fields(model, f, node_type):
 def _video_free_form(node, m, wiring, lp, dims0):
     """The check of a video step's modelOpts (_free_form_guesses), to call with
     whether the length matters. Keys that never go out as saved are no media:
-    the dims the runner sends over a modelOpts copy (engine._video_dims), wired
+    the dims the runner sends over a modelOpts copy (video_nodes._video_dims), wired
     reference images under the key the runner sends them by
-    (engine._video_references), and on a video edit the background image or
+    (video_nodes._video_references), and on a video edit the background image or
     keyframes it drops where its entry does not take them, or replaces with a
-    wired one, and the character image a wire replaces (engine._run_vedit).
+    wired one, and the character image a wire replaces (video_nodes.run_vedit).
     Each is read from the entry as the runner reads it."""
-    from .engine import _video_dims
+    from .video_nodes import _video_dims
     f = _fields(node)
     ntype = _ntype(node)
     sp_run = m.get("supported_parameters") or {}
@@ -2665,7 +2665,7 @@ def _node_unit_usd(node, m, wiring):
         if ntype in ("tvideo", "vedit") and _video_model_takes_refs(m):
             ref_count = len(wiring.ports(node, REF_PORT_RE))
         opts = _opts(f)
-        # modelOpts goes out after the step's own settings (engine._gen_video). The
+        # modelOpts goes out after the step's own settings (video_nodes._submit). The
         # length under the model's wire name (_video_request_fields), a resolution,
         # an audio switch, a tier and the sample count are priced; see
         # _free_form_guesses for the rest.
@@ -2828,7 +2828,7 @@ def _node_unit_usd(node, m, wiring):
         if variant is None:
             variant = _model3d_options_price(m, f)
         per_run = _model3d_run_price(pricing, variant is None)   # the price of the default variant
-        # modelOpts goes out after the step's own settings (engine._gen_video). Media
+        # modelOpts goes out after the step's own settings (video_nodes._submit). Media
         # there matters where the variants bill inputs differently, unless the
         # views or the mesh the runner sends replace it.
         raw = _dict(untracked(pricing))

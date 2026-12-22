@@ -41,7 +41,8 @@ def apply_values(graph, specs, unlisted, inputs, settings, setting_specs):
     Returns the ids of the input specs the caller named, so that a default does
     not fill an explicit blank.
     """
-    has_network = needs_network(graph)
+    # Media that only local steps read may be of any size.
+    sending = {link.from_node for link in graph.links if graph.node(link.to_node).spec().get("network")}
     supplied = set()
     if inputs:
         resolver = InputResolver(specs, graph, unlisted)
@@ -59,7 +60,7 @@ def apply_values(graph, specs, unlisted, inputs, settings, setting_specs):
                                     node_id=target.id, node_name=display_name(target))
             target.fields[spec.field] = setting_value(spec, value, target.fields.get(spec.field))
     for spec, value in found:
-        graph.node(spec.node_id).fields[spec.field] = input_value(spec, value, has_network=has_network)
+        graph.node(spec.node_id).fields[spec.field] = input_value(spec, value, spec.node_id in sending)
         supplied.add(id(spec))
     return supplied
 

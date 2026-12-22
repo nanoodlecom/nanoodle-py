@@ -40,3 +40,12 @@ def image_limit(item, key):
         return None
     limit = number_of((supported(item) or {}).get(key))
     return int(limit) if limit and limit >= 1 else 1
+
+
+def video_input_mods(catalog, model_id):
+    """The kinds of input a video model's row states, or None when it states none."""
+    arch = (catalog_item(catalog, "video", model_id) or {}).get("architecture")
+    arch = arch if isinstance(arch, dict) else {}
+    if isinstance(arch.get("input_modalities"), list):
+        return arch["input_modalities"]
+    return str(arch["modality"]).split("->")[0].split("+") if arch.get("modality") else None

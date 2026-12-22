@@ -153,7 +153,7 @@ class PollLifecycleTest(unittest.TestCase):
                         return json_resp(200, completion)
 
                     wf = workflow(kind, http=http, poll_intervals={"video": interval, "audio": interval},
-                                  timeouts={"video": 1.0, "audio": 1.0})
+                                  timeouts={"video": 1.0, "model3d": 1.0, "audio": 1.0})
                     with mock.patch("nanoodle.engine.time") as clock, mock.patch.object(Engine, "sleep", sleep):
                         clock.monotonic.side_effect = lambda: elapsed
                         with self.assertRaisesRegex(RunError, "timed out") as ctx:

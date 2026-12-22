@@ -20,7 +20,9 @@ class TvideoSubmitAndPollTest(MockedTest):
             video_status("COMPLETED", url="https://cdn/v.mp4"),
         ])
         polls = []
-        wf = self.wf("video-poll.json", **FAST)
+        listed = {"parameters": {"resolution": {}, "aspect_ratio": {}, "duration": {}}}
+        wf = self.wf("video-poll.json", catalog={"video": [{"id": "seedance-2.0", "supported_parameters": listed}]},
+                     **FAST)
         result = wf.run(on_progress=lambda e: polls.append(e) if e["type"] == "poll" else None)
         submit = self.mock.requests_to("/api/generate-video")[0]
         self.assertEqual(submit.json, {
@@ -52,7 +54,7 @@ class TvideoSubmitAndPollTest(MockedTest):
             {"id": "n1", "type": "tvideo",
              "fields": {"model": "m", "prompt": "p", "resolution": "720p",
                         "modelOpts": {"resolution": "480p", "motion_strength": 3}}}]},
-            **FAST)
+            catalog={"video": [{"id": "m", "supported_parameters": {"parameters": {"resolution": {}}}}]}, **FAST)
         wf.run()
         body = self.mock.requests_to("/api/generate-video")[0].json
         self.assertEqual(body["resolution"], "720p")        # node field wins
@@ -356,6 +358,7 @@ class SourceMediaTest(MockedTest):
     VIBEMV_CATALOG = {"video": [{
         "id": "pixverse/music-video/vibemv",
         "capabilities": {"image_to_video": False, "audio_input": True},
+        "supported_parameters": {"parameters": {"resolution": {}, "aspect_ratio": {}}},
     }]}
     AVATAR_CATALOG = {"video": [{
         "id": "some/talking-avatar",
@@ -395,13 +398,13 @@ class SourceMediaTest(MockedTest):
         self.assertEqual(submit.json["resolution"], "720p")
         self.assertEqual(submit.json["aspect_ratio"], "16:9")
 
-    def test_lipsync_audio_only_model_does_not_forward_wired_image(self):
-        self._complete()
+    def test_lipsync_audio_only_model_refuses_a_wired_portrait_before_paying(self):
         wf = self.wf_dict(self._vibemv_graph(with_image=True),
                           catalog=self.VIBEMV_CATALOG, **FAST)
-        wf.run()
-        submit = self.mock.requests_to("/api/generate-video")[0]
-        self.assertNotIn("imageDataUrl", submit.json)
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run()
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("unsupported-model-input", "n3"))
+        self.assertEqual(self.mock.requests, [])
 
     def test_lipsync_catalog_i2v_model_still_needs_image(self):
         wf = self.wf_dict({"nodes": [

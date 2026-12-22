@@ -189,6 +189,20 @@ cannot replace the mesh. Additional files may appear on `assets` or
 individual ports such as `depth`, `normals` and `points`. Video jobs
 can also supply a matte or a cutout.
 
+- `resolution` is sent only to a model whose catalog row lists it, also
+  when no catalog was given. Text→Video and Image→Video always send their
+  aspect and duration; Video edit and Avatar send them only when listed. A
+  3D step sends none of the three.
+- A picture over the send limit of about 4 MB is made smaller first.
+- A wired picture that the catalog says the model cannot take (an avatar's
+  portrait, a character image, a picture for a text-only 3D model) stops the
+  run before anything is paid, with code `unsupported-model-input`. Extras
+  the model has no place for (reference images, a keyframe, more views, a
+  mesh for a generator) are left out, and `result.notices` says so.
+- A job is submitted once. The only second submit is an Avatar's: when the
+  provider refuses the first one because the sound is too long or too large,
+  the track is cut to the length it names (15 seconds when it names none).
+
 ### Songs, speech and transcripts
 
 Start with [Give a song a different arrangement](https://nanoodle.com/#field=remix-song).
@@ -307,8 +321,8 @@ another request.
 Python uses seconds. A request that can bill waits up to 1800 seconds for
 its answer (`timeouts["submit"]`), status checks and downloads 120
 (`timeouts["http"]`, which also sets the first when that is not given). The default video polling limit is open-ended.
-Audio polling defaults to five minutes. A 3D job has a 25-minute limit
-and can end earlier under a shorter video timeout. A workflow deadline
+Audio polling defaults to five minutes. A 3D job has a limit of
+its own, 25 minutes (`timeouts["model3d"]`). A workflow deadline
 can also end the wait sooner. A step can carry its own limit in the field
 `timeoutMs`, in milliseconds.
 
@@ -316,7 +330,7 @@ can also end the wait sooner. A step can carry its own limit in the field
 
 - [Checks before a run](../src/nanoodle/preflight.py), [scheduling](../src/nanoodle/scheduler.py), [their tests](../tests/test_run_contract.py) and [branch tests](../tests/test_decider_branches.py)
 - Request assembly: [chat](../src/nanoodle/chat_nodes.py), [images](../src/nanoodle/image_nodes.py), [audio](../src/nanoodle/audio_nodes.py) and [their shared rules](../tests/test_provider_rules.py). What is known about single models is in [models.py](../src/nanoodle/models.py)
-- [Sending, polling, video and 3D](../src/nanoodle/engine.py), [video tests](../tests/test_video_nodes.py) and [audio tests](../tests/test_audio_nodes.py)
+- [Sending and polling](../src/nanoodle/engine.py), [video and 3D requests](../src/nanoodle/video_nodes.py), [their](../tests/test_video_nodes.py) [tests](../tests/test_video_jobs.py) and [audio tests](../tests/test_audio_nodes.py)
 - [Video and 3D assets](../tests/test_assets_surfacing.py) and [local media tests](../tests/test_local_media.py)
 
 ## Run deadline (`run(timeout=…)`)

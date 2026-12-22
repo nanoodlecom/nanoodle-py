@@ -8,7 +8,7 @@ and again by the engine about the values that actually arrived.
 import re
 
 from .audio_nodes import audio_params
-from .catalog import catalog_item, chat_model_can
+from .catalog import catalog_item, chat_model_can, video_input_mods
 from .chat_nodes import decide_limits
 from .cleanvoice import clean_voice_source
 from .decide import check_decide_images, decide_mode, decide_question_for
@@ -94,6 +94,13 @@ def lipsync_needs_portrait(model_id, catalog):
     return bool(caps.get("image_to_video") or it.get("i2v"))
 
 
+def _refuses_portrait(model_id, catalog):
+    """Whether the catalog says so; a row that lists nothing about it does not."""
+    item = catalog_item(catalog, "video", model_id) or {}
+    stated = bool(item.get("capabilities")) or item.get("i2v") is False
+    return stated and not lipsync_needs_portrait(model_id, catalog)
+
+
 def _missing_model3d(node, ports, wired_fields, catalog):
     from .estimate import MODEL3D_IMAGE_DEFAULT, model3d_input_mods
     mods = model3d_input_mods(node.fields.get("model") or MODEL3D_IMAGE_DEFAULT, catalog)
@@ -171,6 +178,18 @@ def _check_model_input(node, ports, catalog):
     if node.type == "decide":
         check_decide_images(images, decide_limits(catalog, model))
         return
+    refused = None
+    if node.type == "lipsync" and "image" in ports and _refuses_portrait(model, catalog):
+        refused = "takes no portrait — remove the image wire, or pick a model that animates one"
+    elif node.type == "vedit" and "image" in ports and "image" not in (video_input_mods(catalog, model) or ["image"]):
+        refused = "takes no character image — remove the image wire, or pick a model that does"
+    elif node.type == "model3d" and any(EDIT_IMG_RE.match(port) for port in ports):
+        from .estimate import MODEL3D_IMAGE_DEFAULT, model3d_input_mods
+        takes = model3d_input_mods(model or MODEL3D_IMAGE_DEFAULT, catalog)
+        if not takes["image"] and not takes["mesh"]:
+            refused = "takes text only — remove the image wire, or pick a model that takes pictures"
+    if refused:
+        raise NanoodleError("%s %s" % (model, refused), code="unsupported-model-input")
     images = images if node.type == "llm" else int(node.type == "vision")
     audio = node.type == "llm" and "audio" in ports
     for wired, capability, what in ((images, "vision", "see images"), (audio, "audio_input", "hear audio")):

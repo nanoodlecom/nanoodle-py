@@ -69,8 +69,11 @@ def _media_url(value, key):
     return js_trim(value)
 
 
-def input_value(spec, value, has_network=False):
-    """Check one run input and return the field value. None and "" leave it empty."""
+def input_value(spec, value, sent_inline=False):
+    """Check one run input and return the field value. None and "" leave it empty.
+
+    ``sent_inline``: a step puts this very media into a request.
+    """
     if value is None:
         return None
     if spec.kind == "choice":
@@ -91,9 +94,8 @@ def input_value(spec, value, has_network=False):
             "input %s: expected a data: URL, an http(s) URL, bytes, or "
             "media_from_file(path) — got a plain string. For a local file use "
             "media_from_file(%r)." % (spec.key, url[:60]), code="invalid-input")
-    # MEDIA_INLINE_MAX only applies when the graph talks to NanoGPT.
-    # Local-only graphs (ffmpeg resize/vframes/combine/…) can handle larger media.
-    if has_network and url[:5].lower() == "data:" and len(url) > MEDIA_INLINE_MAX:
+    # Pictures are made smaller before they are sent; sound and clips cannot be.
+    if sent_inline and spec.kind != "image" and url[:5].lower() == "data:" and len(url) > MEDIA_INLINE_MAX:
         raise NanoodleError(
             "input %s: media is too large to send inline (~4 MB max). nanoodle "
             "sends media as base64 in the request body (NanoGPT has no upload "
