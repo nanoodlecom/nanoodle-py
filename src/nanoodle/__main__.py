@@ -142,7 +142,7 @@ def cmd_inspect(args):
         line = "  %-24s kind=%s" % (s.key, s.kind)
         if s.default not in (None, ""):
             line += "  current=%r" % _fmt_default(s.default)
-        options = fixed_setting_options(s, wf.graph.node(s.node_id).type)
+        options = fixed_setting_options(s)
         if options:
             line += "  options=%s" % "|".join(options)
         elif s.kind == "boolean":
@@ -402,6 +402,8 @@ def cmd_run(args):
                                                        evt["gated_by"]))
         elif kind == "node-skipped" and evt.get("reason") == "branch":
             say("⤼ %s (%s) skipped — its branch was not chosen" % (evt["name"], evt["node_id"]))
+        elif kind == "node-skipped" and evt.get("reason") == "error":
+            say("⤼ %s (%s) skipped after failing — %s" % (evt["name"], evt["node_id"], evt["error"]))
         elif kind == "node-note":
             # e.g. a fixed-batch model billed for 4 images and the node keeps 1
             say("⚠ %s — %s" % (evt["name"], evt["message"]))

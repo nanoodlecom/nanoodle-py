@@ -22,9 +22,8 @@ _ENDPOINT_MEDIA_PORTS = ("image", "video", "audio")
 
 
 def endpoint_mode(node):
-    fields = getattr(node, "fields", None) or {}
-    m = str(fields.get("mode") or "chat").lower()
-    return m if m in ENDPOINT_MODES else "chat"
+    """The mode of the authored route ("image", or "image:/v1/x"); a wire can still change it."""
+    return endpoint_resolve_target(node, None)["mode"]
 
 
 def endpoint_out_port(node, *, emitted=None):

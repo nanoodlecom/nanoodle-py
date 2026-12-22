@@ -204,12 +204,15 @@ class VframesNodeTest(unittest.TestCase):
             {"from": {"node": "frames", "port": "frame3"}, "to": {"node": "thumb", "port": "image"}},
         ]}, api_key="", http=tripwire_http)
 
-        for value, count in (("1", 3), ("5", 5), ("invalid", 3)):
+        for value, count in (("1", 3), ("5", 5), ("", 3)):
             with self.subTest(value=value):
                 result = wf.run({"Video": video, "count.text": value})
                 self.assertEqual(list(result.nodes["frames"].out), [f"frame{i}" for i in range(1, count + 1)])
                 self.assertIsInstance(result["thumb"], MediaRef)
         self.assertEqual(wf.graph.node("frames").fields["frames"], "1")
+        # What a wire sends was meant, so a count that cannot be read is not replaced by a default.
+        with self.assertRaisesRegex(RunError, 'frames expects a number, got "invalid"'):
+            wf.run({"Video": video, "count.text": "invalid"})
 
 
 @unittest.skipUnless(HAS_FFMPEG and shutil.which("ffprobe"), "ffmpeg and ffprobe not on PATH")

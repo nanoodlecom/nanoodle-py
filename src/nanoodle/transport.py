@@ -18,8 +18,17 @@ from http.client import IncompleteRead
 from .errors import NanoodleError
 
 
+class RequestNotSent(NanoodleError):
+    """The request never reached the server whole (no route, refused, broken off while
+    sending), so nothing can have been billed for it."""
+
+    code = "network"
+
+
 class HttpBodyReadError(NanoodleError):
     """The response headers arrived, but its body could not be read."""
+
+    code = "network"
 
 
 class HttpResponse(object):
@@ -81,9 +90,10 @@ def default_http(method, url, headers=None, body=None, timeout=None,
             return _read_response(e, max_bytes)
     except urllib.error.URLError as e:
         # never echo headers/keys — the reason string is connection-level only
-        raise NanoodleError("could not reach %s (%s)" % (url.split("?")[0], e.reason))
+        raise RequestNotSent("could not reach %s (%s)" % (url.split("?")[0], e.reason))
     except OSError as e:
-        raise NanoodleError("could not reach %s (%s)" % (url.split("?")[0], e))
+        # Sent, but the answer did not arrive: the server may have done the work.
+        raise NanoodleError("could not reach %s (%s)" % (url.split("?")[0], e), code="network")
 
 
 _DOWNLOAD_CHUNK = 256 * 1024
@@ -207,7 +217,7 @@ def download_to_file(url, path, headers=None, timeout=None,
                 status = e.code
                 e.close()
                 # Same wording as the engine's fetch_media error here.
-                err = NanoodleError("could not download media (%d)" % status)
+                err = NanoodleError("could not download media (%d)" % status, code="download", status=status)
                 if status in _DOWNLOAD_RETRY_STATUSES or status >= 500:
                     last_error = err
                 else:
@@ -215,7 +225,7 @@ def download_to_file(url, path, headers=None, timeout=None,
             except (urllib.error.URLError, OSError) as e:
                 reason = getattr(e, "reason", e)
                 last_error = NanoodleError("could not reach %s (%s)"
-                                           % (url.split("?")[0], reason))
+                                           % (url.split("?")[0], reason), code="download")
             else:
                 # Keep disk errors outside the network retry handler.
                 with response as resp:
@@ -236,7 +246,8 @@ def download_to_file(url, path, headers=None, timeout=None,
                         elif modified:
                             validator = ("Last-Modified", modified)
                     else:
-                        raise NanoodleError("could not download media (%s)" % resp.status)
+                        raise NanoodleError("could not download media (%s)" % resp.status, code="download",
+                                            status=resp.status)
                     with open(tmp_path, "ab" if received else "wb") as out:
                         written, err = _stream_body(resp, out, span)
                     received += written

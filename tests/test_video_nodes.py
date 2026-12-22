@@ -6,7 +6,7 @@ import unittest
 from tests._util import FAST, MockedTest
 from tests.harness import video_status
 
-from nanoodle import MediaRef, RunError
+from nanoodle import MediaRef, NanoodleError, RunError
 
 
 class TvideoSubmitAndPollTest(MockedTest):
@@ -174,7 +174,7 @@ class SourceMediaTest(MockedTest):
     def test_ivideo_without_image_errors(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "ivideo", "fields": {"model": "m", "prompt": "p"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no image input", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -345,7 +345,7 @@ class SourceMediaTest(MockedTest):
             {"id": "n2", "type": "lipsync", "fields": {"model": "m"}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "image"},
                       "to": {"node": "n2", "port": "image"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no audio input", str(ctx.exception))
 
@@ -410,7 +410,7 @@ class SourceMediaTest(MockedTest):
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "audio"},
                       "to": {"node": "n2", "port": "audio"}}]},
             catalog=self.AVATAR_CATALOG, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no image input", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])

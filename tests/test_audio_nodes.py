@@ -8,7 +8,7 @@ import unittest
 from tests._util import FAST, MockedTest
 from tests.harness import binary_response
 
-from nanoodle import MediaRef, RunError
+from nanoodle import MediaRef, NanoodleError, RunError
 
 
 class TtsTest(MockedTest):
@@ -335,7 +335,7 @@ class RemixTest(MockedTest):
     def test_missing_audio_source_errors(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "remix", "fields": {"model": "m", "prompt": "p"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no audio", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])

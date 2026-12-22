@@ -67,8 +67,7 @@ class LocalNodesTest(unittest.TestCase):
         wf = Workflow.from_dict({"nodes": [
             {"id": "n1", "type": "choice", "fields": {"options": ""}},
         ]})
-        from nanoodle import RunError
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no options", str(ctx.exception))
 

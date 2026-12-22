@@ -7,7 +7,7 @@ import unittest
 from tests._util import MockedTest
 from tests.harness import image_response
 
-from nanoodle import RunError
+from nanoodle import NanoodleError, RunError
 
 BIG_DATA_URL = "data:image/png;base64," + "A" * (4_700_000)   # > 4.4MB inline cap
 
@@ -56,7 +56,7 @@ class ImageNodeTest(MockedTest):
     def test_missing_model_error_before_network(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "image", "fields": {"prompt": "p"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("pick a model first", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -167,7 +167,7 @@ class EditNodeTest(MockedTest):
     def test_no_image_input_errors(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "edit", "fields": {"model": "m", "prompt": "p"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no image input", str(ctx.exception))
 
@@ -177,7 +177,7 @@ class EditNodeTest(MockedTest):
             {"id": "n2", "type": "edit", "fields": {"model": "nano-banana-2", "prompt": ""}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "image"},
                       "to": {"node": "n2", "port": "image"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no edit instruction", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -220,7 +220,7 @@ class EditInputRoleTest(MockedTest):
         return self.wf_dict({"nodes": nodes, "links": links})
 
     def test_missing_garment_is_refused_before_any_paid_call(self):
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             self._wf(["image"]).run()
         self.assertIn("flux-pro/v1/vto needs 2 images: person (image), garment (image2)"
                       " — 1 wired (missing: garment)", str(ctx.exception))
@@ -229,7 +229,7 @@ class EditInputRoleTest(MockedTest):
     def test_only_image2_wired_is_refused_not_silently_promoted(self):
         # _collect_ports compacts, so the garment would land in the person slot and buy a
         # silently wrong (but charged) result — the guard reads the RAW port keys instead.
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             self._wf(["image2"]).run()
         self.assertIn("missing: person", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])

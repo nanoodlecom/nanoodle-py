@@ -2,7 +2,23 @@
 
 
 class NanoodleError(Exception):
-    """Base class for every error raised by this library."""
+    """Base class for every error raised by this library.
+
+    ``code`` is a short, stable word for the kind of failure ("no-key",
+    "http", "timeout", ...), the same in the JavaScript, Python and Rust
+    executors: match on it, not on the message. None when the failure has no
+    code of its own. ``status`` is the HTTP status when a server answered.
+    """
+
+    code = None
+    status = None
+
+    def __init__(self, message="", code=None, status=None):
+        super().__init__(message)
+        if code is not None:
+            self.code = code
+        if status is not None:
+            self.status = status
 
 
 class UnsupportedNodeError(NanoodleError):
@@ -10,6 +26,8 @@ class UnsupportedNodeError(NanoodleError):
 
     Raised BEFORE any network call is made (fail fast, before spending).
     """
+
+    code = "unknown-node-type"
 
     def __init__(self, node_id, node_type, message):
         super().__init__(message)
@@ -21,11 +39,13 @@ class RunError(NanoodleError):
     """Raised by Workflow.run() when a sink (output) node failed.
 
     Carries the partial results in ``.result`` (a RunResult): every node that
-    did complete keeps its output, cost and timing there.
+    did complete keeps its output, cost and timing there. ``code`` is "timeout"
+    or "cancelled" when the run was stopped, else the code of the first step
+    that failed by itself.
     """
 
-    def __init__(self, message, result):
-        super().__init__(message)
+    def __init__(self, message, result, code=None):
+        super().__init__(message, code)
         self.result = result
 
 

@@ -11,6 +11,7 @@ from tests.test_x402 import BASE, CHAT_OK, fresh_402, json_resp
 from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.engine import Engine, NodeCancelled
 from nanoodle.transport import HttpResponse
+from nanoodle.scheduler import GraphRun
 from nanoodle.workflow import _DaemonPool
 
 
@@ -308,9 +309,9 @@ class RunLifecycleTest(unittest.TestCase):
                         return {"text": "late"}
                     return original(engine, node, inputs, on_cost)
 
-                def expire(futures, **_):
+                def expire(run, seconds):
                     self.assertTrue(entered.wait(4), "worker did not reach the controlled pause")
-                    return set(), set(futures)
+                    run.deadline = 0   # the 30 s are over
 
                 if source == "node-start":
                     wf = Workflow.from_dict({"nodes": [
@@ -322,9 +323,9 @@ class RunLifecycleTest(unittest.TestCase):
                 else:
                     wf = workflow(http=http)
 
-                with mock.patch("nanoodle.workflow.wait", side_effect=expire), \
+                with mock.patch.object(GraphRun, "_wait", expire), \
                      mock.patch.object(Engine, "run_node", run_node), \
-                     mock.patch("nanoodle.workflow._disclose") as disclose:
+                     mock.patch("nanoodle.scheduler._disclose") as disclose:
                     try:
                         with self.assertRaisesRegex(RunError, "run timed out") as ctx:
                             wf.run(timeout=30, on_progress=watch)
@@ -357,7 +358,7 @@ class RunLifecycleTest(unittest.TestCase):
             raise KeyboardInterrupt()
         with mock.patch.object(eng, "run_node", run_node), \
              mock.patch.object(Workflow, "_make_engine", return_value=eng), \
-             mock.patch("nanoodle.workflow.wait", side_effect=interrupt):
+             mock.patch.object(GraphRun, "_wait", interrupt):
             t0 = time.monotonic()
             with self.assertRaises(KeyboardInterrupt):
                 workflow().run()

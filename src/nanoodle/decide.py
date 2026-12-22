@@ -9,6 +9,7 @@ of canvas — text-only decisions need no ffmpeg at all.
 import re
 
 from .errors import NanoodleError
+from .fields import is_true
 
 DECIDE_ENDPOINT = "/api/v1/decisions"
 DECIDE_DEFAULT_MODEL = "perplexity/pplx-decider-v1.2"
@@ -91,7 +92,8 @@ def decide_question_for(mode, f, n_imgs):
     q = str(f.get("question") or "").strip() or decide_default_question(mode)
     if mode == "pick":
         if n_imgs < 2:
-            raise NanoodleError("pick needs at least two images — wire 2 or more into the image ports")
+            raise NanoodleError("pick needs at least two images — wire 2 or more into the image ports",
+                                code="missing-input")
         return {"type": "choice", "instructions": q,
                 "criteria": {"image_%d" % i: "image %d" % i for i in range(1, n_imgs + 1)}}
     if mode == "choose":
@@ -100,15 +102,15 @@ def decide_question_for(mode, f, n_imgs):
             if x not in labels:
                 labels.append(x)
         if len(labels) < 2:
-            raise NanoodleError("add at least two labels to choose from (one per line)")
+            raise NanoodleError("add at least two labels to choose from (one per line)", code="missing-input")
         if len(labels) > 255:
-            raise NanoodleError("too many labels — 255 at most")
+            raise NanoodleError("too many labels — 255 at most", code="invalid-input")
         return {"type": "choice", "instructions": q, "criteria": {x: None for x in labels}}
     if mode == "score":
         raw = f.get("levels")
         lv = decide_lines(raw if (raw is not None and str(raw).strip()) else DECIDE_SCALE_DEFAULT)
         if len(lv) < 2 or len(lv) > 10:
-            raise NanoodleError("the scale needs 2 to 10 levels, worst first (one per line)")
+            raise NanoodleError("the scale needs 2 to 10 levels, worst first (one per line)", code="missing-input")
         return {"type": "score", "instructions": q, "criteria": lv}
     return {"type": "noul", "instructions": q}
 
@@ -213,12 +215,14 @@ def decide_run(f, model, text, imgs, lim, send, fit):
     text = str("" if text is None else text).strip()
     imgs = [u for u in (imgs or []) if u]
     if imgs and not lim:
-        raise NanoodleError("this decision model can’t see images — pick one that can (e.g. PPLX Decider or Clef)")
+        raise NanoodleError("this decision model can’t see images — pick one that can (e.g. PPLX Decider or Clef)",
+                            code="unsupported-model-input")
     if lim and len(imgs) > lim["maxImages"]:
-        raise NanoodleError("this decision model takes at most %d images — unwire the extras" % lim["maxImages"])
+        raise NanoodleError("this decision model takes at most %d images — unwire the extras" % lim["maxImages"],
+                            code="unsupported-model-input")
     q = decide_question_for(mode, f, len(imgs))
     if not text and not imgs and not str(f.get("question") or "").strip():
-        raise NanoodleError("nothing to judge — wire text or an image into Decide")
+        raise NanoodleError("nothing to judge — wire text or an image into Decide", code="missing-input")
     sent = []
     if imgs:
         budget = int(lim["maxEncodedBytes"] * 0.95 // len(imgs))
@@ -240,13 +244,13 @@ def decide_run(f, model, text, imgs, lim, send, fit):
         probability = answer.get("noul") if isinstance(answer, dict) else None
         if (type(probability) not in (int, float) or not 0 <= probability <= 1
                 or answer.get("type") != "noul"):
-            raise NanoodleError("Decide needs a valid yes/no answer to select a branch")
+            raise NanoodleError("Decide needs a valid yes/no answer to select a branch", code="decide-branch")
     out = decide_outputs(mode, answer, q, imgs, j.get("usage"), model)
     if branching:
         branch = out["text"]
         out["decision"]["branch"] = branch
         out[branch] = text or branch
         return out
-    if mode == "yesno" and f.get("gate") in (True, "true") and out["decision"]["yes"] < 0.5:
+    if mode == "yesno" and is_true(f.get("gate")) and out["decision"]["yes"] < 0.5:
         raise DecideGateClosed(out["decision"], out)
     return out

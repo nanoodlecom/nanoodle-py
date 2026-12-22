@@ -2,7 +2,7 @@ import base64
 import json
 import unittest
 
-from nanoodle import RunError, Workflow
+from nanoodle import NanoodleError, Workflow
 from nanoodle.media import b64_image_mime
 from nanoodle.transport import HttpResponse
 
@@ -58,11 +58,11 @@ class VectorImageTest(unittest.TestCase):
                             ("ideogram/vector-other", {"vector_operation": "convert"})]:
             with self.subTest(model=model, opts=opts):
                 wf = self.workflow(model=model, options=opts, prompt=" ")
-                with self.assertRaisesRegex(RunError, "no edit instruction"):
+                with self.assertRaisesRegex(NanoodleError, "no edit instruction"):
                     wf.run()
                 self.assertEqual(self.calls, [])
         self.workflow(model="upscaler", options={}).run()
-        with self.assertRaisesRegex(RunError, "no image input"):
+        with self.assertRaisesRegex(NanoodleError, "no image input"):
             self.workflow(options=OPTIONS, source=False).run()
         self.assertEqual(self.calls, [])
 

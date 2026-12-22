@@ -170,11 +170,11 @@ class MalformedNodeRecordTest(unittest.TestCase):
         ], "links": [
             {"from": {"node": 0, "port": "text"}, "to": {"node": 12, "port": "text"}},
         ]})
-        self.assertEqual(list(graph.nodes), [0, 12, 5.5])
-        self.assertEqual(graph.node(12).type, "tts")
+        self.assertEqual(list(graph.nodes), ["0", "12", "5.5"])   # ids are text, as in the saved links
+        self.assertEqual(graph.node("12").type, "tts")
         self.assertEqual(graph.links[0].to_port, "prompt")
-        self.assertEqual(graph.node(5.5).type, "decide")
-        self.assertTrue(graph.node(5.5).fields["branch"])
+        self.assertEqual(graph.node("5.5").type, "decide")
+        self.assertTrue(graph.node("5.5").fields["branch"])
         self.assertEqual(graph.warnings, [])
 
 

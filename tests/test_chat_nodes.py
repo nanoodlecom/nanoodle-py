@@ -7,7 +7,7 @@ import unittest
 from tests._util import FAST, MockedTest  # noqa: F401
 from tests.harness import chat_response
 
-from nanoodle import RunError, Workflow
+from nanoodle import NanoodleError, RunError, Workflow
 
 
 class LlmPayloadTest(MockedTest):
@@ -188,7 +188,7 @@ class LlmPayloadTest(MockedTest):
     def test_llm_missing_model_error(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "llm", "fields": {"prompt": "p"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("pick a model first", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
@@ -355,7 +355,7 @@ class VisionTest(MockedTest):
     def test_vision_without_image_errors(self):
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "vision", "fields": {"model": "m"}}]})
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("no image input", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])

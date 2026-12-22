@@ -94,19 +94,27 @@ def _effective_timeout(default, deadline=None):
     return min(default, rem)
 
 
+def _missing_tool(bin_name):
+    return NanoodleError(
+        "local media nodes need ffmpeg on PATH (not found: %s). "
+        "Install ffmpeg, or run this graph in the nanoodle browser app." % bin_name, code="missing-tool")
+
+
+def require_tool(bin_name):
+    if not shutil.which(bin_name):
+        raise _missing_tool(bin_name)
+
+
 def _run(bin_name, args, timeout=120, cancel_check=None, deadline=None,
          stdout_to=subprocess.PIPE):
     if cancel_check:
         cancel_check()
-    if not shutil.which(bin_name):
-        raise NanoodleError(
-            "local media nodes need ffmpeg on PATH (not found: %s). "
-            "Install ffmpeg, or run this graph in the nanoodle browser app." % bin_name)
+    require_tool(bin_name)
     eff = _effective_timeout(timeout, deadline)
     if eff <= 0:
         if cancel_check:
             cancel_check()
-        raise NanoodleError("%s timed out after %ss" % (bin_name, timeout))
+        raise NanoodleError("%s timed out after %ss" % (bin_name, timeout), code="timeout")
     try:
         # Use Popen so a mid-run cancel/deadline can kill the child promptly
         # instead of waiting for the full process timeout.
@@ -114,9 +122,7 @@ def _run(bin_name, args, timeout=120, cancel_check=None, deadline=None,
             [bin_name] + list(args),
             stdout=stdout_to, stderr=subprocess.PIPE)
     except FileNotFoundError:
-        raise NanoodleError(
-            "local media nodes need ffmpeg on PATH (not found: %s). "
-            "Install ffmpeg, or run this graph in the nanoodle browser app." % bin_name)
+        raise _missing_tool(bin_name) from None
     # From here the child exists, and this thread may be frozen at any moment
     # (daemon worker). The exit hook owns it until the finally below drops it.
     _track_child(p)
@@ -145,7 +151,7 @@ def _run(bin_name, args, timeout=120, cancel_check=None, deadline=None,
                         p.communicate(timeout=2)
                     except Exception:
                         pass
-                    raise NanoodleError("%s timed out after %ss" % (bin_name, timeout))
+                    raise NanoodleError("%s timed out after %ss" % (bin_name, timeout), code="timeout")
     finally:
         if p.poll() is None:
             p.kill()
@@ -156,7 +162,8 @@ def _run(bin_name, args, timeout=120, cancel_check=None, deadline=None,
         _forget_child(p)
     if p.returncode != 0:
         err = (stderr or b"").decode("utf-8", "replace").strip()
-        raise NanoodleError("%s failed (exit %s): %s" % (bin_name, p.returncode, err[-400:] or "no stderr"))
+        raise NanoodleError("%s failed (exit %s): %s" % (bin_name, p.returncode, err[-400:] or "no stderr"),
+                            code="media-failed")
     return stdout, (stderr or b"").decode("utf-8", "replace")
 
 

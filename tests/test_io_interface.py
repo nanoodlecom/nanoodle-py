@@ -47,7 +47,7 @@ class InputDerivationTest(unittest.TestCase):
         # supplied and the workflow would be unrunnable
         self.assertIn(("n1", "image"), specs)
         self.assertIn(("n1", "mask"), specs)
-        self.assertEqual(specs[("n1", "image")].label, "Image — brush the area to repaint")
+        self.assertEqual(specs[("n1", "image")].label, "Image — the picture to repaint")
         self.assertEqual(specs[("n1", "mask")].label, "Mask (white = repaint)")
 
     def test_inpaint_mask_input_when_image_wired(self):
@@ -282,7 +282,7 @@ class OutputDerivationTest(unittest.TestCase):
             {"id": "second", "type": "text", "name": "Other", "fields": {"text": "second"}},
         ]}, api_key="", http=tripwire_http)
         result = wf.run()
-        self.assertIn(7, result.outputs)
+        self.assertIn("7", result.outputs)
         self.assertEqual(result[7], "first")
         self.assertEqual(result["7"], "first")
         self.assertEqual(result[" OTHER "], "second")
@@ -290,7 +290,7 @@ class OutputDerivationTest(unittest.TestCase):
         self.assertNotIn("missing", result)
         with self.assertRaisesRegex(KeyError, "available: 7, Numeric, Other, second"):
             result["missing"]
-        self.assertIn("outputs=[7, 'Numeric', 'Other', 'second']", repr(result))
+        self.assertIn("outputs=['7', 'Numeric', 'Other', 'second']", repr(result))
 
     def test_authored_suffixes_and_case_variants_stay_addressable(self):
         wf = Workflow.from_dict({"nodes": [

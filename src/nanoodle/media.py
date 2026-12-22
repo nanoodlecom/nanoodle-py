@@ -53,13 +53,13 @@ def sniff_mime(data, default="application/octet-stream"):
         return "image/png"
     if data[:2] == b"\xff\xd8":
         return "image/jpeg"
-    if data[:6] in (b"GIF87a", b"GIF89a"):
+    if data[:4] == b"GIF8":
         return "image/gif"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return "audio/wav"
-    if data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+    if data[:3] == b"ID3" or (len(data) > 1 and data[0] == 0xff and data[1] & 0xe0 == 0xe0):
         return "audio/mpeg"
     if data[:4] == b"OggS":
         return "audio/ogg"

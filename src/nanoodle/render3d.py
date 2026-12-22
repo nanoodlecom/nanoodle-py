@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from .errors import NanoodleError
+from .fields import is_true
 from .local_media import _data_url_from_file, _run, _url_bytes
 
 _ASSETS = Path(__file__).with_name("render3d_assets")
@@ -28,7 +29,7 @@ def _playwright():
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as error:
-        raise NanoodleError(_INSTALL) from error
+        raise NanoodleError(_INSTALL, code="missing-tool") from error
     return sync_playwright()
 
 
@@ -36,7 +37,7 @@ def _browser(pw):
     path = (os.environ.get("NANOODLE_CHROME") or os.environ.get("CHROME_PATH")
             or pw.chromium.executable_path)
     if not os.path.isfile(path) or not os.access(path, os.X_OK):
-        raise NanoodleError(_INSTALL)
+        raise NanoodleError(_INSTALL, code="missing-tool")
     return path
 
 
@@ -57,7 +58,7 @@ def _plan(fields):
     for key, fallback in (("width", 800), ("height", 600)):
         size = math.floor(_number(fields.get(key), fallback) + 0.5)
         if not 16 <= size <= 2048:
-            raise NanoodleError("Render 3D needs dimensions from 16 to 2048 pixels")
+            raise NanoodleError("Render 3D needs dimensions from 16 to 2048 pixels", code="invalid-setting")
         scene[key] = size
     scene["background"] = fields.get("background") or "dark"
     if fields.get("clipAxis") in ("x", "y", "z"):
@@ -71,11 +72,12 @@ def _plan(fields):
     fps = math.floor(_number(fields.get("fps", 24), 0) + 0.5)
     duration = _number(fields.get("duration", 2), 0)
     if not 1 <= fps <= 60 or not .1 <= duration <= 10 or fps * duration < 1:
-        raise NanoodleError("Render 3D needs 1–60 fps, 0.1–10 seconds and at least one frame")
+        raise NanoodleError("Render 3D needs 1–60 fps, 0.1–10 seconds and at least one frame", code="invalid-setting")
     frames = math.floor(fps * duration + .5)
     width, height = scene["width"], scene["height"]
     if frames > 240 or width * height * frames > 200_000_000 or width % 2 or height % 2:
-        raise NanoodleError("Render 3D video needs even dimensions, at most 240 frames and 200 million pixels")
+        raise NanoodleError("Render 3D video needs even dimensions, at most 240 frames and 200 million pixels",
+                            code="invalid-setting")
     return scene, fps, duration, frames
 
 
@@ -83,7 +85,7 @@ def preflight(nodes):
     for node in nodes:
         _, fps, _, _ = _plan(node.fields)
         if fps and not shutil.which("ffmpeg"):
-            raise NanoodleError("Render 3D video needs ffmpeg on PATH")
+            raise NanoodleError("Render 3D video needs ffmpeg on PATH", code="missing-tool")
     with _playwright() as pw:
         _browser(pw)
 
@@ -124,7 +126,7 @@ def render(url, fields, *, fetcher, cancel_check, deadline):
     def remaining_ms():
         cancel_check()
         if time.monotonic() >= limit:
-            raise NanoodleError("Render 3D timed out")
+            raise NanoodleError("Render 3D timed out", code="timeout")
         return max(1, int((limit - time.monotonic()) * 1000))
 
     remaining_ms()
@@ -159,7 +161,7 @@ def render(url, fields, *, fetcher, cancel_check, deadline):
                         settings["azimuth"] += _number(fields.get("turntable"), 360) * t
                         if "animClip" in scene:
                             settings["animTime"] = duration * t
-                        if fields.get("clipSweep") in (True, "true"):
+                        if is_true(fields.get("clipSweep")):
                             settings["clipPos"] = 1.05 - 2.1 * t
                     png = page.evaluate("""fields => {
                         window.__render3d.apply(fields);
