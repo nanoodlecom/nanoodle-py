@@ -11,9 +11,11 @@ Command line
 - **A failed run prints and saves the outputs that finished**, also without `--json`. It used to print only the error.
 - **`@file` is read by the kind of the input**, not by the file's name. `prompt.png` for a text input is text. `@@` starts a value with a literal `@`.
 - `--json` always prints one report with the same keys, also for a run that never started: new are `contract`, `runError`, `warnings`, and `code` and `nodeId` in `errors`. `node_id` stays. A refused run names the step in `errors`.
+- **File names keep up to 100 characters of an output's name.** Names that Windows reserves for devices, such as `con`, get a leading `_` on every system.
+- A closed or full stdout or stderr no longer ends a run. When the report on stdout is lost, the files are still saved and the exit code is 1.
 - An output that could not be saved is an error with the code `output-save-failed` and the result's URL, which can be a signed link. stderr does not show the link.
 - `--submit-timeout-ms 0` means no limit.
-- Ctrl-C and SIGTERM save finished outputs and print the normal report. The job ID of a video, 3D or music step is printed as soon as it is known, also with `--json`.
+- Ctrl-C, SIGTERM, SIGHUP and SIGQUIT save finished outputs and print the normal report. A SIGHUP that was ignored at the start, as with `nohup`, stays ignored. Hosted results get 5 more seconds; the link of one that did not arrive is in the report. A second Ctrl-C does not wait for them. The job ID of a video, 3D or music step is printed as soon as it is known, also with `--json`.
 
 Errors
 - **A missing model, prompt or media, or a bad `extraJson`, raises `NanoodleError` before the run starts.** It used to raise `RunError`. Code that reads `error.result` must catch `RunError` first: a plain `NanoodleError` has no `.result`.
@@ -22,9 +24,13 @@ Running
 - **The IDs of steps are always text**, also when the graph file has them as numbers: use `result.nodes["3"]`, not `result.nodes[3]`.
 - **An empty chat answer is a result.** It used to be an error.
 - **At most 32 steps work at once.** Pass `max_concurrency` to `run()` to change it.
-- **A run that is certain to fail stops before anything is billed**: a step with no model, a Choice without options, a list given as text, a missing ffmpeg or Chromium, an unusable `--out` folder. Steps behind a gate or branch, or with `onError: "skip"`, are not checked in advance.
+- **A run that is certain to fail stops before anything is billed**: a step with no model, a Choice without options, a list given as text, a missing ffmpeg or Chromium, an unusable `--out` folder, a saved custom endpoint address that is blank or not allowed, a saved clip that is too large to send or that Clean voice cannot use. Steps behind a gate or branch, or with `onError: "skip"`, are not checked in advance.
 - **`cost_exact` is `False` only when a request that can bill was sent and no price came back.** A custom endpoint is not NanoGPT spending, so it never makes the total inexact.
-- **A slow answer is waited for up to 30 minutes.** Set `timeouts={"submit": seconds}` to change it. A request that can bill is still never sent twice.
+- **A slow answer is waited for up to 30 minutes.** Set `timeouts={"submit": seconds}` to change it. A request that can bill is never sent twice. The one exception is an avatar track that is refused because of its length or size, and only when the refusal names no price and no job and came without a redirect.
+- **An API key with a line break or a character outside ASCII is refused with the code `auth`, and a base URL that is not http(s) or holds a login with `invalid-setting`**, before the run and without printing them. Spaces around both are removed.
+- A download that gets no data for five minutes fails. It may take as long as it needs otherwise.
+- A step that was stopped or ran out of time never sends its paid request later, not even when it was still connecting, was redirected, or was waiting for an x402 deposit. The timeout `redeem` has no effect any more.
+- A Decide answer without the value that its mode reads fails with the code `empty-result`. It used to become a verdict such as "no" or a score of 1.
 - **The API key never follows a redirect to another host.** Such a request fails with the code `redirect`. Links from a custom endpoint are never fetched with the key.
 - **A picture, portrait or sound wired to a model that the catalog says cannot take it is refused before paying.** Extra references that a video model has no place for are left out, with an entry in `result.notices`.
 - Without a catalog, `resolution` is not sent for video. Pass the model list to send it.
@@ -34,10 +40,11 @@ Running
 
 - Image variations are cut to the model's `max_output_images`, and pictures past its `max_input_images` are not sent, when the catalog is there.
 - Clean voice no longer measures its source. Without a stated length its estimate is for 60 seconds.
-- A wired number that cannot be read is an error with the code `invalid-input`. It used to be left out.
-- A wire that brings nothing leaves the setting stored under it, read as if there were no wire.
+- A wired number that cannot be read is an error with the code `invalid-setting`. It used to be left out.
+- A wire that brings nothing leaves the setting stored under it, read as if there were no wire. An empty system message then has its usual default.
+- Text that is neither a link nor a file is refused with the code `invalid-input` when it arrives at an input for media.
 - A list of pictures can be wired to any picture input. Edit sends them all, other steps use the first.
-- Only the main output decides whether a paid step worked. An extra picture or companion file that cannot be fetched is left out, with an `output-dropped` entry in `result.notices`.
+- Only the main output decides whether a paid step worked. A companion file or one of several pictures that cannot be fetched is left out, with an entry in `result.notices` that has the code `download` and the link in `url`. When the chosen picture is lost, the first that arrived takes its place. The link of a lost main output is in `url` of its entry in `result.errors`. These links may be signed, so no message shows them.
 - The time limit of a paid request covers its whole answer, not each part of it.
 
 Your own `http=` transport
@@ -47,6 +54,7 @@ Your own `http=` transport
 x402
 - **An error answer after a deposit was sent has the code `x402`, and the step never asks for a second deposit.** Without a price in the answer, `cost_exact` is `False`. An invoice that was not paid is free and leaves it `True`.
 - Asking for the result of a paid deposit has the time limit of a submit, and is repeated after a passing error until the invoice expires.
+- The failed step's entry in `result.errors` names the payment in `payment_id`. An invoice whose result nobody could collect is refused before the wallet is asked.
 
 Loading
 - A setting is addressed by its step and field, such as `n3.size`. The bare name of a step with one setting is no longer accepted.
@@ -69,10 +77,10 @@ Loading
 ### Fixed
 - An interim answer such as `103 Early Hints` was taken for the answer to a request.
 - Ctrl-C keeps the outputs, cost and job IDs so far, also when it is pressed twice. A price that arrives while a run is being stopped is counted.
-- A paid request that broke off while it was sent, or after a redirect, counts as perhaps billed. A price on a redirect answer is counted.
+- A paid request that broke off while it was sent, or after a redirect, counts as perhaps billed. A price on a redirect answer is counted, and so is one in the headers of an answer whose body never ends. A request that was still connecting when the run stopped has cost nothing.
 - Links, answers and text that cannot be read fail the step with a code instead of a raw Python exception.
 - The CLI prints text that the terminal's encoding does not have, and its reports never hold `Infinity` or `NaN`.
-- Files get at most 80 characters of an output's name.
+- Soundtrack kept all but the last picture of some streamed clips with ffmpeg before version 7.
 - A `Workflow` can be used by several threads from the start, and a run goes on when the system has no more threads to give.
 - Idle connections are closed after a while, whichever host they lead to.
 - Video steps work when the path of the temporary folder has a `%` in it.
