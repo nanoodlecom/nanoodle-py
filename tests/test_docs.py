@@ -456,15 +456,13 @@ class PlacesTest(DocsTest):
                     self.assertIn(file, found, "%s: %s" % (doc, target))
 
     def test_an_installed_wheel_has_them(self):
-        """CI installs the wheel before it runs the tests."""
-        try:
-            installed = importlib.metadata.distribution("nanoodle")
-        except importlib.metadata.PackageNotFoundError:
-            self.skipTest("nanoodle is not installed")
-        files = {str(f).replace(os.sep, "/") for f in installed.files or ()}
-        if installed.version != nanoodle.__version__ or "nanoodle/workflow.py" not in files:
-            self.skipTest("another version or an editable installation")
-        self.assertEqual(set(shipped().values()) - files, set())
+        """A build leaves metadata in src/ as well, so look for the installation that has the modules."""
+        for found in importlib.metadata.distributions(name="nanoodle"):
+            files = {str(f).replace(os.sep, "/") for f in found.files or ()}
+            if found.version == nanoodle.__version__ and "nanoodle/workflow.py" in files:
+                self.assertEqual(set(shipped().values()) - files, set())
+                return
+        self.skipTest("this version is not installed from a wheel")
 
     def test_help_names_the_folder(self):
         folder = re.search(r"^Docs: (.+?) and https://", self.cli("--help"), re.M)[1]
@@ -476,6 +474,13 @@ class PlacesTest(DocsTest):
         self.assertEqual(read("CLAUDE.md").strip(), "@AGENTS.md")
         for path in re.findall(r"`((?:src|docs|tests|scripts|conformance)/[\w./-]+)`", text):
             self.assertTrue((ROOT / path).exists(), path)
+
+    def test_the_documented_kit_command_tests_this_checkout(self):
+        """The kit runs elsewhere, and makes only words with a slash or a dot absolute. With
+        PYTHONPATH=src it would test whichever nanoodle is installed."""
+        for doc in ("AGENTS.md", "docs/DESIGN.md"):
+            found = re.findall(r'--cmd "PYTHONPATH=(\S+) python', read(doc))
+            self.assertEqual(set(found), {"./src"}, doc)
 
     def test_design_names_every_module(self):
         listed = re.findall(r"`((?:cli/)?\w+\.py)`", read("docs/DESIGN.md").split("## Modules")[1].split("\n## ")[0])

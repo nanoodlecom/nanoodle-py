@@ -34,8 +34,8 @@ Python 3.11 or newer. For all tests also `ffmpeg` and `ffprobe` with an H.264 en
 python -m pip install -e .
 python -m unittest discover -s tests -t .
 python -m unittest tests.test_cli                     # one file
-node conformance/run.mjs --cmd "PYTHONPATH=src python -m nanoodle"
-node conformance/run.mjs --cmd "PYTHONPATH=src python -m nanoodle" --filter smoke/
+node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle"
+node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle" --filter smoke/
 node conformance/sync.mjs --check                     # are the shared copies unchanged
 ```
 

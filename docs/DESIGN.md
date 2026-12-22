@@ -174,7 +174,7 @@ The specs, `conformance/nodes.json` and the cases are shared, so the step begins
 5. `requirements.py`: `_MEDIA` for ports that must be there, `_LOCAL_CHECKS` for settings that cannot work, `_FFMPEG_TOOLS` for programs. These checks run before anything is paid for.
 6. A function in `engine.py` or in the file of its kind, and its entry in `_EXECUTORS` in `engine.py`.
 7. When it costs money: `PRICE_KIND` in `estimate.py`, and the price rules if they are new.
-8. `node conformance/run.mjs --cmd "PYTHONPATH=src python -m nanoodle"` until it passes.
+8. `node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle"` until it passes.
 9. A test in `tests/` and a line in the [changelog](https://github.com/nanoodlecom/nanoodle-py/blob/main/CHANGELOG.md).
 
 A local step that writes text in capitals would need just this:
