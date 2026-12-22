@@ -1,13 +1,12 @@
-# Read and edit a nanoodle workflow file
+# The workflow file
 
-A saved workflow is a JSON object. Each node does one job. A link takes a
-value from one node and supplies it to another. The editor's **Save** button
-stores the steps, their settings and layout. Save generated results separately.
+A nanoodle workflow is one JSON object: a list of steps (`nodes`) and a list of wires (`links`). The [editor](https://nanoodle.com) saves it as `noodle-graph.json`. The JavaScript, Python and Rust executors read the same file.
+
+This page describes the file. The other shared pages are [inputs, settings and outputs](SPEC-io.md), [how a run works](SPEC-engine.md) and [the command line and its report](SPEC-report.md). They are identical in all three repositories.
 
 ## A complete local example
 
-[Download greeting.json](https://nanoodle.com/guide/greeting.json) or copy
-this block into a file with that name. It needs no key or model.
+Save this as `greeting.json`, or [download it](https://nanoodle.com/guide/greeting.json). It needs no key and calls no model.
 
 ```json
 {
@@ -26,147 +25,180 @@ this block into a file with that name. It needs no key or model.
 }
 ```
 
-1. Node `n1` supplies `Hello` and `n2` supplies `world!`.
-2. Link `l1` sends the first value to input `a` on `n3`. Link `l2` sends the other to `b`.
-3. Join inserts a comma and a space. The named output `Greeting` reads `Hello, world!`.
+Two Text steps feed a Join step. Join puts `sep` between the two values. The output is called `Greeting` and reads `Hello, world!`.
 
-Change `n2`'s text to `reader!` to get `Hello, reader!`. Try an empty
-separator (`"sep": ""`) or a line break (`"sep": "\n"`). Omitting `sep`
-uses one space. [Change these values for one run](SPEC-io.md) or
-[open the example in the editor](https://nanoodle.com/guide/graph-format).
+## File shape
 
-## What the loader reads
+| Key | Read by the executors | Rules |
+| --- | --- | --- |
+| `nodes` | yes | Required list. An empty list is a valid, empty workflow. |
+| `links` | yes | List of wires. Missing or `null` means none. Anything else that is not a list is refused. |
+| `v`, `nid`, `lid`, `view`, `sizes` | no | Written by the editor: format version, id counters, canvas position and card sizes. |
 
-- **Steps.** Supply a `nodes` array. Each node needs an `id` and a `type`.
-  Use unique, non-empty string IDs. The loader converts finite numeric IDs
-  to strings. Use `fields` for settings and `name` for an optional display name.
-- **Wires.** Use `links` for connections. Each end identifies a `node` by ID
-  and a `port` by name. Omit `links` for independent steps. Two unconditional
-  sources cannot both feed the same input. A wire to a field such as `prompt`
-  overrides its typed value during the run.
-- **Layout.** Use `v: 1` for the current file format. `x`, `y`, `w` and
-  `sizes` store the position and dimensions of a card. `view` stores the
-  canvas position and zoom. `nid` and `lid` help the editor assign new IDs.
-  A runner can execute a graph without these layout fields or counters.
-- **Files.** A saved file can include private uploads as `data:` URLs.
-  A shared link may leave those inputs blank. Supply missing media explicitly
-  before running. Python resolves built-in `examples/` media paths against
-  `https://nanoodle.com/`. For your own files, use the runner's
-  file inputs. A bare local path in a saved media field can be cleared on load.
+The file is UTF-8 JSON. A byte-order mark is accepted. `NaN` and `Infinity` are not JSON and are refused.
 
-Inspect before you run. A malformed node can stop loading. Unknown node
-types, missing endpoints and undeclared ports can instead appear as warnings
-on a loaded workflow. Fix these problems before calling a model. The runner
-rejects invalid wiring before executing the graph. For an old `draw` step,
-choose `image` to generate a new picture or `edit` to modify an existing one.
+A graph wrapped in another object is refused. It is never run as an empty success.
 
-Older `audio` nodes load as `tts`. A legacy `text` input on `music` or `tts`
-maps to `prompt`. A `decide-branch` node loads as `decide` with branching
-enabled. The selected `yes` or `no` port passes the original input text or,
-when absent, the answer. The other route stays inactive.
+### A step
+
+| Key | Rules |
+| --- | --- |
+| `id` | Required. Non-empty text, unique in the file. A finite number is read as text, so `1` and `"1"` are the same id. Case and spaces count. |
+| `type` | Required. One of the [types below](#node-types-and-ports), with exactly this spelling. |
+| `name` | Optional. The name people see, and the key of the step's input or output. A number is read as text. Other values and blank names are ignored. |
+| `fields` | Optional object with the step's settings. A list or text is refused. |
+| `x`, `y`, `w` | Ignored. Position and width in the editor. |
+
+### Fields that every step accepts
+
+| Field | Effect |
+| --- | --- |
+| `optional` | `true` or `"true"`: the step's input may be left out. The step then passes on nothing. |
+| `locked` | `true` or `"true"`: callers cannot change the step's inputs or settings. Wires still work. |
+| `timeoutMs` | Time limit of this step in milliseconds. `0` or blank is no limit. See [time limits](SPEC-engine.md#time-limits). |
+| `onError` | `"skip"`: a failure of this step does not stop the steps after it. See [failures](SPEC-engine.md#failures). |
+
+### A wire
+
+A wire goes from an output port to an input port:
+
+```text
+{"from": {"node": "n1", "port": "text"}, "to": {"node": "n3", "port": "a"}}
+```
+
+- `id` is optional and ignored.
+- The target can be an input port or a field. A wire into a field replaces the saved value for the run. A blank value that arrives by wire counts as blank. The saved value does not come back. When the wire brings nothing at all, because its step was skipped, the saved value is read as if there were no wire. One that cannot be read then counts as unset.
+- One input takes one wire. Two wires into one input are refused when both are sure to deliver. They are allowed when a [route or gate](SPEC-engine.md#gates-and-routes) can switch one of them off, or when a source port can stay empty.
+- `onError` and `branch` cannot be wired.
+
+### Files in the graph
+
+A field that holds a picture, sound, video or 3D file takes a `data:` URL or an `http(s)` URL.
+
+- A path such as `examples/fox.png` is read as `https://nanoodle.com/examples/fox.png`.
+- Anything else, such as a local path or a note, is emptied on load with the warning `media-placeholder`. Leave the field `""` and supply the file when you run.
+- A saved graph can contain private files as `data:` URLs. Look before you share it.
+
+## What the loader refuses
+
+These end with exit code 1 and one of these [codes](SPEC-report.md#error-codes).
+
+| Problem | Code |
+| --- | --- |
+| No such file | `file-not-found` |
+| A folder, or no permission to read | `file-unreadable` |
+| Not JSON, or not UTF-8 | `invalid-json` |
+| No `nodes` list, `links` that is not a list, two steps with one id, a damaged share link | `invalid-graph` |
+| A step without a usable `id` or `type`, or with `fields` that is not an object | `invalid-node-record` |
+
+These problems are warnings on load, so that you can inspect and repair the file. A run is refused with the same code.
+
+| Problem | Code |
+| --- | --- |
+| Unknown type | `unknown-node-type` |
+| The wires form a loop | `cycle` |
+| A wire to or from a step that does not exist | `missing-wire-node` |
+| A wire from a port that the type does not have | `invalid-source-port` |
+| A wire to a port that the type does not have | `invalid-target-port` |
+| A wire that only the editor can use (`llm.video`), or into `onError` or `branch` | `unsupported-target-port` |
+| Two wires that are sure to compete for one input | `competing-input-wires` |
+
+## Older files
+
+| In the file | Read as |
+| --- | --- |
+| type `audio` | `tts` |
+| type `decide-branch` | `decide` with `branch: true` |
+| port `text` on `music` and `tts` | `prompt` |
+| `vid1…` on `combine` | the same as `clip1…` |
+| type `draw` | unknown. Use `image` or `edit`. |
+
+## Share links
+
+The CLI and the library accept a nanoodle link in place of a file.
+
+| Link | What happens |
+| --- | --- |
+| `…#g=`, `…#j=` | The graph is in the link. It is decoded offline. The part from `#` on is enough. |
+| `…#a=` | A shared app. The graph inside it is used. |
+| `…#ga=` | Internal editor format. Refused. |
+| any other web address | A short link. Its redirects are followed without your key until one contains a graph. |
+
+A damaged link opens when the steps can still be read, with the warning `share-link-recovered`. Otherwise the code is `invalid-graph`. Following a short link makes your computer request the address that the link names, so do not do it for links from strangers.
 
 ## Node types and ports
 
-Use the first column for `type`. The port columns list the names you can
-put in links. Each wire carries text, an image, audio, video or a 3D model.
-A port name can differ from its kind. For example, the output named `model`
-on `mupload` carries `model3d` data. Numbered inputs grow as you connect
-more files. For example, `clip1…` means `clip1`, `clip2` and so on. Use
-one numbering scheme per step. `vid1…` is the older spelling for Combine
-videos. A model or run may return only some of the listed outputs.
+[`conformance/nodes.json`](../conformance/nodes.json) has the same facts for programs, with defaults and limits. A test keeps the two equal.
+
+How to read the tables:
+
+- `img1…` stands for `img1`, `img2`, `img3` and so on. The number decides the order. Gaps are fine. The number may be missing for the first one (`img`).
+- `image2…` starts at 2. The first port is `image`.
+- Every name under **Fields** can also be the target of a wire, except `branch` and `keyframeTime`, which are only read from the file.
+- A model may return fewer files than there are output ports.
+- **Needs** says what must be wired or filled in. A run without it is refused with `missing-input`.
 
 ### Local steps
 
-Local steps need no model credit. A renderer, source file or decoder may
-still need to download. See [the runner requirements](SPEC-engine.md#local-media).
+These run on your computer and cost nothing. Some need [another program](SPEC-engine.md#programs-that-local-steps-need).
 
-| Type | Name | Input ports | Output ports | Common fields |
-| --- | --- | --- | --- | --- |
-| `text` | Text | — | text | text |
-| `choice` | Choice | — | text | options (one per line), selected |
-| `join` | Join | a, b | text | sep |
-| `upload` | Image input | — | image | image |
-| `aupload` | Audio input | — | audio | audio |
-| `vupload` | Video input | — | video | video |
-| `mupload` | 3D input | — | model | model |
-| `resize` | Resize / crop | image | image | mode, width, height |
-| `composite` | Composite images | image, image2… | image | layout, gap, background |
-| `depthshift` | Depth Shift | image, depth | video | shiftX, shiftY, frames, fps |
-| `vframes` | Video → frames | video | frame1…frame48 | frames (1–48), gap, dir, startSec, endSec, stride |
-| `combine` | Combine videos | clip1…, vid1… | video | dedup |
-| `soundtrack` | Soundtrack | video, audio | video | loop |
-| `trim` | Trim audio | audio | audio | start, length |
-| `extractaudio` | Extract audio | video | audio | start, length |
-| `slice-3d` | Slice 3D | model, paletteImage | sheet, layout, image | preset, clip, frames, slices, resolution, palette, outline, upAxis |
-| `sprite-stack-render` | Sprite stack render | sheet | image, video | yaw, pitch, spacing, scale, turntable, duration, fps |
-| `render3d` | Render 3D | model | image, video | mode, width, height, azimuth, elevation, distance, turntable, duration, fps |
-| `comment` | Comment | — | — | text, color |
+| Type | Title | Input ports | Output ports | Fields | Needs |
+| --- | --- | --- | --- | --- | --- |
+| `text` | Text | — | text | text | text |
+| `choice` | Choice | — | text | options, selected | one option |
+| `join` | Join | a, b | text | sep | — |
+| `upload` | Image input | — | image | image | image |
+| `aupload` | Audio input | — | audio | audio | audio |
+| `vupload` | Video input | — | video | video | video |
+| `mupload` | 3D input | — | model | model | model |
+| `resize` | Resize / crop | image | image | mode, width, height | image |
+| `vframes` | Video → frames | video | frame1…frame48 | frames, gap, dir, startSec, endSec, stride | video |
+| `combine` | Combine videos | clip1…, vid1… | video | dedup | two clips |
+| `soundtrack` | Soundtrack | video, audio | video | loop | video, audio |
+| `trim` | Trim audio | audio | audio | start, length | audio |
+| `extractaudio` | Extract audio | video | audio | start, length | video |
+| `slice-3d` | Slice 3D | model, paletteImage | sheet, layout, image | preset, clip, frames, slices, resolution, palette, outline, upAxis | model |
+| `sprite-stack-render` | Sprite stack render | sheet | image, video | yaw, pitch, spacing, scale, turntable, duration, fps, yawStart, yawEnd | sheet |
+| `render3d` | Render 3D | model | image, video | mode, width, height, background, azimuth, elevation, distance, turntable, duration, fps, clipAxis, clipPos, clipSweep, explode, isolate, animClip, animTime | model |
+| `composite` | Composite images | image, image2… | image | layout, gap, background | two pictures |
+| `depthshift` | Depth Shift | image, depth | video | shiftX, shiftY, frames, fps | image, depth |
+| `comment` | Comment | — | — | — | — |
 
-For the [walking fox](https://nanoodle.com/guide/examples/slice-3d), wire
-`mupload.model` to `slice-3d.model` and `slice-3d.sheet` to
-`sprite-stack-render.sheet`. Look for a preview image and a video on the
-last step. Render 3D instead takes the original model and draws a still or
-video directly.
-
-For [four stills from a video](https://nanoodle.com/#library=inspect-four-frames),
-connect `vupload.video` to `vframes.video`. Ask for four frames. A short
-range may yield fewer. A saved wire to a higher frame raises the requested
-count up to the limit of 48.
+A comment never runs. The editor does not have `composite` and `depthshift`.
 
 ### Model calls
 
-These steps can spend NanoGPT credit. Check the selected model, the
-data it will receive and the available input roles. For example, an
-audio-driven avatar model may accept a voice clip alone. Another model
-needs both a portrait and a voice clip.
+These call NanoGPT and can cost money. Except for `model3d` and `cleanvoice`, each needs a `model`.
 
-| Type | Name | Input ports | Output ports | Common fields |
-| --- | --- | --- | --- | --- |
-| `llm` | LLM | audio, img1… | text | model, system, prompt, temperature, maxTokens, format, reasoningEffort, showThinking |
-| `vision` | Vision | image | text | model, q |
-| `decide` | Decide | text, img1… | text, image, decision, yes, no | model, mode, question, options, levels, gate, branch |
-| `image` | Image | — | image, images | model, prompt, size, variations, seed, customCivitaiAir, negativePrompt, modelOpts |
-| `edit` | Edit | image, image2… | image, images, layers | model, prompt, size, seed, modelOpts |
-| `inpaint` | Inpaint | image, mask | image, images, layers | model, prompt, size, seed, modelOpts |
-| `tvideo` | Text→Video | ref1… | video, matte, cutout, assets | model, prompt, duration, aspect, resolution, modelOpts |
-| `ivideo` | Image→Video | image, endframe | video, matte, cutout, assets | model, prompt, duration, aspect, resolution, modelOpts |
-| `vedit` | Video edit | video, image, keyframe, background, ref1… | video, matte, cutout, assets | model, prompt, duration, resolution, keyframeTime, modelOpts |
-| `lipsync` | Avatar / lipsync | image, audio | video | model, prompt, resolution, modelOpts |
-| `model3d` | 3D model | image, model | model, model2…, depth, normals, mask, points, assets | model, prompt, modelOpts |
-| `music` | Music | — | audio | model, prompt, lyrics, instrumental, duration, negative_prompt, seed, extraJson |
-| `remix` | Remix audio | audio | audio | model, prompt, lyrics, duration, extraJson |
-| `tts` | Speech | — | audio | model, prompt, voice, speed, instructions, extraJson |
-| `transcribe` | Transcribe | audio | text | model, language |
-| `cleanvoice` | Clean voice | audio, video | audio | model, url |
+| Type | Title | Input ports | Output ports | Fields | Needs |
+| --- | --- | --- | --- | --- | --- |
+| `llm` | LLM | img1…, audio | text | model, prompt, system, temperature, maxTokens, format, reasoningEffort, showThinking | prompt |
+| `vision` | Vision | image | text | model, q | image |
+| `decide` | Decide | text, img1… | text, image, yes, no, decision | model, mode, question, options, levels, gate, branch | see [Decide](SPEC-engine.md#decide) |
+| `image` | Image | — | image, images | model, prompt, size, variations, seed, sel, aspect, negativePrompt, customCivitaiAir, loraUrl, loraStrength, loras, modelOpts | prompt |
+| `edit` | Edit | image, image2… | image, images, layers | model, prompt, size, seed, aspect, negativePrompt, customCivitaiAir, loraUrl, loraStrength, loras, modelOpts | image, and a prompt for most models |
+| `inpaint` | Inpaint | image, mask | image, images, layers | model, prompt, image, mask, size, seed, aspect, negativePrompt, customCivitaiAir, loraUrl, loraStrength, loras, modelOpts | image, mask, prompt |
+| `tvideo` | Text→Video | ref1… | video, matte, cutout, assets | model, prompt, duration, aspect, resolution, loraUrl, loraStrength, loras, modelOpts | prompt |
+| `ivideo` | Image→Video | image, endframe | video, matte, cutout, assets | model, prompt, duration, aspect, resolution, loraUrl, loraStrength, loras, modelOpts | image |
+| `vedit` | Video edit | video, image, keyframe, background, ref1… | video, matte, cutout, assets | model, prompt, duration, aspect, resolution, keyframeTime, loraUrl, loraStrength, loras, modelOpts | video |
+| `lipsync` | Avatar / lipsync | image, audio | video | model, prompt, duration, aspect, resolution, modelOpts | audio, and image unless the catalog says otherwise |
+| `model3d` | 3D model | image, image2…, model | model, model2…, depth, normals, mask, points, assets | model, prompt, image, modelOpts | what the model takes: image, prompt or model |
+| `music` | Music | — | audio | model, prompt, lyrics, instrumental, duration, negative_prompt, seed, response_format, extraJson | prompt |
+| `remix` | Remix audio | audio | audio | model, prompt, lyrics, duration, response_format, extraJson | audio, prompt |
+| `tts` | Speech | — | audio | model, prompt, voice, speed, instructions, response_format, extraJson | prompt |
+| `transcribe` | Transcribe | audio | text | model, language | audio |
+| `cleanvoice` | Clean voice | audio, video | audio | model, url | audio, video or url |
 
-- A wire into `llm.video` requires the browser editor or player. The
-  library can load the file and reports the unsupported wire before running.
-- A Choice feeding `model` selects a model ID. A 3D asset feeding the
-  `model` port on `model3d` supplies an existing mesh for processing.
-  Wire more views of the object to `image2`, `image3` and so on. They go
-  out as one list when the catalog says the model takes one; otherwise only
-  the first image is sent and the run says so.
-- For a video edit, an image reference, character, background and timed
-  keyframe have different roles. Connect the matching input. A `keyframe`
-  uses `keyframeTime` in seconds. [Try the train example](https://nanoodle.com/#field=gingerbread-train).
-- `assets`, `matte`, `cutout`, additional images and other secondary outputs
-  depend on the response. A 3D job can include extra models named `model2`,
-  `model3` and so on. Check what the step actually returned.
+- `llm` also has an input port `video`. Only the editor can use it. The executors warn on load and refuse to run it.
+- On `model3d`, a text wire into `model` picks the model. A 3D wire into `model` supplies a mesh to work on.
+- `assets` is JSON text that lists every companion file with its label, link and kind.
 
 ### Custom service
 
-This step calls the workflow's own URL. Review the destination, the data
-and any service charges before running. Its mode selects the output port.
-Keep credentials out of files and links you share.
+This step posts to the URL in the graph. The provider key is never sent there. See [custom endpoints](SPEC-engine.md#custom-endpoints).
 
-| Type | Name | Input ports | Output ports | Common fields |
-| --- | --- | --- | --- | --- |
-| `endpoint` | Custom endpoint | text, image, audio, video, url, mode | text, image, images, video, audio | url, mode, model, prompt, system, auth, size |
+| Type | Title | Input ports | Output ports | Fields | Needs |
+| --- | --- | --- | --- | --- | --- |
+| `endpoint` | Custom endpoint | text, image, audio, video | text, image, images, video, audio | url, mode, model, prompt, system, auth, size | prompt or text |
 
-## Try a model workflow
-
-The [poster workflow](https://github.com/nanoodlecom/nanoodle-js/blob/main/templates/starter-graph.json)
-uses two model calls. Follow `n1.text` to `n2.prompt` and the language
-model's response to `n3.prompt`. Inspect the current model IDs and input
-values before running. See [inputs and outputs](SPEC-io.md) and
-[how the runner executes a workflow](SPEC-engine.md).
+`mode` decides which output port is filled.

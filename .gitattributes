@@ -1,3 +1,7 @@
 # Keep the vendored Three.js modules identical to the browser renderer.
 src/nanoodle/render3d_assets/three.module.js linguist-vendored whitespace=-space-before-tab
 src/nanoodle/render3d_assets/addons/** linguist-vendored whitespace=-space-before-tab
+# Checked by hash in every executor's repo, so git must not change line endings.
+conformance/** -text
+docs/SPEC-*.md -text
+docs/report.schema.json -text
