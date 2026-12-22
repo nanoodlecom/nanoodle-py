@@ -336,6 +336,11 @@ def _print_job_notes(result):
                   "finish and bill" % (node_id, record.run_id), file=sys.stderr)
 
 
+def _base_url(args):
+    """The --base-url flag, then $NANOGPT_BASE_URL, then NanoGPT. A blank one counts as not given."""
+    return (args.base_url or "").strip() or os.environ.get("NANOGPT_BASE_URL", "").strip() or "https://nano-gpt.com"
+
+
 def cmd_run(args):
     # --pay = accountless x402: the key is deliberately dropped (api_key="" stays
     # explicitly keyless — None would fall back to $NANOGPT_API_KEY and charge an account).
@@ -345,7 +350,7 @@ def cmd_run(args):
                            api_key="" if pay else args.api_key,
                            catalog=_video_catalog(args),
                            payment=_pay_printer if pay else None,
-                           base_url=args.base_url or "https://nano-gpt.com")
+                           base_url=_base_url(args))
         inputs = _parse_kv(args.input, "input")
         settings = _parse_kv(args.set, "set") or None
         steps = select_steps(wf.graph, getattr(args, "save_step", None))

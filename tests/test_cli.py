@@ -909,5 +909,20 @@ class PreRunFailureJsonTest(MockedTest):
         self.assertIn("error: missing required input: Answer", err)
 
 
+class CliBaseUrlTest(MockedTest):
+    def test_the_flag_wins_over_the_environment_and_blanks_do_not_count(self):
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("ok"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "g.json")
+            with open(path, "w") as f:
+                json.dump({"nodes": [{"id": "n", "type": "llm", "fields": {"model": "m", "prompt": "p"}}]}, f)
+            base = self.mock.base_url
+            for env, flag in ((base, []), (base, ["--base-url", " "]), ("http://127.0.0.1:1", ["--base-url", base])):
+                with unittest.mock.patch.dict(os.environ, {"NANOGPT_BASE_URL": env}):
+                    code, _out, err = run_cli(["run", path, "--api-key", "k", *flag])
+                self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.mock.requests), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
