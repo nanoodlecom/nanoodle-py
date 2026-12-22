@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import time
 
 from .errors import NanoodleError
@@ -35,6 +36,9 @@ def _browser(pw):
     path = (os.environ.get("NANOODLE_CHROME") or os.environ.get("CHROME_PATH")
             or pw.chromium.executable_path)
     if not os.path.isfile(path) or not os.access(path, os.X_OK):
+        found = [shutil.which(name) for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable")]
+        path = next(filter(None, found), None)
+    if path is None:
         raise NanoodleError(_INSTALL, code="missing-tool")
     return path
 

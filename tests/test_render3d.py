@@ -1,11 +1,12 @@
 """Local Render 3D. No provider, public server or model generation."""
 import io
 import os
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from nanoodle import NanoodleError, Workflow, media_from_file
-from nanoodle.render3d import _check_model, _serve_asset, render_plan
+from nanoodle.render3d import _browser, _check_model, _serve_asset, render_plan
 from tests import fixture
 from tests._util import tripwire_http
 
@@ -36,6 +37,20 @@ class Render3DTest(unittest.TestCase):
         with patch("shutil.which", return_value=None):
             with self.assertRaisesRegex(NanoodleError, "ffmpeg"):
                 workflow(paid=True).run(settings={"r.mode": "video"})
+
+    def test_chromium_on_the_path_is_found(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = os.path.join(folder, "google-chrome")
+            with open(program, "w", encoding="utf-8") as file:
+                file.write("#!/bin/sh\n")
+            os.chmod(program, 0o755)
+            with patch.dict(os.environ, {"PATH": folder}):
+                os.environ.pop("NANOODLE_CHROME", None)
+                os.environ.pop("CHROME_PATH", None)
+                self.assertEqual(_browser(Mock(chromium=Mock(executable_path="/none"))), program)
+                os.environ["PATH"] = os.path.join(folder, "empty")
+                with self.assertRaises(NanoodleError):
+                    _browser(Mock(chromium=Mock(executable_path="/none")))
 
     def test_only_scene_code_uses_playwright_routes(self):
         # The GLB must stay off Playwright's base64 control channel. Combined

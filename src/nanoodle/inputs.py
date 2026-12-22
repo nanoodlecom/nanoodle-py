@@ -69,16 +69,17 @@ def _media_url(value, key):
     return js_trim(value)
 
 
-def input_value(spec, value, sent_inline=False):
+def input_value(spec, value, sent_inline=False, options_known=True):
     """Check one run input and return the field value. None and "" leave it empty.
 
-    ``sent_inline``: a step puts this very media into a request.
+    ``sent_inline``: a step puts this very media into a request. ``options_known``: the
+    options of a choice are those in the file.
     """
     if value is None:
         return None
     if spec.kind == "choice":
         choice = text_of(value, "input %s" % spec.key)
-        if spec.options and choice not in spec.options:
+        if options_known and spec.options and choice not in spec.options:
             raise NanoodleError("invalid choice %r for %s — options: %s"
                                 % (choice, spec.key, ", ".join(spec.options)), code="invalid-input")
         return choice
@@ -203,17 +204,17 @@ def wired_input(node, port, value):
     picture of it and a custom endpoint gets it as it is; any other step takes the first one."""
     if port == "text" or port in _TEXT_PORTS.get(node.type, ()):
         return wired_text(value)
-    if node.type == "endpoint":
-        return value
     several = [v for v in value if not is_blank(v)] if isinstance(value, list) else [value]
     for v in several:
-        if isinstance(v, MediaRef) or is_blank(v):
+        if isinstance(v, MediaRef):     # a file step hands on whatever its own wire brought
+            v = v.url
+        if is_blank(v):
             continue
         # A path is a link on the provider's site; the step reads it, or refuses it, itself.
         if not isinstance(v, str) or not (is_media_link(v) or js_trim(v).startswith("/")):
             raise NanoodleError("the %s input takes media — the wire brings %s" % (
                 port, "text that is neither a link nor a file" if isinstance(v, str) else kind_name(v)),
                 code="invalid-input")
-    if isinstance(value, list) and node.type == "edit" and len(several) > 1:
+    if isinstance(value, list) and node.type in ("edit", "endpoint") and len(several) > 1:
         return several
     return several[0] if several else ""

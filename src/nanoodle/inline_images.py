@@ -83,16 +83,19 @@ def mask_to_source(mask_url, source_url, read):
     """The mask over black at the source's size: white is repainted, and whatever
     the mask leaves transparent is kept. ``read(url)`` downloads without the key."""
     from PIL import Image, ImageOps
-    _source, size = _picture(source_url, read, "the source image")
+    from .pictures import draw
+    source, size = _picture(source_url, read, "the source image")
     mask, _size = _picture(mask_url, read, "the mask")
     try:
+        both_png = source.format == mask.format == "PNG"
         mask = ImageOps.exif_transpose(mask).convert("RGBA")
-        black = Image.new("RGBA", mask.size, "black")
-        flat = Image.alpha_composite(black, mask).convert("RGB")
+        if both_png and mask.size != size:      # as a browser canvas does it
+            mask = draw(mask, size, 0, 0, *size)
+        flat = Image.alpha_composite(Image.new("RGBA", mask.size, "black"), mask).convert("RGB")
+        if flat.size != size:
+            flat = flat.resize(size, Image.Resampling.BILINEAR)
     except (OSError, ValueError, SyntaxError):
         raise NanoodleError("couldn't read the mask", code="media-failed") from None
-    if flat.size != size:
-        flat = flat.resize(size, Image.Resampling.BILINEAR)
     out = io.BytesIO()
     flat.save(out, "PNG")
     return make_data_url(out.getvalue(), "image/png")

@@ -44,7 +44,7 @@ def _png_url(image):
     return make_data_url(out.getvalue(), "image/png")
 
 
-def _draw(image, size, x, y, w, h):
+def draw(image, size, x, y, w, h):
     """canvas.drawImage(image, x, y, w, h) on an empty canvas of ``size``.
 
     Every channel is blended for itself, in floating point: Pillow would weigh
@@ -106,7 +106,7 @@ def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None
     _check_size(*size)
     cancel_check()
     if sniff_mime(data) == "image/png":
-        return _png_url(_draw(image.convert("RGBA"), size, plan["dx"], plan["dy"], plan["dw"], plan["dh"]))
+        return _png_url(draw(image.convert("RGBA"), size, plan["dx"], plan["dy"], plan["dw"], plan["dh"]))
     # A photo keeps more detail when every one of its pixels counts.
     shown_w, shown_h = image.width * plan["cw"] / plan["dw"], image.height * plan["ch"] / plan["dh"]
     left, top = (image.width - shown_w) / 2, (image.height - shown_h) / 2
@@ -152,7 +152,7 @@ def composite_plan(sizes, layout="over", gap=0):
 
 
 def _background(value):
-    if value in _COLOURS:
+    if isinstance(value, str) and value in _COLOURS:
         return _COLOURS[value]
     colour = re.fullmatch("#?([0-9a-f]{6})", str(value or "").strip(), re.I)
     return (*bytes.fromhex(colour[1]), 255) if colour else (0, 0, 0, 0)
@@ -181,7 +181,7 @@ def composite_images(urls, layout="over", gap=0, background="transparent",
     canvas = Image.new("RGBA", (width, height), _background(background))
     for image, (x, y, w, h) in zip(images, placed):
         cancel_check()
-        canvas.alpha_composite(_draw(image.convert("RGBA"), (w, h), 0, 0, w, h), (x, y))
+        canvas.alpha_composite(draw(image.convert("RGBA"), (w, h), 0, 0, w, h), (x, y))
     return _png_url(canvas)
 
 

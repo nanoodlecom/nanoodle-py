@@ -75,6 +75,15 @@ Loading
 - `NANOGPT_BASE_URL` in the CLI.
 
 ### Fixed
+- A run with several problems is refused for the same one as in the JavaScript and Rust versions: names first, then settings, wires, values, and the steps in the order of the file.
+- Text that reaches a file step by wire is refused before the paid step behind it, and so is text on a media port of a custom endpoint.
+- Inpaint no longer refuses a small wired picture because the one saved in the step is too large to send. Its mask is scaled like the preview in the editor, also where it is half transparent.
+- A bad `extraJson`, LoRA link or CivitAI ID is found before the run also when another setting of the step is wired. So is a Decide step with nothing to judge.
+- A Choice with wired options takes any of them as its input. Spaces for a required text keep the saved one.
+- The error of a file that could not be downloaded has its link in `url`, also between local steps.
+- Saved files keep `_` at the start and end of their name. `--save-step` writes no empty file for an optional file that was left out.
+- A saved or given `background` of Composite is one of the listed ones.
+- Chromium on `PATH` is found.
 - An interim answer such as `103 Early Hints` was taken for the answer to a request.
 - Ctrl-C keeps the outputs, cost and job IDs so far, also when it is pressed twice. A price that arrives while a run is being stopped is counted.
 - A paid request that broke off while it was sent, or after a redirect, counts as perhaps billed. A price on a redirect answer is counted, and so is one in the headers of an answer whose body never ends. A request that was still connecting when the run stopped has cost nothing.

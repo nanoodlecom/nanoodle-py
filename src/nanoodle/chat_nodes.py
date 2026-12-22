@@ -85,8 +85,8 @@ def run_llm(engine, node, inp, on_cost):
     messages = [{"role": "system", "content": system}] if system else []
     messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})
     temperature, max_tokens = number_of(fields.get("temperature")), number_of(fields.get("maxTokens"))
-    effort = fields.get("reasoningEffort")
-    options = {"reasoning_effort": None if effort == "default" else effort}
+    effort = "" if isinstance(node.fields.get("reasoningEffort"), (dict, list)) else text_field(node, "reasoningEffort")
+    options = {"reasoning_effort": effort if effort not in ("", "default") else None}
     if temperature is not None:
         options["temperature"] = temperature
     if max_tokens:      # a cap of zero is no cap, as the estimate prices it

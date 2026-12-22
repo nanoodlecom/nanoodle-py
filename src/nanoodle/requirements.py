@@ -7,7 +7,7 @@ and again by the engine about the values that actually arrived.
 
 import re
 
-from .audio_nodes import AUDIO_URL_MODELS, audio_params
+from .audio_nodes import AUDIO_URL_MODELS, audio_params, extra_json
 from .catalog import catalog_item, chat_model_can, video_input_mods
 from .chat_nodes import decide_limits
 from .cleanvoice import clean_voice_source
@@ -17,9 +17,9 @@ from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of
 from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT_RE,
                     optional_node)
-from .image_nodes import image_extras, image_model_opts
+from .image_nodes import image_model_opts
 from .iodef import SETTING_SPECS
-from .lora import lora_params
+from .lora import air_params, lora_params
 from .media import MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, is_data_url
 
 # Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
@@ -164,10 +164,6 @@ def _missing_media(node, ports, wired_fields, catalog):
     return None
 
 
-# Text arriving by wire does not change whether the stored settings can be sent.
-_TEXT_FIELDS = {"prompt", "lyrics"}
-
-
 def _check_resize(fields):
     from .pictures import resize_target
     resize_target(fields.get("width"), fields.get("height"))
@@ -210,6 +206,9 @@ _LOCAL_CHECKS = {
 }
 
 
+_LORA_STEPS = ("image", "edit", "inpaint", "tvideo", "ivideo", "vedit")
+
+
 def _check_limits(node, wired_fields):
     """Refuse a number outside the limits that the step's settings are listed with."""
     for field, _label, _kind, _default, _options, *more in SETTING_SPECS.get(node.type, ()):
@@ -231,14 +230,13 @@ def _check_settings(node, wired_fields):
     fields, check = _LOCAL_CHECKS.get(node.type, ((), None))
     if check and not wired_fields & fields:
         check(node.fields)
-    if not wired_fields <= _TEXT_FIELDS:
-        return      # the settings that count arrive later
-    if node.type in ("image", "edit", "inpaint"):
-        image_extras(node)
-    elif node.type in ("tvideo", "ivideo", "vedit"):
+    # Reading a setting refuses what no request can carry, unless a wire has yet to bring it.
+    if node.type in _LORA_STEPS and not wired_fields & {"model", "loras", "loraUrl", "loraStrength"}:
         lora_params(node)
-    elif node.type in ("music", "tts", "remix"):
-        audio_params(node)
+    if node.type in ("image", "edit", "inpaint") and not wired_fields & {"model", "customCivitaiAir"}:
+        air_params(node)
+    if node.type in ("music", "tts", "remix") and "extraJson" not in wired_fields:
+        extra_json(node)
 
 
 def _check_model_input(node, ports, catalog):
@@ -268,7 +266,7 @@ def _check_model_input(node, ports, catalog):
                                 code="unsupported-model-input")
 
 
-def _check_held_media(node, media, wired_fields):
+def _check_held_media(node, ports, media, wired_fields):
     """Refuse a clip or picture the graph itself holds and no request can carry. The steps refuse
     them too, but by then an earlier step may have been paid for."""
     def held(port):
@@ -289,7 +287,7 @@ def _check_held_media(node, media, wired_fields):
     if node.type == "transcribe" and ";base64," in sound[:200].lower() and len(sound) > TRANSCRIBE_MAX_BYTES / 3 * 4 + 200:
         refuse("this clip is too big to transcribe directly (~3.5 MB max) — use a shorter clip")
     if node.type == "inpaint":      # other steps make a picture smaller; this one has to fit its mask
-        stored = as_url(node.fields.get("image")) if "image" not in media and "image" not in wired_fields else None
+        stored = as_url(node.fields.get("image")) if "image" not in ports and "image" not in wired_fields else None
         if len(held("image") or (stored if is_data_url(stored) else "")) > MEDIA_INLINE_MAX:
             refuse("the image to repaint is too large to send (~4 MB max) — use a smaller one")
     if node.type == "cleanvoice":
@@ -314,7 +312,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None):
     if message:
         raise NanoodleError(message, code="missing-input")
     _check_settings(node, wired_fields)
-    _check_held_media(node, media or {}, wired_fields)
+    _check_held_media(node, ports, media or {}, wired_fields)
     if node.type == "endpoint" and not {"url", "mode"} & (ports | wired_fields):
         endpoint_url(endpoint_resolve_target(node, None)["url"])
     if "model" not in wired_fields:
@@ -324,9 +322,12 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None):
     if node.type == "decide":
         mode = decide_mode(node.fields)
         reads = {"choose": "options", "score": "levels"}.get(mode)
-        if ("mode" in wired_fields and node.fields.get("branch") is not True) or reads in wired_fields:
-            return
-        decide_question_for(mode, node.fields, sum(1 for p in ports if IMG_PORT_RE.match(p)))
+        pictures = sum(1 for p in ports if IMG_PORT_RE.match(p))
+        if not ("mode" in wired_fields and node.fields.get("branch") is not True) and reads not in wired_fields:
+            decide_question_for(mode, node.fields, pictures)
+        if not pictures and "text" not in ports and "question" not in wired_fields and is_blank(
+                node.fields.get("question")):
+            raise NanoodleError("nothing to judge — wire text or an image into Decide", code="missing-input")
 
 
 H264, CHROMIUM = "h264", "chromium"

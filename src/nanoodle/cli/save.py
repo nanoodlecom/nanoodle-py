@@ -10,6 +10,7 @@ import threading
 
 from .. import MediaRef, NanoodleError
 from ..media import is_data_url
+from ..requirements import UPLOAD_FIELDS
 from ..result import main_port
 
 DEFAULT_OUT = "noodle-out"
@@ -102,9 +103,9 @@ def place_file(part, out_dir, stem, ext, used, avoid=()):
         return path
 
 
-def _safe(name, strip=""):
+def _safe(name):
     """A name as a file name: no sign a system refuses, not a Windows device, not too long."""
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip(strip)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
     return ("_" + stem if _WINDOWS_DEVICE.match(stem) else stem)[:_MAX_STEM]
 
 
@@ -171,7 +172,7 @@ class ResultSaver(object):
         wanted = []                 # (is secondary, output, port, filename stem, value)
         for output in self.wf.outputs:
             node = self.wf.graph.node(output.node_id)
-            stem = _safe(output.key, strip="_") or "output"
+            stem = _safe(output.key) or "output"
             results = list(results_of(node, self.result.nodes.get(node.id)))
             if not results or not isinstance(results[0][2], MediaRef):
                 continue
@@ -199,6 +200,8 @@ class ResultSaver(object):
     def save_steps(self, steps):
         for node in steps:
             for port, suffix, value in results_of(node, self.result.nodes.get(node.id)):
+                if node.type in UPLOAD_FIELDS and value == "":
+                    self._paths[node.id, port] = ""     # an optional file that was left out
                 if (node.id, port) not in self._paths:
                     label = "step-" + node.id
                     ext = _known_extension(value) if isinstance(value, MediaRef) else "txt"

@@ -184,8 +184,7 @@ SETTING_SPECS = {
                ("height", "Height", "number", None, None)],
     "composite": [("layout", "Layout", "select", "over", ["over", "row", "grid"]),
                   ("gap", "Gap (px)", "number", "0", None),
-                  # Open: any "#rrggbb" is a background too.
-                  ("background", "Background", "select", "transparent", ["transparent", "dark", "light"], _OPEN)],
+                  ("background", "Background", "select", "transparent", ["transparent", "dark", "light"])],
     "depthshift": [("shiftX", "Horizontal shift (px at nearest depth)", "number", "24", None),
                    ("shiftY", "Vertical shift (px at nearest depth)", "number", "0", None),
                    ("frames", "Frames (one seamless loop)", "number", "24", None),

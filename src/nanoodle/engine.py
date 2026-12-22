@@ -878,7 +878,10 @@ class Engine(object):
         """
         resp = self._read_public(url, run_bound)
         if not (200 <= resp.status < 300):
-            raise NanoodleError("could not download media (%d)" % resp.status, code="download", status=resp.status)
+            error = NanoodleError("could not download media (%d): %s" % (resp.status, shown_url(url)),
+                                  code="download", status=resp.status)
+            error.url = url
+            raise error
         return resp.body, resp.header("content-type") or ""
 
     def _read(self, url, ask, run_bound):
@@ -908,14 +911,24 @@ class Engine(object):
     def _read_public(self, url, run_bound):
         """Any host's file, asked for without credentials."""
         headers = {"User-Agent": user_agent()}
-        return self._read(url, lambda timeout: send(self.http, "GET", url, headers, None, timeout,
-                                                    may_follow=to_any_host), run_bound)
+        try:
+            return self._read(url, lambda timeout: send(self.http, "GET", url, headers, None, timeout,
+                                                        may_follow=to_any_host), run_bound)
+        except NanoodleError as error:
+            if error.code == "download" and error.url is None:
+                error.url = url     # it can be signed, so the message does not have all of it
+            raise
 
     def read_media(self, url):
         """(mime or None, bytes) of public media the run needs inline."""
         if origin_of(url) is None:
             raise NanoodleError("media must be a data: or http(s) URL", code="invalid-input")
-        return content.media_of(self._read_public(url, True), url)
+        try:
+            return content.media_of(self._read_public(url, True), url)
+        except NanoodleError as error:
+            if error.code == "download" and error.url is None:
+                error.url = url     # it can be signed, so the message does not have all of it
+            raise
 
     def fit_image(self, node, url):
         """An image that fits into a request: inline ones over the limit are made smaller."""

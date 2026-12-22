@@ -397,14 +397,19 @@ class GraphRun(object):
         if empty:
             unwired = [field for field in classify_inbound(node, empty)[1] if field not in overrides]
             fields = {**fields, **defaults_of(node, unwired)}
-        if overrides:
-            fields = {**fields, **{field: wired_field(node, field, value(source))
-                                   for field, source in overrides.items()}}
+        ports, wired = {}, {}
+        # The first wire that brings something unusable names the reason; a time limit is read last.
+        for link in sorted(inbound, key=lambda link: link.to_port == "timeoutMs"):
+            to, brought = link.to_port, value((link.from_node, link.from_port))
+            if to in inputs:
+                ports[to] = wired_input(node, to, brought)
+            elif to in overrides:
+                wired[to] = wired_field(node, to, brought)
+        fields = {**fields, **wired}
         if node.type == "vframes":
             # The count can come from a wire; every wired frame must stay reachable.
             fields = {**fields, "frames": frame_count(fields, self.wires, node.id)}
-        return _Step(Node(node.id, node.type, fields, node.name),
-                     {port: wired_input(node, port, value(source)) for port, source in inputs.items()},
+        return _Step(Node(node.id, node.type, fields, node.name), ports,
                      fields.get("timeoutMs"))
 
     def _start(self, pool, step):

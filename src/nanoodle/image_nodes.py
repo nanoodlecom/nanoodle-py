@@ -47,6 +47,10 @@ def image_extras(node):
     return body
 
 
+# How base64 begins. Text that begins otherwise holds no picture.
+_BASE64_START = re.compile(r"\s*[\w+/-]\s*[\w+/-]", re.ASCII)
+
+
 def _images(answer):
     """[(url, layer)] of the usable items, in the order they came."""
     items = answer.get("data") if isinstance(answer, dict) else None
@@ -55,7 +59,7 @@ def _images(answer):
         if not isinstance(item, dict):
             continue
         b64, url = item.get("b64_json"), item.get("url")
-        if isinstance(b64, str) and b64:
+        if isinstance(b64, str) and _BASE64_START.match(b64):
             url = "data:%s;base64,%s" % (b64_image_mime(b64), b64)
         if isinstance(url, str) and url:
             found.append((url, item.get("layer")))

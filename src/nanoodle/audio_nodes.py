@@ -60,7 +60,7 @@ def _format_param(node, params):
     return {} if fmt == _DEFAULT_FORMAT else {"response_format": fmt}
 
 
-def _extra_json(node):
+def extra_json(node):
     extra = node.fields.get("extraJson")
     if is_blank(extra):
         return {}
@@ -101,7 +101,7 @@ def audio_params(node, catalog=None):
         if length is not None and _sends_length(node, item, params):
             body["duration"] = length
     body.update(_format_param(node, params))
-    body.update(_extra_json(node))
+    body.update(extra_json(node))
     if kind != "tts":
         # The step keeps one track, so more must never be ordered: without a count
         # the model makes one.

@@ -295,6 +295,7 @@ def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow
                                     code="redirect", status=resp.status)
             if method != "GET" and resp.status not in (307, 308):
                 method, body = "GET", None      # as every HTTP client does for 301, 302 and 303
+                headers = {name: value for name, value in (headers or {}).items() if name.lower() != "content-type"}
             url = target
         raise NanoodleError("%s redirects too many times" % shown_url(url), code="redirect")
     except NanoodleError as error:
