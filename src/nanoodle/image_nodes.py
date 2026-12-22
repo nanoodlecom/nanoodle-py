@@ -121,8 +121,12 @@ def run_edit(engine, node, inp, on_cost):
 def run_inpaint(engine, node, inp, on_cost):
     from .inline_images import mask_to_source
     prompt = prompt_of(node, "no prompt — say what to paint into the brushed area")
-    source = as_url(inp.get("image") or node.fields.get("image"))
-    mask = as_url(inp.get("mask") or node.fields.get("mask"))
+    # The saved picture stands in for a wire that brought nothing, not for a blank one.
+    source, mask = (as_url(node.fields.get(port) if inp.get(port) is None else inp[port]) for port in ("image", "mask"))
+    if not source:
+        raise NanoodleError("no image — supply the image to repaint", code="missing-input")
+    if not mask:
+        raise NanoodleError("no mask — supply the area to repaint", code="missing-input")
     if len(source) > MEDIA_INLINE_MAX:
         raise NanoodleError("the image to repaint is too large to send (~4 MB max) — use a smaller one",
                             code="body-too-large")

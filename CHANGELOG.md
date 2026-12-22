@@ -79,6 +79,7 @@ Loading
 - Text that reaches a file step by wire is refused before the paid step behind it, and so is text on a media port of a custom endpoint.
 - Inpaint no longer refuses a small wired picture because the one saved in the step is too large to send. Its mask is scaled like the preview in the editor, also where it is half transparent.
 - A bad `extraJson`, LoRA link or CivitAI ID is found before the run also when another setting of the step is wired. So is a Decide step with nothing to judge.
+- A blank picture or mask that reaches Inpaint by wire is a missing input. The saved one was used in its place.
 - A Choice with wired options takes any of them as its input. Spaces for a required text keep the saved one.
 - The error of a file that could not be downloaded has its link in `url`, also between local steps.
 - Saved files keep `_` at the start and end of their name. `--save-step` writes no empty file for an optional file that was left out.
