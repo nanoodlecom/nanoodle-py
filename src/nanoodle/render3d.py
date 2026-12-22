@@ -12,7 +12,7 @@ import time
 
 from .errors import NanoodleError
 from .fields import is_true, number_of, round_half_up
-from .local_media import _data_url_from_file, _ffmpeg, h264_args, work_folder
+from .local_media import _data_url_from_file, _ffmpeg, frame_pattern, h264_args, work_folder
 from .media import media_bytes
 
 _ASSETS = Path(__file__).with_name("render3d_assets")
@@ -169,6 +169,6 @@ def render(url, fields, *, fetcher, cancel_check, deadline):
             raise NanoodleError("Render 3D could not render the model in Chromium. " + _INSTALL) from error
         result = str(Path(tmp) / "out.mp4")
         ra = {"cancel_check": cancel_check, "deadline": limit}
-        _ffmpeg(["-framerate", str(fps), "-i", str(Path(tmp) / "frame-%03d.png"),
+        _ffmpeg(["-framerate", str(fps), "-i", frame_pattern(tmp, "frame-%03d.png"),
                  *h264_args((scene["width"], scene["height"]), fps, crf=20, **ra), "-pix_fmt", "yuv420p", result], **ra)
         return "video", _data_url_from_file(result, "video/mp4")

@@ -31,7 +31,7 @@ from .pictures import DepthShift, resize_crop_image, resize_plan   # noqa: F401 
 # ---- children must not outlive this interpreter -----------------------------
 # _run() kills its ffmpeg child from the worker thread, in a `finally`. That is
 # enough while the interpreter WAITS for the worker. Run-pool workers are now
-# daemon threads (workflow._DaemonPool), and a daemon thread is frozen at
+# daemon threads (scheduler._DaemonPool), and a daemon thread is frozen at
 # interpreter finalization, so that `finally` can simply never run: the parent
 # exits and the ffmpeg child keeps going, holding a CPU and a temp file after
 # the caller thinks the run ended.
@@ -448,12 +448,17 @@ def _frames_in_range(ticks, tick, count, stride, gap, start, end, from_end):
     return picked
 
 
+def frame_pattern(folder, name):
+    """``name``, such as frame-%d.png, as ffmpeg numbers it. A % in the folder's own name is no number."""
+    return os.path.join(str(folder).replace("%", "%%"), name)
+
+
 def _save_frames(path, folder, numbers, ra):
     """Pictures by their number, in one pass over the clip. A number may come up more than once."""
     wanted = sorted(set(numbers))
     _ffmpeg(["-i", path, "-map", "0:V:0", "-vf", "select='%s'" % "+".join("eq(n,%d)" % n for n in wanted),
              "-fps_mode", "passthrough", "-frames:v", str(len(wanted)), "-pix_fmt", "yuvj420p", "-q:v", "2",
-             "-start_number", "0", os.path.join(folder, "frame-%d.jpg")], **ra)
+             "-start_number", "0", frame_pattern(folder, "frame-%d.jpg")], **ra)
     saved = {}
     for i, number in enumerate(wanted):
         frame = os.path.join(folder, "frame-%d.jpg" % i)
@@ -729,6 +734,6 @@ def depth_shift_video(image_url, depth_url, shift_x=None, shift_y=None, frames=N
             picture.shifted(shift_x * way, shift_y * way, check).save(path, compress_level=1)
             made[way] = path
         out = os.path.join(folder, "out.mp4")
-        _ffmpeg(["-framerate", str(fps), "-i", os.path.join(folder, "frame-%03d.png"), "-vf", _EVEN,
+        _ffmpeg(["-framerate", str(fps), "-i", frame_pattern(folder, "frame-%03d.png"), "-vf", _EVEN,
                  *h264_args(picture.size, fps, **ra), "-pix_fmt", "yuv420p", out], **ra)
         return _data_url_from_file(out, "video/mp4")

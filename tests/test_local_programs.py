@@ -333,6 +333,15 @@ class RealFfmpegTest(unittest.TestCase):
                                "duration": "0.500000", "nb_read_frames": "6"})
 
 
+@unittest.skipUnless(HAS_FFMPEG, "needs ffmpeg")
+class PercentFolderTest(unittest.TestCase):
+    def test_a_temporary_folder_with_a_percent_sign_in_its_name(self):
+        with tempfile.TemporaryDirectory(suffix="-100%d") as folder, mock.patch.object(tempfile, "tempdir", folder):
+            video = local_media.depth_shift_video(picture(), picture((255, 255, 255)), 4, 0, 6, 12)
+            frames = local_media.extract_video_frames(video, 2, start_sec=0, end_sec=1)
+        self.assertEqual({url[:22] for url in frames.values()}, {"data:image/jpeg;base64"})
+
+
 class DepthShiftPlanTest(unittest.TestCase):
     def test_limits_and_defaults(self):
         for fields, plan in (((), (24, 0, 24, 24)), (("", "", 0, 0), (24, 0, 24, 24)),
