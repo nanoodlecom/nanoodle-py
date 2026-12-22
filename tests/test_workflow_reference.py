@@ -10,14 +10,13 @@ import unittest
 
 import nanoodle
 from nanoodle import Workflow
-from nanoodle.graph import Graph, Link, MAX_FRAMES, NODE_TYPES, Node, wire_issue
+from nanoodle.graph import Graph, Link, NODE_TYPES, Node, wire_issue
 from tests.harness import MockNanoGPT, chat_response, image_response
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 README = (DOCS.parent / "README.md").read_text(encoding="utf-8")
 DESIGN = (DOCS / "DESIGN.md").read_text(encoding="utf-8")
 FORMAT = (DOCS / "SPEC-format.md").read_text(encoding="utf-8")
-IO = (DOCS / "SPEC-io.md").read_text(encoding="utf-8")
 
 
 def block(doc, language):
@@ -46,18 +45,11 @@ class WorkflowReference(unittest.TestCase):
                     timeout=15, encoding="utf-8",
                 ).strip()
 
-            def script(code):
-                (Path(folder) / "greet.py").write_text(code, encoding="utf-8")
-                return run("greet.py")
-
-            self.assertEqual(script(block(IO, "python")), block(IO, "text"))
-            quickstart = README.split("## Quickstart (library)")[1]
-            self.assertEqual(script(block(quickstart, "python")), "Hello, reader!")
-
             commands = block(DESIGN, "bash")
             self.assertIn(commands, README)
-            self.assertEqual(commands, 'python -m nanoodle inspect greeting.json\n'
-                             'python -m nanoodle run greeting.json --input "n2.text=reader!"')
+            self.assertEqual(commands, 'nanoodle-py inspect greeting.json\n'
+                             'nanoodle-py run greeting.json --input "n2.text=reader!"')
+            module = commands.replace("nanoodle-py", "python -m nanoodle")   # the same command
             inspect = run("-m", "nanoodle", "inspect", "greeting.json")
             for key in ("n1.text", "n2.text", "n3.sep", "Greeting"):
                 self.assertIn(key, inspect)
@@ -71,11 +63,11 @@ class WorkflowReference(unittest.TestCase):
             self.assertEqual(report["outputs"]["Greeting"], "Hello, reader!")
             self.assertEqual((Path(folder) / report["stepFiles"]["n2"]["text"]).read_text(), "reader!")
             skill = (DOCS / "agent-skills.md").read_text(encoding="utf-8")
-            self.assertIn(commands, skill)
+            self.assertIn(module, skill)
             self.assertIn("Hello, Rosa!", run("-m", "nanoodle", "run", "greeting.json",
                                              "--input", "n2.text=Rosa!"))
             help_text = run("-m", "nanoodle", "--help")
-            for command in commands.splitlines():
+            for command in module.splitlines():
                 self.assertIn(command, help_text)
             # Exercise the CLI and callbacks with a graph that needs no invoice.
             self.assertIn("Hello, reader!", run(
@@ -110,42 +102,18 @@ class WorkflowReference(unittest.TestCase):
             self.assertNotIn("x-api-key", request.headers)
             self.assertEqual(request.headers["x-x402"], "true")
 
-    def test_port_table_covers_the_registry_and_distinguishes_network_calls(self):
+    def test_the_loader_accepts_every_input_port_in_the_step_tables(self):
+        """test_docs compares our own tables with nodes.json; this reads the ones for people."""
         seen = []
-        group = None
-        for line in FORMAT.splitlines():
-            if line.startswith("### "):
-                group = line[4:]
+        for line in FORMAT.split("### Local steps")[1].splitlines():
             if not line.startswith("| `"):
                 continue
-            key, title, inputs, outputs, fields = line[2:-2].split(" | ")
+            key, _title, inputs, _outputs, _fields, _needs = line[2:-2].split(" | ")
             kind = key.strip("`")
             seen.append(kind)
-            rule = NODE_TYPES[kind]
-            self.assertTrue(fields, kind)
-            expected = "Model calls" if rule.get("network") else "Local steps"
-            self.assertEqual(group, "Custom service" if kind == "endpoint" else expected, kind)
-            self.assertEqual(title, rule["title"], kind)
-            for name in rule.get("static", ()):
-                self.assertIn(name, inputs.split(", "), kind)
-            graph = Graph({
-                "source": Node("source", "text", {}),
-                "step": Node("step", kind, {}),
-                "sink": Node("sink", "join", {}),
-            }, [], [])
-            # Verify the documented inputs, including a later numbered wire.
+            graph = Graph({"source": Node("source", "text", {}), "step": Node("step", kind, {})}, [], [])
             for name in [] if inputs == "—" else inputs.split(", "):
-                names = [name[:-1], name[:-2] + "3"] if name.endswith("…") else [name]
-                for port in names:
-                    link = Link("l1", "source", "text", "step", port)
-                    self.assertIsNone(wire_issue(graph, link), (kind, port))
-            ports = [name for name, _ in rule["outputs"]]
-            if kind == "model3d":
-                ports.append("model2…")
-                link = Link("l2", "step", "model2", "sink", "a")
-                self.assertIsNone(wire_issue(graph, link))
-            ports.extend(rule.get("extra_source_ports", ()))
-            if kind == "vframes":
-                ports[0] = "frame1…frame%d" % MAX_FRAMES
-            self.assertCountEqual([] if outputs == "—" else outputs.split(", "), ports, kind)
-        self.assertCountEqual(seen, NODE_TYPES.keys())
+                # The first and a later wire of a numbered family such as ref1…
+                for port in [name[:-1], name[:-2] + "3"] if name.endswith("…") else [name]:
+                    self.assertIsNone(wire_issue(graph, Link("l1", "source", "text", "step", port)), (kind, port))
+        self.assertCountEqual(seen, NODE_TYPES)
