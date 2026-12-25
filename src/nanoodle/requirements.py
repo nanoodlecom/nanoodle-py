@@ -24,6 +24,8 @@ from .lora import air_params, lora_params
 from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, check_inline_clip, is_data_url,
                     is_svg_url)
 from .models import AUDIO_LYRICS_MODEL_RE, AUDIO_URL_MODELS, MESH_MODE_MODELS
+from .steps import as_dict, model_of
+from .video_reference import VIDEO_STEPS, check_video_wires, video_entry
 
 # Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
 MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
@@ -361,10 +363,10 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=())
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
     value a wire brings later, so what is stored there says nothing yet. ``media``: port ->
-    the clip or picture that is already known to arrive there. ``blank``: the ports whose wire
+    the clip, picture or JSON list that is already known to arrive there. ``blank``: the ports whose wire
     brings nothing.
     """
-    ports, wired_fields = set(ports), set(wired_fields)
+    in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     if node.type in MODEL_STEPS and "model" not in wired_fields and is_blank(node.fields.get("model")):
         raise NanoodleError("pick a model first", code="no-model")
     if "model" not in wired_fields:
@@ -374,6 +376,9 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=())
         message = "no options — this Choice has no options to pick from"
     if message:
         raise NanoodleError(message, code="missing-input")
+    if node.type in VIDEO_STEPS and not wired_fields & {"model", "modelOpts"}:
+        check_video_wires(node.type, video_entry(catalog, model_of(node)), as_dict(node.fields.get("modelOpts")),
+                          in_order, media or {})
     _check_settings(node, wired_fields, catalog)
     _check_held_media(node, ports, media or {}, wired_fields)
     if node.type == "endpoint" and not {"url", "mode"} & (ports | wired_fields):

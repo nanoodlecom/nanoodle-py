@@ -88,6 +88,10 @@ EXTRA = {
 CATS = dict(FIXTURE, video=FIXTURE["video"] + EXTRA["video"], audio=FIXTURE["audio"] + EXTRA["audio"])
 
 
+# A lip-sync model refuses a clip without the sound for the lips.
+EDIT_INPUTS = {"video": "https://media.invalid/in.mp4", "audio": "https://media.invalid/voice.mp3"}
+
+
 def sent_body(node, inp=None, cats=CATS, numbers_as_text=False):
     """The JSON body the runner POSTs for one node, or None when it sent nothing.
     ``numbers_as_text`` keeps each number as the body spells it."""
@@ -187,7 +191,7 @@ class UnsetSettingsTest(unittest.TestCase):
         checked = 0
         for m in CATS["video"]:
             checked += self.assert_empty_agrees({"id": "v", "type": "vedit", "fields": {"model": m["id"], "prompt": "x"}},
-                                                "duration", {"video": "https://media.invalid/in.mp4"})
+                                                "duration", EDIT_INPUTS)
             checked += self.assert_empty_agrees({"id": "v", "type": "lipsync", "fields": {"model": m["id"], "prompt": "x"}},
                                                 "duration", {"image": PNG_DATA_URL,
                                                              "audio": "https://media.invalid/voice.mp3"})
@@ -195,14 +199,14 @@ class UnsetSettingsTest(unittest.TestCase):
 
     def test_unsent_edit_or_avatar_length_is_only_a_hint(self):
         # With no duration parameter the runner does not send the node's length
-        # (_video_dims). The estimate still follows it as a hint of the input's
+        # (model_settings.py). The estimate still follows it as a hint of the input's
         # length, but it is not the catalog's price for what is sent.
         checked = 0
         for m in CATS["video"]:
             pp = (m.get("supported_parameters") or {}).get("parameters") or {}
             if pp.get("duration") or pp.get("seconds") or (m.get("pricing") or {}).get("unit") == "input_video_second":
                 continue
-            for ntype, inp in (("vedit", {"video": "https://media.invalid/in.mp4"}),
+            for ntype, inp in (("vedit", EDIT_INPUTS),
                                ("lipsync", {"image": PNG_DATA_URL, "audio": "https://media.invalid/voice.mp3"})):
                 node = {"id": "v", "type": ntype, "fields": {"model": m["id"], "prompt": "x"}}
                 for d in ("1", "3", "10"):

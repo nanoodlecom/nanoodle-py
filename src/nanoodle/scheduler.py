@@ -270,6 +270,9 @@ class GraphRun(object):
             return self.finished.get(timeout=seconds)
         except queue.Empty:
             return None
+        except RuntimeError as error:
+            # Ctrl-C while the queue takes its lock back: Python hides it behind "release unlocked lock".
+            raise error.__context__ or error
 
     def _wait_seconds(self):
         limits = [step.deadline for step in self.in_flight.values() if step.limit_ms]

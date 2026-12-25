@@ -2,6 +2,7 @@
 skipped failures, time limits, cancellation, order, codes, events and an honest cost."""
 
 import json
+import queue
 import threading
 import time
 import unittest
@@ -568,6 +569,20 @@ class StoppedRunTest(RunCase):
         self.assertAlmostEqual(result.cost_usd, 0.5)
         self.assertEqual(result["a"], "late")
         self.assertNotIn("pending", {run.status for run in result.nodes.values()})
+
+    def test_an_interrupt_that_the_queue_hides_is_still_one(self):
+        class Interrupted(queue.Queue):
+            def get(self, block=True, timeout=None):
+                if threading.current_thread() is not threading.main_thread():
+                    return super().get(block, timeout)
+                with self.not_empty:
+                    self.mutex.release()        # as Ctrl-C leaves it when a wait has just ended
+                    raise KeyboardInterrupt
+        wf = Workflow({"nodes": [{"id": "a", "type": "llm", "fields": {"model": "m", "prompt": "hi"}}], "links": []},
+                      api_key="test-key", http=lambda *a, **k: chat())
+        with mock.patch("nanoodle.scheduler.queue.Queue", Interrupted), self.assertRaises(KeyboardInterrupt) as ctx:
+            wf.run()
+        self.assertEqual(list(ctx.exception.result.nodes), ["a"])
 
 
 class ScarceThreadsTest(RunCase):

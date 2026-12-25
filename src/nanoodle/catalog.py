@@ -49,3 +49,13 @@ def video_input_mods(catalog, model_id):
     if isinstance(arch.get("input_modalities"), list):
         return arch["input_modalities"]
     return str(arch["modality"]).split("->")[0].split("+") if arch.get("modality") else None
+
+
+def pricing_advertises_refs(pricing):
+    """True when a video model's prices name reference images, although its parameters may not."""
+    if not pricing:
+        return False
+    if pricing.get("included_reference_images") is not None or pricing.get("extra_reference_image") is not None:
+        return True
+    mm = pricing.get("per_second_by_mode") or pricing.get("per_second_by_mode_and_resolution")
+    return bool(isinstance(mm, dict) and mm.get("reference_to_video") is not None)

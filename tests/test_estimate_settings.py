@@ -158,10 +158,11 @@ class EstimateSettingsTest(unittest.TestCase):
             row = dict(more, id="m", supported_parameters={"parameters": parameters},
                        pricing=dict({"default_duration": 5, "default_resolution": "720p"}, **pricing))
             return line((ntype, {}), "video", row, strict)
-        # SkyReels V4: the rates with a reference video are higher.
+        # SkyReels V4: the rates with a reference video are higher. They are certain because the entry says what is billed.
         tiers = {"standard_per_second_by_resolution": {"720p": 0.14}, "fast_per_second_by_resolution": {"720p": 0.11},
                  "standard_reference_video_per_second_by_resolution": {"720p": 0.25},
-                 "fast_reference_video_per_second_by_resolution": {"720p": 0.2}, "default_mode": "std"}
+                 "fast_reference_video_per_second_by_resolution": {"720p": 0.2}, "default_mode": "std",
+                 "billing": "rate x output seconds; mode=fast uses the fast rates"}
         self.near(item("tvideo", tiers), 0.7)
         self.near(item("vedit", tiers), 1.25)
         # PixVerse V6 bills the reference by a length of its own.
@@ -195,15 +196,28 @@ class EstimateSettingsTest(unittest.TestCase):
                            "draft_per_second_by_mode": {"standard": 0.06, "extend": 0.12}, "enhance_per_second": 0.29,
                            "default_duration": 5, "default_resolution": "720p"}}
         longer = {"duration": "6", "resolution": "1080p"}
-        for step, usd in ((("tvideo", {}), 0.85), (("ivideo", longer), 1.74), (("vedit", {"duration": "6"}), 2.46),
-                          (("vedit", longer), 3.18)):
+        for step, usd in ((("tvideo", {}), 0.85), (("ivideo", longer), 1.74)):
             self.near(line(step, "video", row), usd, step)
-        for ntype, opts, usd in (("tvideo", {"quality": "draft"}, 0.3), ("vedit", {"quality": "draft"}, 0.6),
-                                 ("tvideo", {"quality": "enhance"}, 1.45), ("ivideo", {"mode": "extend"}, 2.05),
-                                 ("ivideo", {"task": "extend"}, 2.05)):
+        for ntype, opts, usd in (("tvideo", {"quality": "draft"}, 0.3), ("tvideo", {"quality": "enhance"}, 1.45),
+                                 ("ivideo", {"mode": "extend"}, 2.05), ("ivideo", {"task": "extend"}, 2.05)):
             self.near(line((ntype, {"modelOpts": opts}), "video", row, strict=False), usd, opts)
+        # Nobody says whether the seconds of the clip are billed too.
+        for fields, usd in (({"duration": "6"}, 2.46), (longer, 3.18), ({"modelOpts": {"quality": "draft"}}, 0.6)):
+            self.near(line(("vedit", fields), "video", row, strict=False), usd, fields)
+            self.unpriced(line(("vedit", fields), "video", row))
         # An avatar makes a new clip. Nothing in it is extended.
         self.near(line(("lipsync", {}), "video", row, strict=False), 0.85)
+
+    def test_a_step_is_priced_by_the_job_it_asks_for(self):
+        # LTX 2.3 Quality: HDR starts from a clip, so Image→Video asks for its own job instead.
+        row = {"id": "ltx-2.3-quality", "supported_parameters": {"parameters": {
+                   "mode": _select("image-to-video", "image-to-video", "hdr"), "duration": _select("5", "5")}},
+               "pricing": {"per_megapixel": 0.0024, "hdr_or_lora_per_megapixel": 0.0027,
+                           "megapixels_by_resolution": {"720p": 0.9216}, "default_resolution": "720p",
+                           "default_frames_per_second": 24}}
+        hdr = {"modelOpts": {"mode": "hdr"}}        # 121 frames of 0.9216 megapixels
+        self.near(line(("vedit", hdr), "video", row, strict=False), 0.0027 * 112)
+        self.near(line(("ivideo", hdr), "video", row, strict=False), 0.0024 * 112)
 
     def test_media_beside_a_measured_rate_can_cost_more(self):
         # The catalog gives only a minimum, and this package prices it from measured quotes for words alone.

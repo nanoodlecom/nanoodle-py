@@ -19,7 +19,9 @@ IMG_PORT_RE = re.compile(r"^img\d*$")        # llm vision slots, decide candidat
 EDIT_IMG_RE = re.compile(r"^image\d*$")      # edit multi-reference: image, image2, ...
 VID_PORT_RE = re.compile(r"^vid\d*$")        # combine clips
 CLIP_PORT_RE = re.compile(r"^clip\d*$")      # combine clips (spec alias)
-REF_PORT_RE = re.compile(r"^ref\d*$")        # tvideo + vedit reference images
+REF_PORT_RE = re.compile(r"^ref\d*$")        # reference pictures of the video steps
+REF_VIDEO_PORT_RE = re.compile(r"^refvideo\d*$")
+REF_AUDIO_PORT_RE = re.compile(r"^refaudio\d*$")
 VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)$")   # model3d: further views after image
 MAX_FRAMES = 48
 _FRAME_PORT_INDEX = {"frame%d" % i: i for i in range(1, MAX_FRAMES + 1)}
@@ -42,10 +44,14 @@ def frame_count(fields, wires, node_id):
     return max(1, min(MAX_FRAMES, int(asked or 1)), wired_frames_floor(wires, node_id))
 
 
+_REFERENCES = [REF_PORT_RE, REF_VIDEO_PORT_RE, REF_AUDIO_PORT_RE]
+_PEOPLE = ["presenter_image", "presenter_audio", "guest_image", "guest_audio"]
+
 # Node type registry. outputs = [(port, kind)] with the PRIMARY port first.
 # extra_source_ports can be wired but don't change how terminal outputs are derived.
 # static = declared input port names; dynamic = port-name regexes.
 # network nodes need an API key.
+# A video step lists every input a model can add to it. Which of them a model takes is in video_reference.py.
 NODE_TYPES = {
     "text":       {"title": "Text",             "outputs": [("text", "text")]},
     "upload":     {"title": "Image input",      "outputs": [("image", "image")]},
@@ -86,14 +92,16 @@ NODE_TYPES = {
                    "extra_source_ports": ("decision", "yes", "no"),
                    "static": ["text"], "dynamic": [IMG_PORT_RE], "network": True},
     "tvideo":     {"title": "Text→Video",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "dynamic": [REF_PORT_RE], "network": True},
+                   "static": [*_PEOPLE, "multi_prompt", "keyframes"], "dynamic": _REFERENCES, "network": True},
     "ivideo":     {"title": "Image→Video",      "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "static": ["image", "endframe"], "network": True},
+                   "static": ["image", "endframe", "multi_prompt", "element_list", "keyframes"],
+                   "dynamic": _REFERENCES, "network": True},
     # 🧊 3D: image + model ports are static; prompt is a field override. Output is a GLB.
     "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("assets", "text")],
                    "static": ["image", "model"], "dynamic": [VIEW_PORT_RE], "network": True},
     "vedit":      {"title": "Video edit",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "static": ["video", "image", "keyframe", "background"], "dynamic": [REF_PORT_RE], "network": True},
+                   "static": ["video", "image", "keyframe", "background", "endframe", "audio", *_PEOPLE],
+                   "dynamic": _REFERENCES, "network": True},
     "vframes":    {"title": "Video → frames",   "outputs": [("frame1", "image")],
                    "static": ["video"]},
     "combine":    {"title": "Combine videos",   "outputs": [("video", "video")],
@@ -101,7 +109,7 @@ NODE_TYPES = {
     "soundtrack": {"title": "Soundtrack",       "outputs": [("video", "video")],
                    "static": ["video", "audio"]},
     "lipsync":    {"title": "Avatar / lipsync", "outputs": [("video", "video")],
-                   "static": ["image", "audio"], "network": True},
+                   "static": ["image", "audio", "audio2"], "network": True},
     "music":      {"title": "Music",            "outputs": [("audio", "audio")], "network": True},
     "remix":      {"title": "Remix audio",      "outputs": [("audio", "audio")],
                    "static": ["audio"], "network": True},
@@ -128,7 +136,7 @@ NODE_TYPES = {
 _LORA_FIELDS = ("loras", "loraUrl", "loraStrength")
 _IMAGE_FIELDS = ("model", "prompt", "size", "seed", "modelOpts", "customCivitaiAir", "aspect",
                  "negativePrompt", *_LORA_FIELDS)
-_VIDEO_FIELDS = ("model", "prompt", "resolution", "aspect", "duration", "fps", "num_samples", "modelOpts")
+_VIDEO_FIELDS = ("model", "prompt", "size", "resolution", "aspect", "duration", "fps", "num_samples", "modelOpts")
 _AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
 _WIRE_FIELDS = {
     "text": ("text",),

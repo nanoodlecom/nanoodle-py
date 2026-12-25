@@ -631,10 +631,10 @@ class TiersTest(unittest.TestCase):
 
     def test_white_space_in_a_setting_is_read_as_javascript_reads_it(self):
         # Python's \s and str.split() take \x1c-\x1f and \x85 for white space
-        # and miss \ufeff; JavaScript's \s is the other way round. A strict
-        # estimate priced reference text made of \x1c as no references, and a
+        # and miss \ufeff; JavaScript's \s is the other way round. An estimate
+        # priced reference text made of \x1c as no references, and a
         # "4000\x1cx\x1c4000" size at the megapixel rate, where JavaScript's
-        # estimate refuses both.
+        # estimate does neither.
         moss = self.moss_without_sizes()
         for ntype, usd in (("tvideo", 0.16), ("ivideo", 0.18)):
             for text in ("", " [ ] ", "\ufeff", "[\ufeff]"):
@@ -646,10 +646,10 @@ class TiersTest(unittest.TestCase):
                 r = one(ntype, "minimax/h3-hyper", fields, strict=True)
                 self.assertEqual((r.priced, r.unpriced), (0, 1), "%s %r" % (ntype, text))
             for text in ("\x1c", "\x1f", "\x85", "[\x85]"):
-                for strict in (False, True):
-                    r = one(ntype, "minimax/h3-hyper", {"prompt": "x", "duration": "6",
-                                                         "modelOpts": {"reference_images": text}}, strict=strict)
-                    self.assertEqual((r.priced, r.unpriced), (0, 1), "%s %r" % (ntype, text))
+                fields = {"prompt": "x", "duration": "6", "modelOpts": {"reference_images": text}}
+                self.near(one(ntype, "minimax/h3-hyper", fields).usd, 0.11, "%s %r" % (ntype, text))    # one reference
+                r = one(ntype, "minimax/h3-hyper", fields, strict=True)
+                self.assertEqual((r.priced, r.unpriced), (0, 1), "%s %r" % (ntype, text))
         for size in ("4000 x 4000", "4000\ufeffx\ufeff4000", "4000\u3000*4000"):
             r = one("image", "moss-image", {"prompt": "x", "size": size}, cats=moss, strict=True)
             self.near(r.usd, 0.8, repr(size))

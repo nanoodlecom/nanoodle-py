@@ -43,7 +43,7 @@ PIX = {"currency": "USD", "raw": {
 
 def _usd(pricing, fields, ctx=None):
     params = (ctx or {}).get("params") or {"duration": DUR}
-    return video_unit_usd(pricing, video_price_fields(params, fields), 0, False, None, ctx)
+    return video_unit_usd(pricing, video_price_fields(params, fields), ctx)
 
 
 class AudioSwitchTest(unittest.TestCase):

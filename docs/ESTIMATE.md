@@ -40,6 +40,8 @@ Get the lists from the provider's public model pages, such as `https://nano-gpt.
 The estimate prices what the run sends, with the [same defaults](SPEC-engine.md#empty-lengths-and-sizes). Empty means not set, `0` included.
 Give the run the same lists, with `catalog` or `--catalog`. Without them it [leaves out settings](SPEC-engine.md#settings-that-only-some-models-take) that only the list knows and sends a length as it was saved, so the bill can differ.
 
+An upload step that is still empty counts as filled, also when it is optional: the run can fill it. References over the limit of a video model are not sent and cost nothing.
+
 | Topic | What is priced | A guess when |
 | --- | --- | --- |
 | Text steps | 1000 tokens in, 500 or `maxTokens` out | a sound or clip is wired in: it is billed by its length. Never exact. `maxTokens` below 1 has no price |
@@ -47,13 +49,14 @@ Give the run the same lists, with `catalog` or `--catalog`. Without them it [lea
 | Image size | the size that the run sends: the one on the step when the model offers it, else its first size | the list has no price for that size |
 | Number of pictures | `variations` on Image, up to `max_output_images` in the list (1 when it is not there). One on Edit and Inpaint. Or the fixed number of the model | — |
 | Reference pictures | the extra charge in the list | the model bills actual use, or large references by tokens |
+| Video with references, an edit, a longer clip, motion from a clip | the rate that the list has for that job, and fees for pictures or for the request | it bills the length of a clip that goes in. Each clip then counts as long as the new video, up to the limit in the list. [All rules](SPEC-engine.md#what-the-inputs-of-a-video-step-cost) |
 | Video length | the length on the step, else the default in the list, at least the minimum the model bills. Models that bill whole seconds are rounded up. | see below |
-| Video resolution | the one on the step, else the default in the list | the list has no price for it, or `auto` follows the size of a source |
-| Frame rate | the one on the step, else the default in the list | — |
+| Video resolution | the one on the step, also inside its `size`, else the default in the list | the list has no price for it, or `auto` follows the size of a source |
+| Frame rate | the one on the step, else the default in the list. The dearer rate counts above the limit in the list, or above 30, and when no frame rate is known | — |
 | Sound in a video | the default in the list, or the model's own switch in `modelOpts` | another switch is set that may change the price |
 | End frame | the start-to-end price, when the list has one | — |
-| Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second. Not below the length that is sent beside the voice | the length is [not certain](#the-length-of-the-step-before), or the length that is sent costs more |
-| Video as source | the length that is sent, else `duration` of the step before. The rate is the one for an edit, else the one for a reference video | the length is not sent and [not certain](#the-length-of-the-step-before), the list bills the clip as well, or it lists no clip among the inputs of the model. Models that bill by the second of source video are `unpriced` when the step before has no `duration` |
+| Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second. Of two voices, both lengths together. Not below the length that is sent beside the voice | there are two voices, the length is [not certain](#the-length-of-the-step-before), or the length that is sent costs more |
+| Video as source | the length that is sent, else `duration` of the step before, or the longer one of the clip and the sound for its lips. The rate is the one for an edit, else the one for a reference video | the length is not sent and [not certain](#the-length-of-the-step-before), it is none that the model lists, the clip and the sound differ in length, the list has a price by the frame, or a price of its own for a clip and does not say that only the new seconds are billed, or it lists no clip among the inputs of the model. Models that bill by the second of source video are `unpriced` when the step before has no `duration` |
 | Music, Remix | the length on the step, held to the range in the list as the run does, else the default in the list, else 30 seconds | the price depends on a length that nobody states |
 | Speech | the text, else 600 characters | — |
 | Transcribe, Clean voice | the length of the recording: `duration` of the step before, else 30 seconds. With a sound and a clip wired, Clean voice sends the sound | the price depends on it and it is [not certain](#the-length-of-the-step-before) |

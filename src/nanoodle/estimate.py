@@ -42,18 +42,22 @@ silent tier. A model with no audio-switch descriptor stays silent.
 import json
 import math
 import re
-import threading
+from collections import namedtuple
 from collections.abc import Hashable, Mapping
 from typing import Any, Optional, Union
 
 from .catalog import supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
-from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_PORT_RE, Graph, Node, is_input_port
+from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Node, is_input_port
 from .lora import takes_lora
 from .model_settings import audio_settings, image_settings, video_settings
 from .models import SONG_COUNT_RE, audio_dropped_keys, current_model
+from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _probed, _quietly, _tier_entry,
+                           _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
+from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
+from .video_reference import (REF_KEYS, video_entry, video_hears, video_job_opts, video_ref_counts, video_sent_keys)
 
 # Billable node type → catalog kind. A type absent here is free and local.
 PRICE_KIND = {
@@ -64,9 +68,6 @@ PRICE_KIND = {
     "cleanvoice": "audio",
     "model3d": "model3d",
 }
-
-_VIDEO_FILTER = {"ivideo": "i2v", "vedit": "v2v", "tvideo": "t2v", "lipsync": "avatar"}
-_FILTER_TYPE = {v: k for k, v in _VIDEO_FILTER.items()}
 
 # Fallback assumptions when a run's real quantity isn't knowable up front.
 EST = {"llmInTokens": 1000, "llmOutTokens": 500, "ttsChars": 600,
@@ -159,14 +160,6 @@ class Estimate(object):
 
 # ---- small helpers -------------------------------------------------------------
 
-def _num(x):
-    """A catalog figure as a number, or None. A boolean is not a price here."""
-    if isinstance(x, bool) or x is None:
-        return None
-    n = js_number(x)
-    return n if math.isfinite(n) else None
-
-
 def _sent_num(x):
     """A count the request sends, as a number, or None. Unlike a catalog
     figure, True counts 1 and False 0, as the JavaScript estimate reads them:
@@ -215,17 +208,6 @@ def _gt(x, y):
     return x is not None and x == x and x > y
 
 
-def _jmax(*xs):
-    """Math.max: NaN when any argument is NaN, -inf with none."""
-    out = -math.inf
-    for x in xs:
-        if x != x:
-            return math.nan
-        if x > out:
-            out = x
-    return out
-
-
 def _jmin(*xs):
     out = math.inf
     for x in xs:
@@ -243,36 +225,6 @@ def _ceil(x):
 def _round(x):
     """Math.round: halves round up, as the editor rounds them."""
     return float(math.floor(x + 0.5)) if math.isfinite(x) else x
-
-
-def _first(*xs):
-    """The first value that is not None (JavaScript's ``??``)."""
-    for x in xs:
-        if x is not None:
-            return x
-    return None
-
-
-def _dict(x):
-    return x if isinstance(x, dict) else {}
-
-
-def _truthy(x):
-    """JavaScript truthiness: an empty dict or list is still a value there."""
-    if x is None or x is False:
-        return False
-    if isinstance(x, (int, float)) and not isinstance(x, bool):
-        return x == x and x != 0
-    if isinstance(x, str):
-        return x != ""
-    return True
-
-
-def _key(map_, k):
-    """``map_[k]`` as JavaScript reads it: the key written as text, exact case."""
-    if k is None:
-        return None
-    return map_.get(k if isinstance(k, str) else js_string(k))
 
 
 def _text_len(v):
@@ -343,7 +295,7 @@ class _Wiring(object):
     ``by_kind`` are the catalog's rows (_entries_by_kind)."""
 
     def __init__(self, graph, by_kind):
-        self._by_kind = by_kind
+        self.by_kind = by_kind
         self._by_id = {}
         for node in _nodes(graph):
             nid = _nid(node)
@@ -373,14 +325,14 @@ class _Wiring(object):
             if _to(link)[1] == port:
                 nid = (link.get("from") or {}).get("node")
                 found = self._by_id.get(nid) if isinstance(nid, Hashable) else None
-                return found and _with_sent_length(found, self._by_kind)
+                return found and _with_sent_length(found, self)
         return None
 
     def keeps_length(self, source):
         """Whether what a step hands on is sure to be as long as its ``duration`` says: an upload, a
         render3d, or a step that sends the length to a model whose row takes one."""
         ntype, f = _ntype(source), _fields(source)
-        kind, _model_id, entries = _listed(source, self._by_kind)
+        kind, _model_id, entries = _listed(source, self.by_kind)
         if any(self.feeds(source, port) for port in ("duration", "model", "modelOpts", "extraJson")):
             return False
         if kind is None:
@@ -391,8 +343,8 @@ class _Wiring(object):
         row, step = entries[0], _as_step(source)
         if kind == "audio":
             return (supported(row) is not None and _empty_free_form(f.get("extraJson"), True)
-                    and "duration" in audio_settings(step, row)[0])
-        sent, params = video_settings(step, row)[0], _dict(_dict(row.get("supported_parameters")).get("parameters"))
+                    and "duration" in _sent_settings(step, kind, row, self))
+        sent, params = _sent_settings(step, kind, row, self), _dict(_dict(row.get("supported_parameters")).get("parameters"))
         length, made = _first(sent.get("duration"), sent.get("seconds")), _dict(row.get("pricing")).get("supported_durations")
         return (length is not None
                 and (_truthy(params.get("duration")) or _truthy(params.get("seconds"))
@@ -401,38 +353,6 @@ class _Wiring(object):
 
 
 # ---- guesses and read tracking ---------------------------------------------------
-
-# Why the node being priced is a guess. _priced_node starts a list for each
-# node; the helpers below add a reason whenever they have to fall back. Each
-# thread prices one node at a time.
-_state = threading.local()
-
-
-def _guess(why):
-    g = getattr(_state, "guesses", None)
-    if g is not None and why not in g:
-        g.append(why)
-
-
-def _quietly(fn):
-    """Run fn without recording guesses (a probe price, not the node's price)."""
-    saved = getattr(_state, "guesses", None)
-    _state.guesses = None
-    try:
-        return fn()
-    finally:
-        _state.guesses = saved
-
-
-def _probed(fn):
-    """The same, with the reasons the probe would have given for a guess: ``{"v", "why"}``."""
-    saved = getattr(_state, "guesses", None)
-    _state.guesses = why = []
-    try:
-        return {"v": fn(), "why": why}
-    finally:
-        _state.guesses = saved
-
 
 class _Tracked(dict):
     """A pricing dict that records which fields are read, so unread ones can be found.
@@ -467,91 +387,6 @@ def untracked(pricing):
 
 
 # ---- tiers and durations -----------------------------------------------------------
-
-_ARRAY_INDEX_RE = re.compile(r"0|[1-9][0-9]{0,9}")
-
-
-def _js_keys(d):
-    """The keys of ``d`` in the order JavaScript lists an object's keys: whole
-    numbers written plainly ("0", "10"; not "07", "-1" or "1.5") first, from
-    the smallest, then the others as written. A catalog parsed in JavaScript
-    comes out in that order, so where the estimate takes a first key or keeps
-    the first of equal entries, both libraries pick the same one."""
-    whole, rest = [], []
-    for k in d:
-        s = k if isinstance(k, str) else js_string(k)
-        if _ARRAY_INDEX_RE.fullmatch(s) and int(s) < 2 ** 32 - 1:
-            whole.append((int(s), k))
-        else:
-            rest.append(k)
-    whole.sort(key=lambda x: x[0])
-    return [k for _n, k in whole] + rest
-
-
-def _tier_entry(map_, tier):
-    """The entry of a tier map for ``tier``: the exact key, else the same key in another case."""
-    if tier is None or tier == "":
-        return None
-    key = tier if isinstance(tier, str) else js_string(tier)
-    if key in map_:
-        return map_[key]
-    lower = key.lower()
-    for k in map_:
-        if str(k).lower() == lower:
-            return map_[k]
-    return None
-
-
-def _no_price_for(want):
-    if want is not None and want != "":
-        return 'the catalog lists no price for "%s"' % js_string(want)
-    return "the catalog price depends on a tier the run does not choose"
-
-
-def pick_by_res(map_, req_res=None, def_res=None):
-    """The price for the tier the run requests (``req_res``; ``def_res`` only when
-    it requests none). A tier the map does not list is not priced from another
-    tier: the dearest entry is used and the node becomes a guess. A map with one
-    price for every tier needs no tier."""
-    if not isinstance(map_, dict):
-        return None
-    want = req_res if (req_res is not None and req_res != "") else def_res
-    hit = _num(_tier_entry(map_, want))
-    if hit is not None:
-        return hit
-    vals = [v for v in (_num(x) for x in map_.values()) if v is not None]
-    if not vals:
-        return None
-    top = max(vals)
-    if any(v != top for v in vals):
-        _guess(_no_price_for(want))
-    return top
-
-
-def pick_obj_by_res(map_, req_res=None, def_res=None):
-    if not isinstance(map_, dict):
-        return None
-    want = req_res if (req_res is not None and req_res != "") else def_res
-    hit = _tier_entry(map_, want)
-    if isinstance(hit, dict):
-        return hit
-    objs = [map_[k] for k in _js_keys(map_) if isinstance(map_[k], dict)]
-    if not objs:
-        return None
-    if len(objs) > 1:
-        _guess(_no_price_for(want))
-
-    # The table with the dearest entry stands in for the one the catalog does not
-    # name; of equally dear tables, the first in JavaScript's key order.
-    def dearest(o):
-        return _jmax(*[v for v in (_num(x) for x in o.values()) if v is not None])
-
-    best = objs[0]
-    for o in objs[1:]:
-        if dearest(o) > dearest(best):
-            best = o
-    return best
-
 
 def pick_dur(pricing, raw, fields):
     p = pricing or {}
@@ -611,10 +446,10 @@ def per_second_quantity(pricing, seconds):
     # priced as requested.
     floors = []
     for k in ("minimum_billable_duration", "minimum_billable_seconds", "minimum_duration",
-              "minimum_request_duration", "minimum_duration_seconds"):
+              "minimum_request_duration", "minimum_duration_seconds", "minimum_seconds"):
         v = _num(p.get(k))
         floors.append(0 if v is None else v)
-    return _jmax(seconds, _jmax(*floors))
+    return _jmax(_ceil(seconds) if p.get("rounding") == "ceil_whole_seconds" else seconds, *floors)
 
 
 def _frame_limited_billing(pricing, fields, seconds):
@@ -659,7 +494,7 @@ def video_pricing_has_duration_rate(p):
 
 def apply_video_quote_pricing(model_id, pricing):
     q = VIDEO_QUOTE_PER_SECOND.get(model_id)
-    p = pricing or {}
+    p = _dict(pricing)
     if not q or video_pricing_has_duration_rate(p):
         return p
     out = dict(p)
@@ -678,16 +513,6 @@ def video_price_fields(params, fields):
     out = dict(fields)
     out["duration"] = ""
     return out
-
-
-def video_lora_on(fields):
-    """A LoRA row counts only once it carries a URL: the runner sends nothing
-    for a blank row, so a blank row must not flip the estimate onto the LoRA tier.
-    _priced_node has taken the rows away where the model takes none."""
-    f = fields or {}
-    rows = f.get("loras") if isinstance(f.get("loras"), list) else (
-        [{"url": f.get("loraUrl")}] if js_trim(js_string(f.get("loraUrl") or "")) else [])
-    return any(js_trim(js_string(_dict(r).get("url") or "")) for r in rows)
 
 
 def _is_on(val):
@@ -762,19 +587,10 @@ def video_audio_on(fields, audio_ctx=None):
     return False
 
 
-def pricing_advertises_refs(pricing):
-    if not pricing:
-        return False
-    if pricing.get("included_reference_images") is not None or pricing.get("extra_reference_image") is not None:
-        return True
-    mm = pricing.get("per_second_by_mode") or pricing.get("per_second_by_mode_and_resolution")
-    return bool(isinstance(mm, dict) and mm.get("reference_to_video") is not None)
-
-
 # Source-video billing is distinct from a requested output duration. Never use
 # maximum_seconds (an input limit) or the node's legacy five-second default as money.
 def _input_video_price_fields(pricing, fields, source, measured_seconds):
-    if not pricing or pricing.get("unit") != "input_video_second":
+    if _dict(pricing).get("unit") != "input_video_second":
         return fields
     # A source length its own runner does not send (is_unset) is no hint: the
     # source makes its default length.
@@ -802,32 +618,24 @@ def _input_video_second_rate(pricing, fields, ctx):
 
 # ---- video ---------------------------------------------------------------------
 
-def video_unit_usd(pricing, fields, ref_wired=0, video_wired=False, node_filter=None, audio_ctx=None,
-                   node_type=None, image_inputs=0, end_frame=False):
+def video_unit_usd(pricing, fields, audio_ctx=None, node_type=None, image_inputs=0, end_frame=False):
     """USD for one video request.
 
-    A video run bills a higher tier when reference images are wired or the
-    model's audio switch is on. ``ref_wired`` comes from the graph wiring (a
-    count of wired refN ports, or a boolean); the audio switch and reference
-    mode ride in ``fields["modelOpts"]``. ``audio_ctx`` is ``{"params",
-    "defaults", "sp"}`` from the catalog's supported_parameters: an untouched
-    switch uses that default instead of assuming audio off. ``node_type`` names
-    the request's task; older callers pass ``node_filter`` ("i2v", "v2v", …) or
-    ``video_wired`` instead.
+    A video run bills a higher tier when references are wired or the model's
+    audio switch is on. The audio switch and the job ride in
+    ``fields["modelOpts"]``. ``fields`` also counts the wired references
+    (video_ref_counts) and says whether a source ``clip`` is wired.
+    ``audio_ctx`` is ``{"params", "defaults", "sp"}`` from the catalog's
+    supported_parameters: an untouched switch uses that default instead of
+    assuming audio off.
     """
-    if node_type is None:
-        node_type = _FILTER_TYPE.get(node_filter) or ("vedit" if video_wired else None)
     p = pricing or {}
     f = fields or {}
     opts = _opts(f)
     audio_on = video_audio_on(f, audio_ctx)
-    if isinstance(ref_wired, bool):
-        ref_count = 1 if ref_wired else 0
-    elif isinstance(ref_wired, (int, float)):
-        ref_count = max(0, int(ref_wired)) if math.isfinite(ref_wired) else 0
-    else:
-        ref_count = 1 if ref_wired else 0
-    ref_on = ref_count > 0 or bool(re.search("reference", js_string(opts.get("mode") or ""), re.I))
+    ref_count = f.get("refs") or 0
+    ref_on = (ref_count > 0 or (f.get("ref_videos") or 0) > 0
+              or bool(re.search("reference", js_string(opts.get("mode") or ""), re.I)))
     usd = video_base_usd(p, f, audio_on, ref_on, audio_ctx, node_type, end_frame)
     if _finite(usd) and audio_on and p.get("audio_multiplier") is not None:
         m = _num(p.get("audio_multiplier"))
@@ -840,35 +648,27 @@ def video_unit_usd(pricing, fields, ref_wired=0, video_wired=False, node_filter=
         per = _num(tier.get("reference_image_or_audio")) if tier else None
         if per is not None:
             usd += per * ref_count
-    # "multiplied by high_fps_multiplier unless fps is a number at or below high_fps_threshold"
-    if _finite(usd) and p.get("high_fps_threshold") is not None and p.get("high_fps_multiplier") is not None:
-        fps = _num(_first(f.get("fps"), opts.get("fps"), opts.get("frames_per_second")))
+    # "multiplied by high_fps_multiplier unless fps is a number at or below high_fps_threshold".
+    # _frame_limited_billing counts it by itself.
+    if _finite(usd) and p.get("high_fps_multiplier") is not None and _billing_rule(p) != FRAME_LIMIT_BILLING:
+        fps = _num(_first(f.get("fps"), opts.get("fps"), opts.get("frames_per_second"), p.get("default_fps")))
         limit = _num(p.get("high_fps_threshold"))
-        if not (fps is not None and limit is not None and fps <= limit):
+        if not (fps is not None and fps <= (30 if limit is None else limit)):
             m = _num(p.get("high_fps_multiplier"))
             usd *= 1 if m is None else m
     if _finite(usd):
-        usd += _video_fees_usd(p, ref_count, image_inputs, ref_on)
+        usd += _video_fees_usd(p, f, image_inputs)
     return _video_minimum_usd(p, f, usd)
 
 
-def _video_fees_usd(p, ref_count, image_inputs, ref_on):
+def _video_fees_usd(p, f, image_inputs):
     """Charges on top of the seconds: a fee per request (CopyCat), per input image
-    sent (Grok Imagine), per wired reference image (HeyGen), and per reference
-    beyond the ones the price includes (MiniMax H3)."""
-    fees = _num(p.get("fixed_per_request")) or 0
-    ref_mode = p.get("reference_mode") if ref_on else None
-    if ref_mode is not None and isinstance(p.get("reference_mode"), dict) and ref_count > 0:
-        fees += (_num(ref_mode.get("per_reference_image")) or 0) * ref_count
-    if p.get("image_input_fee") is not None:
-        fees += (_num(p.get("image_input_fee")) or 0) * (image_inputs + ref_count)
-    if ref_count > 0:
-        if p.get("reference_image_price") is not None:
-            fees += (_num(p.get("reference_image_price")) or 0) * ref_count
-        if p.get("extra_reference_image") is not None:
-            included = _num(p.get("included_reference_images"))
-            fees += (_num(p.get("extra_reference_image")) or 0) * max(0, ref_count - (included or 0))
-    return fees
+    sent (Grok Imagine), and for reference pictures (HeyGen, MiniMax H3)."""
+    # Grok Imagine 1.5 names the fee of a reference by itself.
+    named = _dict(p.get("reference_mode")).get("per_reference_image") is not None
+    inputs = image_inputs + (0 if named else f.get("ref_images") or 0)
+    return ((_num(p.get("fixed_per_request")) or 0) + (_num(p.get("image_input_fee")) or 0) * inputs
+            + video_ref_fee_usd(p, f))
 
 
 def _video_minimum_usd(p, f, usd):
@@ -910,10 +710,6 @@ def _mode_rates(p, task):
     return table if isinstance(table, dict) and table.get("per_second") is not None else None
 
 
-# Lists that price the clip of a video edit call it a reference video.
-_CLIP_RATE_RE = re.compile(r"reference_video|video_reference")
-
-
 # Billing text by request mode (Wan 2.7, HappyHorse). "generated output seconds"
 # is what the per-second rate prices; "5 reference seconds plus generated output
 # seconds" bills five seconds more at that rate. A request with reference images
@@ -953,6 +749,11 @@ def _mode_billing_seconds(p, node_type, ref_on):
     return max(extras) if extras else 0
 
 
+def _video_job(opts):
+    """The job that the model options name, as text."""
+    return js_string(_first(opts.get("mode"), opts.get("task"), ""))
+
+
 # Whether a catalog price field can apply to this video request. A field for an
 # input the run does not send (a source or reference video, reference images,
 # a LoRA), a task it does not ask for, or an audio tier it does not select
@@ -965,16 +766,22 @@ def _video_field_applies(key, req):
         return False
     # A field applies only if every condition its name states holds.
     rules = (
-        (r"source_video|input_video|video_input|reference_video|video_reference", sends_video),
+        (r"source_video|input_video|video_input|reference_video|video_reference",
+         sends_video or (req.get("ref_videos") or 0) > 0),
         (r"without_audio", not req.get("audio_on")),
         (r"(?:^|_)with_audio|audio_(?:surcharge|addons|fee|multiplier)", req.get("audio_on")),
         (r"first_last_frame", bool(req.get("end_frame"))),
-        (r"reference|(?:^|_)refs?(?:_|\Z)", req.get("ref_on") or (req.get("node_type") == "vedit" and (
-            k == "reference_mode" or _CLIP_RATE_RE.search(k)))),
+        # Lists that price the clip of an edit call it a reference video.
+        (r"reference|(?:^|_)refs?(?:_|\Z)", req.get("ref_on") or (
+            req.get("node_type") == "vedit" and re.search(r"reference_video|video_reference|^reference_mode\Z", k))),
+        (r"reference_image", (req.get("ref_images") or 0) > 0),
         (r"^text_mode\Z|text_to_video", req.get("task") == "text_to_video"),
         (r"^image_mode\Z|image_to_video", req.get("task") == "image_to_video"),
         (r"lora", req.get("lora_on")),
         (r"edit|extend|motion_control|upscale|lipsync|dubbing", sends_video),
+        (r"video_extend", "extend" in req["job"]),
+        (r"motion_control", "motion" in req["job"]),
+        (r"talking_avatar", "avatar" in req["job"]),
         # PixVerse C1 bills start + end frame requests as transitions.
         (r"transition", sends_video or bool(req.get("end_frame"))),
         # A request mode with its own table (Grok Imagine 1.5 text_mode) is not billed the top-level rates.
@@ -1024,9 +831,7 @@ def _tiered_rate(p, f, req, pick_rate):
     named = _rate_tables(p)
     tables = [t for t in named if _video_field_applies(t[0], req)]
     if req.get("node_type") == "vedit":
-        # The clip of a video edit bills the rates for an edit, else those for a reference video.
-        tables = ([t for t in tables if "video_edit" in t[0]]
-                  or [t for t in tables if _CLIP_RATE_RE.search(t[0])] or tables)
+        tables = [t for t in tables if "video_edit" in t[0]] or tables
     if not tables:
         return None
     for _name, table in named:
@@ -1122,6 +927,15 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
                         _dict(_dict(sp.get("parameters")).get("b_roll")).get("default"))
         if b_roll is True or b_roll == "true":
             bill_dur += _num(p.get("b_roll_extra_seconds")) or 0
+    clip, ref_videos = bool(f.get("clip")), f.get("ref_videos") or 0
+    if (ref_on or clip) and _dict(p.get("reference_mode")).get("per_1000_extra_reference_tokens") is not None:
+        _guess("the catalog bills large references by tokens, which the estimate does not count")
+    v = video_job_usd(p, f, bill_dur, clip)
+    if v is not None:
+        # read: the job's own rate supersedes the plain one
+        p.get("per_second_by_resolution")
+        p.get("output_per_second")
+        return v
     # Wan 2.7: a reference request also bills reference seconds.
     bill_dur += _mode_billing_seconds(p, node_type, ref_on)
     tier_res = frame_bill["resolution"] if frame_bill else res
@@ -1129,15 +943,16 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
     def rp(m):
         return pick_by_res(m, tier_res, def_res)
 
-    req = {"node_type": node_type, "ref_on": ref_on, "audio_on": audio_on, "lora_on": video_lora_on(f),
+    req = {"node_type": node_type, "ref_on": ref_on, "ref_images": f.get("ref_images"), "ref_videos": ref_videos,
+           "job": _video_job(_opts(f)), "audio_on": audio_on, "lora_on": video_lora_on(f),
            "task": _video_task(node_type, ref_on), "sp": (audio_ctx or {}).get("sp")}
 
     # FLUX.3 nested quality × mode × resolution (a catalog shape the editor
     # chip prices this way).
-    if p.get("full_per_second_by_mode_and_resolution") or p.get("draft_per_second_by_mode"):
-        v = _flux3_rate(p, f, node_type, rp)
+    if _is_flux3(p):
+        v = _flux3_rate(p, f, rp)
         if v is not None:
-            return v * dur
+            return v * bill_dur
 
     # PixVerse C1 bills a start + end frame request as a transition: the base
     # rate × the resolution's multiplier × seconds, plus a flat fee with audio on.
@@ -1173,8 +988,6 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
     # The top-level rates describe the modes without a table of their own.
     mode_table = _mode_rates(p, req["task"])
     if mode_table:
-        if mode_table.get("per_1000_extra_reference_tokens") is not None:
-            _guess("the catalog bills large references by tokens, which the estimate does not count")
         ps = mode_table["per_second"]
         v = rp(ps) if isinstance(ps, dict) else _num(ps)
         if v is not None:
@@ -1350,6 +1163,8 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
         v = (_num(p.get("per_target_megapixel_second")) or 0) * mp * bill_dur
         return _jmax(v, _num(p.get("minimum_price")) or 0)
     if p.get("per_frame_unit") is not None:
+        if clip:
+            _guess("the catalog bills the frames of a clip, and how many it has is not known")
         fpu = _num(p.get("frames_per_unit")) or 1
         return (dur * EST["videoFps"] / fpu) * (_num(p.get("per_frame_unit")) or 0)
     if p.get("base_price") is not None:
@@ -1406,17 +1221,23 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
         v = pick_by_res(pvm)
         if v is not None:
             return v
+
+    # Newer entries name each rate after what it covers. A source clip or a reference clip has its own.
+    def listed():
+        if clip and not re.search("rate x output seconds", js_string(p.get("billing")), re.I):
+            guess_clip_length()
+        refs = (f.get("refs") or 1) if ref_on or _has_authored_video_refs(_opts(f)) else 0
+        return video_listed_usd(p, f, bill_dur, audio=audio_on, image=node_type == "ivideo", video=clip, refs=refs,
+                                ref_videos=ref_videos)
+
+    names_clip = (any(re.search("(?:reference|source|input)_video", str(k)) for k in p)
+                  or re.search(r"\(source-video seconds", js_string(p.get("billing")), re.I))
+    if names_clip and (clip or ref_videos > 0):
+        v = listed()
+        if v is not None:
+            return v
     # Audio and silent rates by resolution (Wan 2.6 Flash): the audio switch picks one.
     audio_table = p.get("with_audio_per_second_by_resolution") if audio_on else p.get("without_audio_per_second_by_resolution")
-    clip_table = (p.get("reference_video_with%s_audio_per_second_by_resolution" % ("" if audio_on else "out"))
-                  if node_type == "vedit" else None)
-    if isinstance(clip_table, dict):
-        # PixVerse V6: whether the clip or the video that is made has this shortest length is not said.
-        if untracked(p).get("reference_video_minimum_billable_duration") is not None:
-            _guess("the catalog bills a clip by a length of its own")
-        v = rp(clip_table)
-        if v is not None:
-            return v * _jmax(bill_dur, _num(p.get("reference_video_minimum_billable_duration")) or 0)
     if isinstance(audio_table, dict):
         v = rp(audio_table)
         if v is not None:
@@ -1431,15 +1252,27 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
     v = _tiered_rate(p, f, req, rp)
     if v is not None:
         return v * bill_dur
-    return generic_scan_usd(p, bill_dur, tier_res)
+    v = listed()
+    if v is not None:
+        return v
+    v = generic_scan_usd(p, bill_dur, tier_res)
+    # Gemini Omni 1.2: the provider holds this amount and gives back what the run did not use.
+    held = _num(p.get("reservation_usd"))
+    return max(v or 0, held) if _gt(held, 0) else v
 
 
-def _flux3_rate(p, f, node_type, rp):
+def _is_flux3(p):
+    return bool(p.get("full_per_second_by_mode_and_resolution") or p.get("draft_per_second_by_mode"))
+
+
+def _flux3_rate(p, f, rp):
     """FLUX.3: quality (full, draft, enhance) × mode (standard, extend) × resolution."""
     opts = _opts(f)
     q = str(opts.get("quality") if opts.get("quality") is not None else "full").lower()
-    # A video edit, or a mode or task that names extending, bills the extend rates.
-    extend = (node_type == "vedit"
+    # A clip that goes on or is edited, or a mode or task that names extending, bills the extend rates.
+    if f.get("clip"):
+        guess_clip_length()
+    extend = (f.get("clip")
               or any(re.search("extend", str(opts.get(key) or ""), re.I) for key in ("mode", "task")))
     mode_key = "extend" if extend else "standard"
     # read: the quality the request picks decides between these tables
@@ -2336,9 +2169,9 @@ def avatar_clamp_secs(model, secs, pricing):
     return min(hi, max(lo, secs))
 
 
-def _lipsync_audio_seconds(node, wiring):
+def _lipsync_audio_seconds(node, wiring, port="audio"):
     """Seconds the wired audio of an Avatar step will run, from the static graph."""
-    src = wiring.source(node, "audio")
+    src = wiring.source(node, port)
     if src is None:
         return None
     ts = wiring.source(src, "prompt")
@@ -2370,22 +2203,17 @@ def _lists_a_length(m):
 
 # ---- video request shape ------------------------------------------------------------------
 
-_VIDEO_REFERENCE_KEYS = ("reference_images", "reference_image_urls", "referenceImages")
+_VideoRun = namedtuple("_VideoRun", "entry ports job_opts counts hears")
 
 
-def _video_model_takes_refs(m):
-    """Whether the runner sends wired reference images to this model: when the
-    catalog lists a reference-image parameter, when the model's mode select offers
-    a reference mode, or when its pricing prices references. The estimate uses
-    the runner's rule, or a reference the run sends goes unpriced."""
-    sp = _dict(m.get("supported_parameters"))
-    pp = _dict(sp.get("parameters") if _truthy(sp.get("parameters")) else sp)
-    mode_options = _dict(pp.get("mode")).get("options")
-    reference_mode = isinstance(mode_options, list) and any(
-        isinstance(o, dict) and re.match(r"reference\b", js_string(o["value"]) if o.get("value") is not None else "", re.I)
-        for o in mode_options)
-    return (any(k in pp for k in _VIDEO_REFERENCE_KEYS) or reference_mode
-            or pricing_advertises_refs(untracked(m.get("pricing"))))
+def _video_run(node, model, wiring):
+    """What the wires of a video step make of its request (video_reference.py)."""
+    ntype = _ntype(node)
+    entry = video_entry({"video": [dict(model, pricing=untracked(model.get("pricing")))]}, model.get("id"))
+    ports = list(dict.fromkeys(js_string(_to(link)[1]) for link in wiring.into(node)))
+    job_opts = video_job_opts(ntype, entry, _opts(_fields(node)), ports)
+    return _VideoRun(entry, ports, job_opts, video_ref_counts(ntype, entry, job_opts, ports),
+                     video_hears(ntype, entry, job_opts, ports))
 
 
 _NO_REFS_TEXT_RE = re.compile(r"{0}*(?:\[{0}*\])?{0}*".format(_WS))
@@ -2393,7 +2221,7 @@ _NO_REFS_TEXT_RE = re.compile(r"{0}*(?:\[{0}*\])?{0}*".format(_WS))
 
 def _has_authored_video_refs(options):
     o = _dict(options)
-    for key in _VIDEO_REFERENCE_KEYS:
+    for key in REF_KEYS["ref"]:
         value = o.get(key)
         if isinstance(value, list):
             if value:
@@ -2412,7 +2240,7 @@ def _assumed_clip_seconds(pricing, fields, sp):
     lists or bills bounds it (with nothing listed, 5 s is assumed). None when it
     is stated: a sent duration, a catalog default or fixed length, or one listed
     length. ``shortest`` is the other end of the range, to see whether it matters."""
-    p = pricing or {}
+    p = _dict(pricing)
     raw = p.get("raw") if isinstance(p.get("raw"), dict) else {}
     if not is_unset(fields.get("duration")):
         return None
@@ -2490,6 +2318,15 @@ def _plain_seconds(v):
 _NOT_PLAIN = "the catalog does not say how the provider reads a length that is not a plain number of seconds"
 
 
+def _listed_lengths(pricing, param):
+    """The lengths that a model makes: those of its duration select, else the ones in the pricing block
+    (MiniMax Hailuo 2.3 Pro makes 5 s clips and has no duration parameter)."""
+    def seconds(listed):
+        found = (_num(o.get("value") if isinstance(o, dict) else o) for o in (listed if isinstance(listed, list) else ()))
+        return [s for s in found if _gt(s, 0)]
+    return seconds(_dict(param).get("options")) or seconds(_dict(pricing).get("supported_durations"))
+
+
 def _video_request_fields(model, f, node_type, sent):
     """The resolution, duration and frame rate a video request sends: ``sent``, the
     keys of model_settings.video_settings, else a modelOpts copy, else nothing, and
@@ -2505,6 +2342,10 @@ def _video_request_fields(model, f, node_type, sent):
     blank = is_unset
     out = dict(f, fps=_first(sent.get("fps"), sent.get("frames_per_second")))
     res = sent.get("resolution")
+    if res is None and dims and _truthy(dims.get("size")) and not _truthy(dims.get("resolution")):
+        # "720p_9:16": a size can name the resolution. It goes out beside no other one.
+        tier = re.match("[0-9]+p(?=_)", js_string(_first(sent.get("size"), opts.get("size"))))
+        res = tier and tier[0]
     if res is None and dims is None and not blank(f.get("resolution")):
         res = f.get("resolution")
         # Without a parameter list the run's catalog check cannot be mirrored.
@@ -2584,17 +2425,8 @@ def _video_request_fields(model, f, node_type, sent):
     # A length the duration list does not offer is not known to bill as asked
     # (Kling O1 runs 5 or 10 s and bills the larger of that and the request): the
     # next listed length up is priced, or the requested one above the longest, as
-    # a guess. The list is the duration select's, else the one the pricing block
-    # gives (MiniMax Hailuo 2.3 Pro makes 5 s clips and has no duration parameter).
-    from_select = []
-    if isinstance(d_dict.get("options"), list):
-        from_select = [s for s in (_num(o.get("value") if isinstance(o, dict) else o) for o in d_dict["options"])
-                       if s is not None and s > 0]
-    if from_select:
-        listed = from_select
-    else:
-        supported = pricing.get("supported_durations")
-        listed = [s for s in (_num(x) for x in supported) if s is not None and s > 0] if isinstance(supported, list) else []
+    # a guess.
+    listed = _listed_lengths(pricing, d_dict)
     want = js_parse_float(out.get("duration"))
     if listed and math.isfinite(want) and want not in listed:
         up = [s for s in listed if s > want]
@@ -2620,40 +2452,19 @@ def _video_request_fields(model, f, node_type, sent):
     return out
 
 
-def _video_free_form(node, m, wiring, lp, dims0, sent):
+def _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys):
     """The check of a video step's modelOpts (_free_form_guesses), to call with
     whether the length matters. Keys that never go out as saved are no media:
-    the step's own settings (``sent``), wired reference images under the key the
-    runner sends them by (video_nodes._video_references), and on a video edit the
-    background image or keyframes it drops where its entry does not take them, or
-    replaces with a wired one, and the character image a wire replaces
-    (video_nodes.run_vedit). Each is read from the entry as the runner reads it."""
-    f = _fields(node)
-    ntype = _ntype(node)
-    sp_run = m.get("supported_parameters") or {}
-    params_run = (sp_run.get("parameters") or sp_run) if isinstance(sp_run, dict) else {}
-    pp_run = _dict(params_run)
-    gone = set(sent)
-    if ntype in ("tvideo", "vedit") and wiring.ports(node, REF_PORT_RE):
-        key = next((k for k in _VIDEO_REFERENCE_KEYS if k in pp_run), None)
-        modes = _dict(pp_run.get("mode")).get("options")
-        if key is None and (pricing_advertises_refs(_dict(untracked(m.get("pricing")))) or any(
-                isinstance(o, dict) and re.match(r"reference\b", str(o.get("value")), re.I)
-                for o in (modes if isinstance(modes, list) else []))):
-            key = "reference_images"
-        if key is not None:
-            gone.add(key)
-    if ntype == "vedit":
-        listed = isinstance(params_run, (dict, list, tuple, str)) and "background_image" in params_run
-        if not listed or wiring.feeds(node, "background"):
+    the step's own settings (``sent``), what a wire brings under the model's own
+    key (``wire_keys``, from video_sent_keys), and on a video edit the background
+    image or keyframes it drops where its entry does not take them, or replaces
+    with a wired one, and the character image a wire replaces (video_nodes.run_vedit)."""
+    f, params, mods, gone = _fields(node), run.entry.params, run.entry.mods, {*sent, *wire_keys}
+    if _ntype(node) == "vedit":
+        if not _truthy(params.get("background_image")) or wiring.feeds(node, "background"):
             gone.add("background_image")
-        kf = pp_run.get("keyframes")
-        if not (isinstance(kf, dict) and kf.get("type") == "array") or wiring.feeds(node, "keyframe"):
+        if _dict(params.get("keyframes")).get("type") != "array" or wiring.feeds(node, "keyframe"):
             gone.add("keyframes")
-        arch = _dict(m.get("architecture"))
-        mods = arch.get("input_modalities")
-        if not isinstance(mods, list):
-            mods = str(arch.get("modality") or "").split("->")[0].split("+")
         if wiring.feeds(node, "image") and "image" in mods and "video" in mods and "text" not in mods:
             gone.add("imageDataUrl")
     handled = {"seconds" if (dims0 is not None and not _truthy(dims0.get("duration")) and _truthy(dims0.get("seconds")))
@@ -2748,25 +2559,22 @@ def _node_unit_usd(node, m, wiring):
     if kind == "video":
         sp = _dict(m.get("supported_parameters"))
         pp = _dict(sp.get("parameters") if _truthy(sp.get("parameters")) else sp)
-        # Refs the run WILL send must forecast at the ref tier. Count, not a boolean:
-        # H3 LoRA adds reference_image_or_audio once per wired refN port. Only
-        # Text→Video and Video edit send wired references.
-        ref_count = 0
-        if ntype in ("tvideo", "vedit") and _video_model_takes_refs(m):
-            ref_count = len(wiring.ports(node, REF_PORT_RE))
+        # The job these wires ask for, and the references the run will send with them.
+        run = _video_run(node, m, wiring)
+        wire_keys = video_sent_keys(ntype, run.entry, run.job_opts, run.ports)
         opts = _opts(f)
         # modelOpts goes out after the step's own settings (video_nodes._submit). The
         # length under the model's wire name (_video_request_fields), a resolution,
         # an audio switch, a tier and the sample count are priced; see
         # _free_form_guesses for the rest.
-        lp = _dict(untracked(pricing))
+        lp = untracked(pg)
         dims0 = sp.get("parameters") if isinstance(sp.get("parameters"), dict) else None
-        sent = video_settings(node, m)[0]
-        free_form = _video_free_form(node, m, wiring, lp, dims0, sent)
-        mode = _first(opts.get("mode"), _dict(sp.get("defaults")).get("mode"), _dict(pp.get("mode")).get("default"), "auto")
+        sent = video_settings(node, m, run.job_opts)[0]
+        free_form = _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys)
+        mode = _first(run.job_opts.get("mode"), _dict(sp.get("defaults")).get("mode"), _dict(pp.get("mode")).get("default"), "auto")
         if (pg.get("duration_meter") == "requested_whole_seconds"
                 and (_truthy(pg.get("text_to_video_per_duration")) or _truthy(pg.get("image_to_video_per_duration")))
-                and not ref_count and mode != "reference-to-video" and ntype in ("tvideo", "ivideo")
+                and not run.counts["refs"] and mode != "reference-to-video" and ntype in ("tvideo", "ivideo")
                 and not _has_authored_video_refs(f.get("modelOpts"))):
             # A runtime wire can replace the stored duration after a forecast is made.
             if wiring.feeds(node, "duration"):
@@ -2793,27 +2601,40 @@ def _node_unit_usd(node, m, wiring):
         params_c, defaults_c = _param_ctx(m)
         audio_ctx = {"params": params_c, "defaults": defaults_c, "sp": sp}
         source = wiring.source(node, "video")
-        quote = _input_video_price_fields(pricing, _video_request_fields(m, f, ntype, sent), source, None)
-        # An avatar lasts as long as its voice, and an edit that is sent no length as long as its clip.
-        by_source = pg.get("unit") == "input_video_second"
-        follows = own_length = None
+        quote = dict(_input_video_price_fields(pg, _video_request_fields(m, f, ntype, sent), source, None),
+                     modelOpts=run.job_opts, clip=ntype == "vedit", **run.counts)
+        # An avatar lasts as long as its voice, a lip-sync model on a clip bills that too, and an edit that is
+        # sent no length lasts as long as its clip.
+        by_source = lp.get("unit") == "input_video_second"
+        voiced = ntype == "lipsync" or "input_audio" in js_string(lp.get("unit") or "")
+        follows = own_length = input_seconds = None
         known = False
-        if ntype == "lipsync":
-            follows, known = "voice", _source_seconds(node, wiring, "audio")[1]
+        if voiced:
+            follows = "voice"
+            input_seconds, known = _source_seconds(node, wiring, "audio")
             secs = _lipsync_audio_seconds(node, wiring)
+            if "right_audio" in wire_keys:
+                # LongCat bills the longer one when they speak together, both when they take turns.
+                _guess("the catalog bills two voices by the order they speak in, which the estimate does not read")
+                secs = (secs or 0) + (_lipsync_audio_seconds(node, wiring, "audio2") or 0) or None
             if secs is not None:
                 if not quote["lengthHint"]:
                     own_length = quote["duration"]
-                quote = dict(quote, duration=avatar_clamp_secs(model_id, secs, pricing), lengthHint=False)
+                quote = dict(quote, duration=avatar_clamp_secs(model_id, secs, pg), lengthHint=False)
         elif ntype == "vedit" and (by_source or is_unset(quote["duration"])):
             follows = "clip"
             input_seconds, known = _source_seconds(node, wiring, "video")
+            if run.hears and not by_source:
+                # A clip and a sound for its lips: nothing says which of the two the new video follows.
+                follows, voice = "clip or its sound", _lipsync_audio_seconds(node, wiring)
+                known = known and _ceil(input_seconds) == voice and _source_seconds(node, wiring, "audio")[1]
+                input_seconds = _jmax(input_seconds or 0, voice or 0) or None
             if input_seconds is not None and not by_source:
                 quote = dict(quote, duration=input_seconds)
         if quote.get("lengthHint"):
             _guess("the run does not send this length to the model, which bills its own or the input's length")
         # (A modelOpts duration is merged by _video_request_fields, under the same length rules.)
-        assumed = None if by_source else _assumed_clip_seconds(untracked(pricing), quote, sp)
+        assumed = None if by_source else _assumed_clip_seconds(untracked(pg), quote, sp)
         if assumed is not None:
             quote = dict(quote, duration=assumed["seconds"])
         # Still images the request carries: Image→Video's start frame (wired or an input) and end frame.
@@ -2823,13 +2644,12 @@ def _node_unit_usd(node, m, wiring):
                 stills.add(port)
         end_frame = "endframe" in stills
 
-        def at(p, fields):
-            return video_unit_usd(p, fields, ref_count, False, None, audio_ctx,
-                                  node_type=ntype, image_inputs=len(stills), end_frame=end_frame)
+        def at(p, fields, ctx=audio_ctx):
+            return video_unit_usd(p, fields, ctx, ntype, len(stills), end_frame)
 
-        u = at(pricing, quote)
+        u = at(pg, quote)
         if _finite(u):
-            plain = untracked(pricing)
+            plain = untracked(pg)
             # An assumed length is a guess only when the price depends on it (a flat clip price does not).
             if assumed is not None and _quietly(lambda: at(plain, dict(quote, duration=assumed["shortest"]))) != u:
                 _guess("the catalog does not say how long a clip the provider makes by default, so %s s%s is priced"
@@ -2850,9 +2670,9 @@ def _node_unit_usd(node, m, wiring):
             said = [_dict(plain).get("notes"), _dict(plain).get("note"), m.get("description")]
             if _bills_input_length(plain) or (ntype == "vedit" and any(
                     text is not None and _CLIP_BILLING_RE.search(js_string(text)) for text in said)):
-                _guess("the catalog bills the length of an input the estimate cannot measure")
+                guess_clip_length()
             # The quote table leaves such a charge out: a start image adds $0.01 to Grok Lite.
-            if (model_id in VIDEO_QUOTE_PER_SECOND and (stills or ref_count or ntype in ("vedit", "lipsync"))
+            if (model_id in VIDEO_QUOTE_PER_SECOND and (stills or any(run.counts.values()) or ntype in ("vedit", "lipsync"))
                     and any(re.search("media may add charges", js_string(text or ""), re.I) for text in said)):
                 _guess("the catalog says that the media the run sends may add to the price")
 
@@ -2860,9 +2680,12 @@ def _node_unit_usd(node, m, wiring):
                 return _quietly(lambda: at(plain, dict(quote, duration=seconds, inputVideoSeconds=seconds)))
 
             n = js_number(quote["duration"])
-            if (follows and not known and assumed is None
+            made = _listed_lengths(lp, pp.get("duration") if _truthy(pp.get("duration")) else pp.get("seconds"))
+            unlisted_length = not voiced and made and input_seconds not in made
+            if (follows and (not known or unlisted_length) and assumed is None
                     and price_at(_jmax(300, (n if n == n else 0) * 10)) != u):
-                _guess("the price follows the length of the %s, which is not known" % follows)
+                _guess("the catalog does not list a %s-second clip" % js_string(input_seconds) if known
+                       else "the price follows the length of the %s, which is not known" % follows)
             # A model that is sent a length beside the voice may bill either.
             own_price = None if is_unset(own_length) else price_at(own_length)
             if _gt(own_price, u):
@@ -2888,7 +2711,7 @@ def _node_unit_usd(node, m, wiring):
                  for d in _length_readings(v, _jmax(_FAR_SECONDS, longest)) if d > 0]
 
         def at_length(d):
-            return _probed(lambda: at(untracked(pricing), dict(quote, duration=d)))
+            return _probed(lambda: at(untracked(pg), dict(quote, duration=d)))
 
         as_sent = at_length(quote.get("duration")) if _finite(u) else None
 
@@ -2902,12 +2725,14 @@ def _node_unit_usd(node, m, wiring):
         # changes the price, the dearer reading is priced, as a guess.
         if _finite(u):
             tier_names = {t for t in (_tier_of(n) for n, _t in _rate_tables(lp)) if t}
+            if _is_flux3(lp):
+                tier_names |= {"full", "draft", "enhance"}
             for k, v in opts.items():
                 k = k if isinstance(k, str) else js_string(k)
                 if (not _VIDEO_RES_KEY_RE.search(_snake_key(k)) or (is_unset(v) and not _sent_as_written(v))
                         or _tier_word(v) in tier_names):
                     continue
-                other = _quietly(lambda: at(untracked(pricing), dict(quote, resolution=v)))
+                other = _quietly(lambda: at(untracked(pg), dict(quote, resolution=v)))
                 if other == u:
                     continue
                 _guess("the run sends %s from modelOpts, which the provider may bill as another resolution" % k)
@@ -2922,8 +2747,7 @@ def _node_unit_usd(node, m, wiring):
         sound_ctx = dict(audio_ctx, without_sound_names=True)
         unlisted = any(_SOUND_NAME_RE.match(str(k)) and not _is_switch(_dict(audio_ctx["params"]).get(k)) for k in opts)
         if _finite(u) and (unlisted or _quietly(lambda: video_audio_on(f, sound_ctx) != video_audio_on(f, audio_ctx))):
-            r = _probed(lambda: video_unit_usd(untracked(pricing), quote, ref_count, False, None, sound_ctx,
-                                               node_type=ntype, image_inputs=len(stills), end_frame=end_frame))
+            r = _probed(lambda: at(untracked(pg), quote, sound_ctx))
             other = r["v"]
             # Compared as JavaScript compares them: no price reads as 0.
             if ((other != u or (unlisted and r["why"]))
@@ -2932,7 +2756,7 @@ def _node_unit_usd(node, m, wiring):
                 if _finite(other) and other > u:
                     u = other
         if _finite(u):
-            u *= _sample_count(pricing, m, {**opts, **sent})
+            u *= _sample_count(pg, m, {**opts, **sent})
         # OpenJutsu's primary character/object image is the image port, not a refN.
         # Count only inputs that this runner forwards, not arbitrary stale ref wires.
         if u is not None and pg.get("unit") == "per_verified_source_second_plus_image":
@@ -3152,13 +2976,15 @@ def _field_applies(node, model, wiring):
 
     p = model.get("pricing") if isinstance(model.get("pricing"), dict) else {}
     if kind == "video":
-        has_refs = ntype in ("tvideo", "vedit") and _video_model_takes_refs(model)
-        ref_on = (has_refs and wired(REF_PORT_RE)) or bool(re.search("reference", js_string(opts.get("mode") or ""), re.I))
+        run = _video_run(node, model, wiring)
+        ref_on = (run.counts["refs"] > 0 or run.counts["ref_videos"] > 0
+                  or bool(re.search("reference", js_string(run.job_opts.get("mode") or ""), re.I)))
         params_c, defaults_c = _param_ctx(model)
         audio_ctx = {"params": params_c, "defaults": defaults_c}
         task = _video_task(ntype, ref_on)
         end_frame = ntype == "ivideo" and wired(re.compile(r"^endframe\Z"))
-        req = {"node_type": ntype, "ref_on": ref_on, "audio_on": video_audio_on(f, audio_ctx),
+        req = {"node_type": ntype, "ref_on": ref_on, **run.counts, "job": _video_job(run.job_opts),
+               "audio_on": video_audio_on(f, audio_ctx),
                "lora_on": video_lora_on(f), "task": task, "end_frame": end_frame,
                "transition": end_frame and p.get("transition_base_price_per_second") is not None,
                "own_mode_table": _mode_rates(p, task) is not None}
@@ -3211,9 +3037,8 @@ def _priced_node(node, model, wiring):
     read = set()
     if not takes_lora(node, model):
         node = Node(node.id, node.type, dict(node.fields, loras=[]))
-    saved = getattr(_state, "guesses", None)
-    _state.guesses = []
-    try:
+
+    def price():
         tracked = dict(model)
         tracked["pricing"] = _track(model.get("pricing"), read)
         usd = _node_unit_usd(node, tracked, wiring)
@@ -3229,9 +3054,9 @@ def _priced_node(node, model, wiring):
             if (PRICE_KIND.get(ntype) == "image" and ntype != "image"
                     and re.search("usage", js_string(p.get("billing") or ""), re.I)):
                 _guess("the model bills actual usage, and the reference images add to it")
-        return usd, list(_state.guesses)
-    finally:
-        _state.guesses = saved
+        return usd
+    priced = _probed(price)
+    return priced["v"], priced["why"]
 
 
 # The runner reads the first catalog entry with a model's id (catalog.catalog_item),
@@ -3305,14 +3130,20 @@ def _as_step(node, **fields):
     return Node(_nid(node), _ntype(node), dict(_fields(node), **fields))
 
 
-def _with_sent_length(node, by_kind):
+def _sent_settings(step, kind, row, wiring):
+    """The settings that a video or a sound step sends."""
+    if kind == "video":
+        return video_settings(step, row, _video_run(step, row, wiring).job_opts)[0]
+    return audio_settings(step, row)[0]
+
+
+def _with_sent_length(node, wiring):
     """The node, holding the length that it sends in place of the saved one."""
     f = _fields(node)
-    kind, _model_id, entries = _listed(node, by_kind)
-    settings = {"video": video_settings, "audio": audio_settings}.get(kind)
-    if not settings or not entries or is_unset(f.get("duration")):
+    kind, _model_id, entries = _listed(node, wiring.by_kind)
+    if kind not in ("video", "audio") or not entries or is_unset(f.get("duration")):
         return node
-    sent = settings(_as_step(node), entries[0])[0]
+    sent = _sent_settings(_as_step(node), kind, entries[0], wiring)
     length = _first(sent.get("duration"), sent.get("seconds"))
     return node if length is None else _as_step(node, duration=length)
 

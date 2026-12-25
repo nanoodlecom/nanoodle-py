@@ -950,6 +950,60 @@ class EstimateFollowsSentTest(unittest.TestCase):
         self.assertIsNone(line["strict"]["usd"])
         self.near(line["loose"]["usd"], 0.5)
 
+    def test_a_price_that_follows_a_clip_or_a_voice_is_sure_only_when_the_catalog_says_how_its_length_is_billed(self):
+        params = {"parameters": {}}
+        lips = {"architecture": {"input_modalities": ["video", "audio"]},
+                "supported_parameters": {"parameters": {"audio": {"required": True}}}}
+        video = [
+            {"id": "v/ceil", "supported_parameters": params,
+             "pricing": {"price_per_second": {"720p": 0.2}, "minimum_seconds": 5, "rounding": "ceil_whole_seconds"}},
+            {"id": "v/lengths", "supported_parameters": params,
+             "pricing": {"per_second": 0.1, "supported_durations": [5, 10]}},
+            {"id": "v/clip", "supported_parameters": params,
+             "pricing": {"per_video": 0.4, "supported_durations": [5, 10]}},
+            {"id": "v/frames", "supported_parameters": params, "pricing": {"per_frame_unit": 0.03, "frames_per_unit": 30}},
+            {"id": "v/lips", **lips, "pricing": {"per_second": 0.1}},
+            {"id": "v/lips-flat", **lips, "pricing": {"per_video": 0.4}},
+        ]
+        for ntype, model, clip, voice, usd, sure in (
+                ("vedit", "v/ceil", 2.5, None, 1, True),
+                ("vedit", "v/ceil", 6.5, None, 1.4, True),
+                ("vedit", "v/lengths", 10, None, 1, True),
+                ("vedit", "v/lengths", 7, None, 0.7, False),
+                ("lipsync", "v/lengths", None, 7, 0.7, True),       # an avatar is as long as its voice
+                ("vedit", "v/clip", 7, None, 0.4, True),
+                ("vedit", "v/frames", 7, None, 0.21, False),        # at 30 frames a second. A clip can have more
+                ("vedit", "v/lips", 3, 9, 0.9, False),              # nothing says which of the two decides
+                ("vedit", "v/lips", 9, 3, 0.9, False),
+                ("vedit", "v/lips", 4, 4, 0.4, True),
+                ("vedit", "v/lips", 2.5, 2.5, 0.3, True),
+                ("vedit", "v/lips", 3, "-", 0.3, False),
+                ("vedit", "v/lips-flat", 3, 9, 0.4, True)):
+            what = "%s %s %s/%s" % (ntype, model, clip, voice)
+            links = [{"from": {"node": source, "port": port}, "to": {"node": "n", "port": port}}
+                     for source, port, length in (("c", "video", clip), ("u", "audio", voice)) if length]
+            line = priced({"id": "n", "type": ntype, "fields": {"model": model, "prompt": "x"}}, {"video": video}, links,
+                          [{"id": "c", "type": "vupload", "fields": {"duration": clip}},
+                           {"id": "u", "type": "aupload", "fields": {"duration": voice}}])
+            self.near(line["loose"]["usd"], usd, what)
+            self.assertEqual(line["strict"]["usd"] is not None, sure, "%s: %s" % (what, line["loose"]["guesses"]))
+
+    def test_two_voices_are_priced_as_if_they_speak_in_turn_which_is_a_guess(self):
+        cats = {"video": [{
+            "id": "v/two", "supported_parameters": {"parameters": {"left_audio": {"type": "string"},
+                                                                   "right_audio": {"type": "string"}}},
+            "pricing": {"per_second_by_resolution": {"480p": 0.04}, "default_resolution": "480p",
+                        "minimum_billable_duration": 3, "maximum_billable_duration": 64}}]}
+        avatar = {"id": "n", "type": "lipsync", "fields": {"model": "v/two", "prompt": "x"}}
+        voices = [{"id": "a", "type": "aupload", "fields": {"duration": 5}},
+                  {"id": "b", "type": "aupload", "fields": {"duration": 8}}]
+        both = [{"from": {"node": source, "port": "audio"}, "to": {"node": "n", "port": port}}
+                for source, port in (("a", "audio"), ("b", "audio2"))]
+        line = priced(avatar, cats, both, voices)
+        self.near(line["loose"]["usd"], 13 * 0.04)
+        self.assertIsNone(line["strict"]["usd"])
+        self.near(priced(avatar, cats, both[:1], voices[:1])["strict"]["usd"], 5 * 0.04)
+
     def test_a_decide_mode_in_another_case_is_priced_as_the_mode_it_is_read_as(self):
         rows = [{"id": "d", "pricing": {"prompt": 1, "completion": 0, "unit": "per_million_tokens"}}]
 
@@ -1111,8 +1165,8 @@ class StrictFreeFormTest(unittest.TestCase):
                 self.assertIsNone(p["strict"]["usd"], what)
                 self.assertTrue(any(FREE_FORM in g for g in p["strict"]["guesses"]), what)
 
-    def test_strict_mode_leaves_unpriced_an_avatar_step_whose_model_opts_empties_its_wired_audio(self):
-        # An empty audioDataUrl in modelOpts goes out in place of the wired audio.
+    def test_strict_mode_leaves_unpriced_an_avatar_step_whose_model_opts_holds_an_empty_sound(self):
+        # The wired sound goes out, not the empty one. A name the catalog does not list still leaves the price open.
         v2 = {"id": "x/v2", "pricing": {"per_second_by_resolution": {"480p": 0.05, "720p": 0.1, "1080p": 0.2}},
               "supported_parameters": {"parameters": {"duration": {"options": [5, 10], "default": 5},
                                                       "resolution": {"default": "720p", "options": ["480p", "720p", "1080p"]},
@@ -1134,7 +1188,7 @@ class StrictFreeFormTest(unittest.TestCase):
             for v in ("", None):
                 what = "%s audioDataUrl=%s" % (entry["id"], label(v))
                 body = sent_body(avatar({"audioDataUrl": v}), {"video": [entry]}, {"audio": WAV_DATA_URL, "image": PNG_DATA_URL})
-                self.assertEqual(body["audioDataUrl"], v, what)
+                self.assertEqual(body["audioDataUrl"], WAV_DATA_URL, what)
                 p = priced(avatar({"audioDataUrl": v}), {"video": [entry]}, wires, sources)
                 self.assertIsNone(p["strict"]["usd"], what)
                 self.assertTrue(any(FREE_FORM in g for g in p["strict"]["guesses"]), what)

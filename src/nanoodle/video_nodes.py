@@ -2,18 +2,18 @@
 
 A job is submitted once and then only asked about: whatever goes wrong after
 its id is known, it is never submitted again. The catalog says which settings
-and extra pictures a model takes. What it does not take is left out, with a
-notice when it was wired in.
+and extra inputs a model takes (video_reference.py). What it does not take is
+left out, with a notice when it was wired in.
 """
 
 import json
 import re
 import urllib.parse
 
-from .catalog import catalog_item, video_input_mods
+from .catalog import catalog_item
 from .errors import NanoodleError
 from .fields import number_of, round_half_up
-from .graph import EDIT_IMG_RE, REF_PORT_RE
+from .graph import EDIT_IMG_RE
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, send_pictures
 from .lora import lora_params
 from .media import as_url
@@ -21,24 +21,12 @@ from .model_settings import video_settings
 from .models import MESH_MODE_MODELS
 from .requirements import lipsync_needs_portrait, portrait_room, sound_too_long
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, media_ports, model_of, prompt_of, text_field
-from .unset import js_string
+from .unset import js_string, js_truthy
+from .video_reference import (port_name, source_key, video_entry, video_filled, video_job_opts, video_wires,
+                              wire_keys)
 
 VIDEO_SUBMIT = "/api/generate-video"
 VIDEO_STATUS = "/api/video/status"
-
-
-# ---- settings the catalog decides about ---------------------------------------
-
-def _own_settings(engine, node):
-    """The request keys of the step's own settings. Ask once per step: each one that is not used is reported."""
-    return engine.own_settings(node, video_settings(node, catalog_item(engine.catalog, "video", model_of(node))))
-
-
-def _known_parameters(engine, node):
-    """(whether the catalog lists the model, the parameters it takes)."""
-    item = catalog_item(engine.catalog, "video", model_of(node))
-    listed = as_dict(as_dict(item).get("supported_parameters"))
-    return item is not None, as_dict(listed.get("parameters")) or listed
 
 
 # ---- the finished job ---------------------------------------------------------
@@ -161,24 +149,23 @@ def _asset_outputs(engine, assets, primary_url, media_kind):
 
 # ---- the job --------------------------------------------------------------------
 
-def _submit(engine, node, on_cost, prompt, sources, own, wired=None, drop_opts=()):
-    """Send one paid job and return its id.
-
-    ``sources`` are the media a stored modelOpts may override; ``wired`` ones win over it, as do
-    ``own``, the step's own settings.
-    """
+def _submit(engine, node, on_cost, prompt, saved, sent):
+    """Send one paid job and return its id. ``sent``, the step's own settings and what its wires bring,
+    wins over ``saved``, the model options."""
     is_3d = node.type == "model3d"
     body = {"model": model_of(node)}
     # 3D omits an empty prompt so an image-only model isn't sent a blank string.
     if prompt or not is_3d:
         body["prompt"] = prompt
-    body.update(sources)
     if node.type in ("tvideo", "ivideo", "vedit"):
         body.update(lora_params(node, catalog_item(engine.catalog, "video", model_of(node))))
-    options = as_dict(node.fields.get("modelOpts"))
-    body.update({k: v for k, v in options.items() if k not in drop_opts})
-    body.update(own)
-    body.update(wired or {})
+    body.update(saved)
+    # A link and a file are two names for one thing.
+    for names in (("videoUrl", "videoDataUrl"), ("audioUrl", "audioDataUrl")):
+        if not sent.keys().isdisjoint(names):
+            for name in names:
+                body.pop(name, None)
+    body.update(sent)
     answer = as_dict(engine._billed_json(engine._post_json(VIDEO_SUBMIT, body), on_cost))
     run_id = answer.get("runId") or answer.get("id")
     if not run_id:
@@ -217,76 +204,56 @@ def _video_status_url(output):
     return first_text(as_dict(video).get("url"), output.get("url"), as_dict(listed).get("url"))
 
 
-# ---- wired media ----------------------------------------------------------------
+# ---- the steps ------------------------------------------------------------------
+
+def _options(engine, node, inp):
+    """(the catalog entry, the saved model options with the job that the wires ask for, the request keys
+    of the step's own settings). Ask once per step: each setting that is not used is reported."""
+    entry = video_entry(engine.catalog, model_of(node))
+    saved = video_job_opts(node.type, entry, as_dict(node.fields.get("modelOpts")), video_filled(inp))
+    row = catalog_item(engine.catalog, "video", model_of(node))
+    return entry, saved, engine.own_settings(node, video_settings(node, row, saved))
+
+
+def _extra_wires(engine, node, inp, entry, saved):
+    """The wires that only some models take, as this one takes them. Says what is left out."""
+    return video_wires(node.type, entry, saved, inp, lambda message: engine.input_dropped(node, message))
+
 
 def _source(kind, value):
     """A clip or a track under the key for a link or for inline bytes."""
     url = as_url(value)
-    return {kind + ("Url" if re.match("https?:", url, re.I) else "DataUrl"): url}
+    return {source_key(kind, url): url}
 
 
-def _video_references(engine, node, inp):
-    """Send the ordered reference ports using the catalog's key and limit."""
-    refs = media_ports(inp, REF_PORT_RE)
-    if not refs:
-        return {}
-    model = model_of(node)
-    item = catalog_item(engine.catalog, "video", model)
-    params = (item or {}).get("supported_parameters") or {}
-    params = params.get("parameters") or params
-    pricing = (item or {}).get("pricing") or {}
-    keys = ("reference_images", "reference_image_urls", "referenceImages")
-    key = next((k for k in keys if k in params), None)
-    modes = (params.get("mode") or {}).get("options") or []
-    if not key:
-        from .estimate import pricing_advertises_refs
-        advertised = pricing_advertises_refs(pricing) or any(
-            isinstance(m, dict) and re.match(r"reference\b", str(m.get("value")), re.I)
-            for m in modes)
-        if item is not None and not advertised:
-            engine.input_dropped(node, "reference image(s) ignored — this model doesn't support them")
-            return {}
-        key = "reference_images"
-    spec = params.get(key) or {}
-    spec = spec if isinstance(spec, dict) else {}
-    limit = spec.get("max") or spec.get("maxItems") or spec.get("max_items")
-    if not limit:
-        # Match the JS runner when providers document a family limit separately.
-        if re.search("seedance|minimax-h3", model, re.I):
-            limit = 9
-        elif re.search(r"gemini-omni-flash/v1\.2", model, re.I):
-            limit = 6
-        elif re.search("luma|ray", model, re.I):
-            limit = 4
-        else:
-            limit = pricing.get("included_reference_images") or 4
-    try:
-        cap = int(limit)
-    except (TypeError, ValueError, OverflowError):
-        cap = 4
-    cap = cap if cap > 0 else 4
-    if len(refs) > cap:
-        engine.input_dropped(node, "dropped %d reference image(s) over this model's limit of %d"
-                             % (len(refs) - cap, cap))
-    return {key: refs[:cap]}
+def _send(engine, node, on_cost, prompt, saved, sent, wires, pictures=()):
+    """Post a video request with its extra wires, and wait for the video. All its pictures are made to fit
+    beside its clips and sounds. ``pictures`` are those the step itself sends: (request key, url, what it is)."""
+    stills = [wire for wire in wires if wire.kind == "image"]
+    others = [wire for wire in wires if wire.kind != "image"]
+
+    def submit(urls):
+        own = {key: url for (key, _url, _what), url in zip(pictures, urls)}
+        if "keyframes" in own:
+            own["keyframes"] = [{"time": _keyframe_time(node), "image_url": own["keyframes"]}]
+        fitted = [still._replace(value=url) for still, url in zip(stills, urls[len(pictures):])]
+        return _submit(engine, node, on_cost, prompt, saved, {**sent, **wire_keys([*others, *fitted]), **own})
+    other = sum(map(inline_length, (*sent.values(), *(wire.value for wire in others))))
+    all_pictures = [*((url, what) for _key, url, what in pictures), *((s.value, port_name(s.port)) for s in stills)]
+    return _wait(engine, node, send_pictures(engine, node, all_pictures, other, submit))
 
 
 def run_tvideo(engine, node, inp, on_cost):
     prompt = prompt_of(node, "no prompt")
-    own = _own_settings(engine, node)
-    return _wait(engine, node, _submit(engine, node, on_cost, prompt, {}, own, _video_references(engine, node, inp)))
+    entry, saved, own = _options(engine, node, inp)
+    return _send(engine, node, on_cost, prompt, saved, own, _extra_wires(engine, node, inp, entry, saved))
 
 
 def run_ivideo(engine, node, inp, on_cost):
-    prompt, own = text_field(node, "prompt").strip(), _own_settings(engine, node)
-    pictures = [(as_url(inp["image"]), "source image")]
-    if inp.get("endframe"):
-        pictures.append((as_url(inp["endframe"]), "end frame"))
-
-    def submit(urls):
-        return _submit(engine, node, on_cost, prompt, {"imageDataUrl": urls[0]}, own,
-                       {"last_image": urls[1]} if len(urls) > 1 else {})
-    return _wait(engine, node, send_pictures(engine, node, pictures, 0, submit))
+    prompt = text_field(node, "prompt").strip()
+    entry, saved, own = _options(engine, node, inp)
+    return _send(engine, node, on_cost, prompt, saved, own, _extra_wires(engine, node, inp, entry, saved),
+                 [("imageDataUrl", as_url(inp["image"]), "source image")])
 
 
 def _keyframe_time(node):
@@ -294,62 +261,45 @@ def _keyframe_time(node):
     return max(0, number_of(node.fields.get("keyframeTime")) or 0)
 
 
-def _character_image(engine, node, inp):
-    """The still a motion-transfer model animates, beside the clip that drives it.
-
-    A model that also takes text would make a new video from the still and
-    ignore the clip. Without a catalog the wire is sent: it was put there on purpose.
-    """
-    if not inp.get("image"):
-        return {}
-    known, _params = _known_parameters(engine, node)
-    mods = video_input_mods(engine.catalog, model_of(node)) or []
-    if known and not ("image" in mods and "video" in mods and "text" not in mods):
-        engine.input_dropped(node, "character image ignored — this model would make a new video from it "
-                                   "instead of editing the clip")
-        return {}
-    return {"imageDataUrl": (as_url(inp["image"]), "character image")}
-
-
-def _background(node, inp):
-    if (as_dict(node.fields.get("modelOpts")).get("output_format") or "mp4") != "mp4":
+def _background(options, value):
+    if (options.get("output_format") or "mp4") != "mp4":
         raise NanoodleError("Choose MP4 to use a background image.", code="invalid-setting")
-    url = as_url(inp["background"])
+    url = as_url(value)
     if not re.fullmatch(r"https://\S+", url, re.IGNORECASE):
         raise NanoodleError("Use the sample background or connect an image with a public HTTPS URL.",
                             code="invalid-input")
-    return {"background_image": url}
+    return url
 
 
 def run_vedit(engine, node, inp, on_cost):
-    prompt, own = text_field(node, "prompt").strip(), _own_settings(engine, node)
-    clip, wired = _source("video", inp["video"]), _video_references(engine, node, inp)
-    beside = [*clip.values(), *(url for references in wired.values() for url in references)]
-    pictures = _character_image(engine, node, inp)
-    known, params = _known_parameters(engine, node)
+    prompt = text_field(node, "prompt").strip()
+    entry, saved, own = _options(engine, node, inp)
+    sent, pictures, params = {**own, **_source("video", inp["video"])}, [], entry.params
     # A listed model never gets what its row lacks, not even a copy that
     # modelOpts kept from another model. An unknown one gets what the graph says.
-    drop_opts = []
-    if known and as_dict(params.get("keyframes")).get("type") != "array":
-        drop_opts.append("keyframes")
-        if inp.get("keyframe"):
-            engine.input_dropped(node, "keyframe image ignored — this model doesn't take keyframes")
-    elif inp.get("keyframe"):
-        pictures["keyframes"] = (as_url(inp["keyframe"]), "keyframe image")
-    if known and "background_image" not in params:
-        drop_opts.append("background_image")
+    lacks = set()
+    if params is not None and not js_truthy(params.get("background_image")):
+        lacks.add("background_image")
         if inp.get("background"):
             engine.input_dropped(node, "background image ignored — this model doesn't take one")
     elif inp.get("background"):
-        wired.update(_background(node, inp))
-
-    def submit(urls):
-        sent = dict(zip(pictures, urls))
-        if "keyframes" in sent:
-            sent["keyframes"] = [{"time": _keyframe_time(node), "image_url": sent["keyframes"]}]
-        return _submit(engine, node, on_cost, prompt, clip, own, {**wired, **sent}, drop_opts)
-    other = sum(map(inline_length, beside))
-    return _wait(engine, node, send_pictures(engine, node, pictures.values(), other, submit))
+        sent["background_image"] = _background({**saved, **own}, inp["background"])
+    # The still a motion-transfer model animates, beside the clip that drives it. A model that also takes
+    # text would make a new video from the still and ignore the clip.
+    if inp.get("image"):
+        if params is None or ("image" in entry.mods and "video" in entry.mods and "text" not in entry.mods):
+            pictures.append(("imageDataUrl", as_url(inp["image"]), "character image"))
+        else:
+            engine.input_dropped(node, "character image ignored — this model would make a new video from it "
+                                       "instead of editing the clip")
+    if params is not None and as_dict(params.get("keyframes")).get("type") != "array":
+        lacks.add("keyframes")
+        if inp.get("keyframe"):
+            engine.input_dropped(node, "keyframe image ignored — this model doesn't take keyframes")
+    elif inp.get("keyframe"):
+        pictures.append(("keyframes", as_url(inp["keyframe"]), "keyframe image"))
+    kept = {key: value for key, value in saved.items() if key not in lacks}
+    return _send(engine, node, on_cost, prompt, kept, sent, _extra_wires(engine, node, inp, entry, saved), pictures)
 
 
 def _words(source):
@@ -383,8 +333,9 @@ def _longest_track(error):
     if limit and _SOUND_LENGTH.search(said):
         return float(limit[1])
     if _TWO_VOICES.search(said) and error.code != "x402":
-        raise NanoodleError("This avatar model needs two separate audio tracks (multi-speaker). "
-                            "Pick a single-speaker avatar model.", code="unsupported-model-input") from None
+        raise NanoodleError("This avatar model needs two separate audio tracks. Wire the second one into the audio2 "
+                            "port (right voice), or pick a single-speaker avatar model.",
+                            code="unsupported-model-input") from None
     return None
 
 
@@ -413,10 +364,15 @@ def run_lipsync(engine, node, inp, on_cost):
             pictures.append((as_url(inp["image"]), "portrait image"))
         else:
             engine.input_dropped(node, "portrait image ignored — the catalog doesn't say this model animates one")
-    own, portrait = _own_settings(engine, node), {}      # portrait: as it went out last
+    entry, saved, own = _options(engine, node, inp)
+    wires = _extra_wires(engine, node, inp, entry, saved)
+    if wires:       # two people: each voice goes out under its own name, and neither is cut
+        return _send(engine, node, on_cost, prompt, saved, own, wires,
+                     [("imageDataUrl", url, what) for url, what in pictures])
+    portrait = {}       # as it went out last
 
     def post(track):
-        return _submit(engine, node, on_cost, prompt, {**portrait, **_source("audio", track)}, own)
+        return _submit(engine, node, on_cost, prompt, saved, {**own, **portrait, **_source("audio", track)})
 
     def submit(track, refused):
         def send(urls):
@@ -492,9 +448,12 @@ def run_model3d(engine, node, inp, on_cost):
         view_key, views = several
         pictures = [(view, "view image") for view in views]
 
+    saved = as_dict(node.fields.get("modelOpts"))
+    if view_key:    # the views are the whole input: no stale image saved under another model
+        saved = {key: value for key, value in saved.items() if key not in MODEL3D_IMAGE_KEYS}
+
     def submit(urls):
-        if view_key:    # the views are the whole input: no stale image saved under another model
-            return _submit(engine, node, on_cost, prompt, {}, {}, {view_key: urls}, MODEL3D_IMAGE_KEYS)
-        return _submit(engine, node, on_cost, prompt, dict(zip(("imageDataUrl",), urls)), {}, wired)
+        sent = {view_key: urls} if view_key else {**dict(zip(("imageDataUrl",), urls)), **wired}
+        return _submit(engine, node, on_cost, prompt, saved, sent)
     other = sum(map(inline_length, wired.values()))
     return _wait(engine, node, send_pictures(engine, node, pictures, other, submit))

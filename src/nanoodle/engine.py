@@ -21,6 +21,7 @@ from .audio_nodes import AUDIO_ENDPOINT, is_json_type
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
+from .inputs import takes_text
 from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, is_media_link
 from .model_settings import not_sent_message
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
@@ -1049,7 +1050,7 @@ class Engine(object):
         fn = _EXECUTORS.get(node.type)
         if fn is None:
             raise NanoodleError("node type %r cannot be executed" % node.type, code="unknown-node-type")
-        filled = {port for port, value in inp.items() if value}
+        filled = [port for port, value in inp.items() if value]
         check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled)
 
         def on_reply(usd, balance):
@@ -1065,7 +1066,8 @@ class Engine(object):
         try:
             if node.spec().get("network"):
                 # A link typed into a text step has not been through publish.
-                inp = {port: self._readable_link(port, value) if isinstance(value, str) and port != "text" else value
+                inp = {port: self._readable_link(port, value)
+                       if isinstance(value, str) and not takes_text(node, port) else value
                        for port, value in inp.items()}
             return content.publish(self, node, inp, fn(self, node, inp, on_reply))
         except _X402CompletionError as exc:

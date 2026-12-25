@@ -148,9 +148,10 @@ Every file in `src/nanoodle/`, by task:
 | `iodef.py`, `inputs.py`, `fields.py`, `unset.py` | Inputs, outputs, settings and how values are read |
 | `requirements.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
+| `video_reference.py` | What a video model takes besides its picture or clip, and which job it does |
 | `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
 | `transport.py`, `http_pool.py`, `content.py`, `billing.py`, `x402.py` | Requests, redirects, open connections, links to results, prices, payments |
-| `estimate.py` | [Price forecast](ESTIMATE.md) |
+| `estimate.py`, `video_price.py`, `price_tables.py` | [Price forecast](ESTIMATE.md). The second one has the rates of edits, longer clips and references |
 | `media.py`, `pictures.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
 | `render3d.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D |
 | `chromium.py` | Opens one of our pages in a local Chromium, for Render 3D and the row below |

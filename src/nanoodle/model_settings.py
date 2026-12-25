@@ -103,14 +103,23 @@ def _from_list(value, options, default):
 _LIST_STEPS = 120
 
 
-def _choice_of(param):
+def _list_of(param, size=None):
+    """The values that a video parameter lists, in options or else in enum. Some are only there for
+    some sizes."""
+    param, listed = as_dict(param), []
+    for option in next((v for v in (param.get("options"), param.get("enum")) if isinstance(v, list) and v), ()):
+        sizes = as_dict(as_dict(option).get("showWhen")).get("size")
+        value = as_dict(option).get("value") if isinstance(option, (dict, list)) else option
+        if value is not None and value != "" and (not isinstance(sizes, list) or size in sizes):
+            listed.append(js_string(value))
+    return listed
+
+
+def _choice_of(param, size):
     """How a video parameter of the catalog is chosen: (default, fit), fit(value) being what goes out
     for a chosen value."""
-    param = as_dict(param)
-    default, options = param.get("default"), param.get("options")
-    options = [as_dict(o).get("value") if isinstance(o, (dict, list)) else o
-               for o in (options if isinstance(options, list) else ())]
-    listed = [js_string(o) for o in options if o is not None and o != ""]
+    param, listed = as_dict(param), _list_of(param, size)
+    default = param.get("default")
     limits, step = _range_of(param), number_of(param.get("step"))
     step = step if step is not None and step > 0 else 1
     if not listed and not limits:
@@ -261,16 +270,52 @@ _VIDEO_KEYS = (
 )
 
 
-def video_settings(node, row):
-    """For a video step: tvideo, ivideo, vedit or lipsync."""
+_VIDEO_SHAPES = {"landscape": "16:9", "portrait": "9:16", "square": "1:1"}
+
+
+def _size_parts(text):
+    """(tier, shape, area) of "1080p_9:16", "720*1280" or "portrait". The area is 0 where no pixels are named."""
+    tier, rest = re.fullmatch(r"([0-9]+p|)_?(.*)", js_trim(text), re.S).groups()
+    pixels = re.fullmatch(r"([0-9]+)\s*[xX×*]\s*([0-9]+)", rest)
+    return tier, _shape_of(_VIDEO_SHAPES.get(rest.lower(), rest)), int(pixels[1]) * int(pixels[2]) if pixels else 0
+
+
+def _size_in_shape(value, sizes, default):
+    """The listed size with the shape of ``value``, a size or an aspect, that is otherwise as large as the default."""
+    (_tier, shape, _area), (tier, _shape, area) = _size_parts(value), _size_parts(default)
+    return shape and next((size for size in sizes if _size_parts(size) == (tier, shape, area)), None)
+
+
+def video_settings(node, row, copies=None):
+    """For a video step: tvideo, ivideo, vedit or lipsync. ``copies`` are its modelOpts, with the job that
+    its wires ask for (video_reference.py)."""
     fields, listed, send, not_sent = node.fields, supported(row), {}, []
-    copies, params = as_dict(fields.get("modelOpts")), as_dict(as_dict(listed).get("parameters"))
-    # Text→Video and Image→Video always show an aspect and a length, so those go out unlisted too.
+    copies = as_dict(fields.get("modelOpts")) if copies is None else copies
+    params = as_dict(as_dict(listed).get("parameters"))
+    # Text→Video and Image→Video always have a length, and an aspect when no row says anything. Those go
+    # out unlisted too.
     makes_clip = node.type in ("tvideo", "ivideo")
+    # One list of sizes can hold the shape, and the resolution too: "720*1280", "720p_9:16". It takes the
+    # place of an aspect.
+    sizes = _list_of(params.get("size"))
+    if sizes:
+        field = "aspect" if is_unset(fields.get("size")) else "size"
+        value, default = fields.get(field), as_dict(params["size"]).get("default")
+        default = js_string(sizes[0] if default is None else default)
+        if not is_unset(value):
+            same = (next((size for size in sizes if _is_same(value, size)), None)
+                    or _size_in_shape(js_string(value), sizes, default))
+            send["size"] = same or default
+            if not (_is_same(value, send["size"]) if field == "size" else same):
+                not_sent.append({"field": field, "value": value, "used": send["size"]})
+        elif is_unset(copies.get("size")):
+            send["size"] = default
+    elif listed is None and not is_unset(fields.get("size")) and "size" not in copies:
+        not_sent.append({"field": "size", "value": fields["size"]})
     for field, keys in _VIDEO_KEYS:
         value, always = fields.get(field), field in ("aspect", "duration")
         key = next((key for key in keys if js_truthy(params.get(key))), None)
-        default, fit = _choice_of(params[key]) if key else (None, None)
+        default, fit = _choice_of(params[key], send.get("size", copies.get("size"))) if key else (None, None)
         if is_unset(value):
             if not is_unset(default) and (always or is_unset(copies.get(key))):
                 send[key] = default
@@ -278,7 +323,7 @@ def video_settings(node, row):
             used = send[key] = fit(value)
             if not _is_same(value, used):
                 not_sent.append({"field": field, "value": value, "used": used})
-        elif always and makes_clip:
+        elif makes_clip and (field == "duration" or (field == "aspect" and listed is None)):
             send[keys[0]] = value
         elif listed is None and not any(k in copies for k in keys):
             not_sent.append({"field": field, "value": value})

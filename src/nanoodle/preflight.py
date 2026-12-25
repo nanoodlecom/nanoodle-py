@@ -23,6 +23,7 @@ from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool
                            sound_too_long)
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
+from .video_reference import JSON_PORTS
 
 
 @contextmanager
@@ -158,10 +159,11 @@ def certain_steps(graph, wires):
             if node.id not in may_skip and node.fields.get("onError") != "skip"]
 
 
-def _held_media(graph, wires, source):
-    """The clip or picture an upload step already holds, None when only the run can tell."""
+def _held_media(graph, wires, source, port=None):
+    """What a wire to ``port`` will bring, when that is known now: the clip or picture an upload step
+    already holds, or the list a Text step holds for a video step. None when only the run can tell."""
     node = graph.node(source[0])
-    field = UPLOAD_FIELDS.get(node.type)
+    field = "text" if node.type == "text" and port in JSON_PORTS else UPLOAD_FIELDS.get(node.type)
     return as_url(node.fields.get(field)) if field and not wires.fed(node.id, field) else None
 
 
@@ -177,7 +179,7 @@ def check_steps(graph, steps, wires, catalog):
         ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
         blank = {port for port, source in ports.items() if _brings_nothing(graph, wires, source)}
         ports = {port: source for port, source in ports.items() if port not in blank}
-        media = {port: _held_media(graph, wires, source) for port, source in ports.items()}
+        media = {port: _held_media(graph, wires, source, port) for port, source in ports.items()}
         with blamed(node):
             check_step(node, ports, wired_fields, catalog, media, blank)
             _check_locked_inputs(node, {*ports, *wired_fields})

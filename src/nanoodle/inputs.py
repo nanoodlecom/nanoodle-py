@@ -16,6 +16,7 @@ from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import MEDIA_INLINE_MAX, MediaRef, is_media_link, make_data_url, media_from_file
 from .models import current_model
 from .unset import js_string, js_trim
+from .video_reference import JSON_PORTS
 
 MEDIA_KINDS = ("image", "audio", "video", "model3d")
 
@@ -49,7 +50,8 @@ _FIELD_WORDS = _field_words()
 _TEXT_KINDS = ("text", "textarea", "model")
 # How each kind that not every text can be is read (None: it can't), and what messages call it.
 _READERS = {"number": (number_of, "a number"), "color": (color_of, "a color such as #efe6d2")}
-# Text arrives here and at every port called "text"; every other input port takes media.
+# Text arrives here, at every port called "text" and where a video step takes a list as JSON; every
+# other input port takes media.
 _TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode")}
 
 
@@ -237,10 +239,14 @@ def wired_field(node, field, value):
     return js_trim(text) if kind in MEDIA_KINDS and text else text
 
 
+def takes_text(node, port):
+    return port == "text" or port in JSON_PORTS or port in _TEXT_PORTS.get(node.type, ())
+
+
 def wired_input(node, port, value):
     """The value a wire puts into an input port. An ``images`` output is a list. Edit sends every
     picture of it and a custom endpoint gets it as it is; any other step takes the first one."""
-    if port == "text" or port in _TEXT_PORTS.get(node.type, ()):
+    if takes_text(node, port):
         return wired_text(value)
     several = [v for v in (value if isinstance(value, list) else [value]) if not is_blank(v)]
     for v in several:
