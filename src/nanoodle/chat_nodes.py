@@ -4,6 +4,7 @@ import re
 
 from .catalog import catalog_item, chat_model_can
 from .decide import DECIDE_ENDPOINT, DecideGateClosed, decide_image_limits, decide_run
+from .documents import check_document_fits, document_too_much, with_document
 from .errors import NanoodleError
 from .fields import is_true, number_of
 from .graph import IMG_PORT_RE
@@ -93,7 +94,9 @@ def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=Non
 
 def run_llm(engine, node, inp, on_cost):
     fields = node.fields
-    prompt = prompt_of(node, "no prompt")
+    prompt, document, file = prompt_of(node, "no prompt"), inp.get("document"), None
+    if document:
+        prompt, file = with_document(prompt, document)
     pictures = [(url, "wired image") for url in media_ports(inp, IMG_PORT_RE)]
     system = js_trim(text_field(node, "system"))
     # What goes out beside the pictures, and the characters it takes.
@@ -104,6 +107,9 @@ def run_llm(engine, node, inp, on_cost):
     if inp.get("video"):
         clips.append(_video_input(engine, inp["video"]))
         beside["video"] = inline_length(clips[-1]["video_url"]["url"])
+    if file:
+        clips.append(file)
+        beside["file"] = len(file["file"]["file_data"])
     temperature, max_tokens = number_of(fields.get("temperature")), number_of(fields.get("maxTokens"))
     options = engine.own_settings(node, chat_settings(node, catalog_item(engine.catalog, "chat", model_of(node))))
     if temperature is not None:
@@ -118,9 +124,12 @@ def run_llm(engine, node, inp, on_cost):
         parts = [*map(_image_part, urls), *clips]
         messages = [{"role": "system", "content": system}] if system else []
         messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})
+        if document:
+            check_document_fits(messages)
         return _chat(engine, node, on_cost, messages, **options)
 
-    text, thinking = _reply(send_pictures(engine, node, pictures, beside, send))
+    refused = {"refused": document_too_much} if document else {}
+    text, thinking = _reply(send_pictures(engine, node, pictures, beside, send, **refused))
     return {"text": text, "thinking": thinking} if thinking and is_true(fields.get("showThinking")) else {"text": text}
 
 

@@ -169,6 +169,12 @@ the parsed file. Lists for chat, image, audio, 3D and decision models
 Most settings of pictures and sound, such as `aspect` and the language of speech, need the
 image and the audio list in the same way.
 
+A wire that brings a text, from a `text`, `split` or `llm` step for example, can set a
+length, a shape, a voice or an option of the model, such as `duration`, `size` or
+`modelOpts.quality`. The text is
+[read as a person would](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#text-wires-into-settings):
+`about 8 seconds` is 8. A run without the list gets it from NanoGPT first, which is free.
+
 ### Load an editor link
 
 Choose **Share workflow** in the editor and copy the link. Quote it, because of the `#`.
@@ -196,9 +202,9 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, mask, qr, lettering, vlettering†, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, comment, slice-3d, sprite-stack-render, render3d, mask, qr, lettering, vlettering†, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, vframes, combine, soundtrack, trim, trimvideo, extractaudio, mixaudio |
-| NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
+| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts (also in the voice of a recording), transcribe, cleanvoice§ |
 
 **composite** (several pictures into one) and **depthshift** (a picture with a depth map
 into a moving video) are local too. They need no key.
@@ -311,6 +317,7 @@ workflow with exactly one required input also takes a bare value: `wf.run("hello
 from nanoodle import media_from_file
 
 wf.run({"Image": media_from_file("photo.jpg")})        # local file
+wf.run({"Document": media_from_file("report.pdf")})    # also .txt, .md and .csv
 wf.run({"Image": "https://example.com/photo.jpg"})     # link
 wf.run({"Image": raw_bytes})                           # bytes
 ```

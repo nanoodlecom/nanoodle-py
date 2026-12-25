@@ -10,7 +10,7 @@ import unittest
 from nanoodle import estimate_graph_cost
 
 CASES = pathlib.Path(__file__).parents[1] / "conformance" / "estimates"
-OUTPUT = {"upload": "image", "vupload": "video", "aupload": "audio", "mupload": "model"}
+OUTPUT = {"upload": "image", "vupload": "video", "aupload": "audio", "mupload": "model", "text": "text", "choice": "text"}
 
 
 class EstimateCasesTest(unittest.TestCase):

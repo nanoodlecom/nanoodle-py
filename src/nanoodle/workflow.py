@@ -14,7 +14,8 @@ from .graph import Graph, Node, materialize, parse_graph_json
 from .inputs import fixed_setting_options   # noqa: F401 - imported from here by callers
 from .estimate import Estimate, estimate_graph_cost
 from .iodef import InputSpec, OutputSpec, SettingSpec, derive_inputs, derive_outputs, derive_settings
-from .preflight import prepare
+from .model_lists import with_model_lists
+from .preflight import check_access, check_films, check_programs, plan_run
 from .result import NodeRun, RunResult   # noqa: F401 - imported from here by callers
 from .scheduler import DEFAULT_MAX_CONCURRENCY, GraphRun
 from .share import decode_share_url, is_share_ref
@@ -57,7 +58,8 @@ class Workflow(object):
         invoice for each paid request of a run without a key. ``http``: sends the requests in
         place of the built-in transport. ``poll_intervals`` and ``timeouts`` are in seconds, by
         kind of job ("video", "model3d", "audio"); ``timeouts["submit"]`` limits one request that
-        can bill. ``catalog``: NanoGPT's model lists by kind; nothing is fetched.
+        can bill. ``catalog``: NanoGPT's model lists by kind. A run asks for one only when a wire into a setting
+        cannot be read without it.
         ``max_poll_failures``: failed status checks in a row before a job is given up on.
         """
         self.warnings: list[str] = []
@@ -73,9 +75,8 @@ class Workflow(object):
         self.timeouts = timeouts or {}
         # Failed status checks in a row before a running job is given up on.
         self.max_poll_failures = max_poll_failures
-        # opt-in raw model-catalog data ({"audio": [...]}) — data only, never fetched by
-        # this library. Today it supplies the audio models' prompt caps
-        # (supported_parameters.max_chars); see prompt_caps.prompt_cap.
+        # opt-in raw model-catalog data ({"audio": [...]}). Loading, inspecting and estimating
+        # never fetch any.
         self.catalog = catalog
         # Prompt character caps learned from live 400s ("kind:id" -> cap), on top of the
         # probed table in prompt_caps.py. Per-instance and in memory: a run that hits an
@@ -202,13 +203,20 @@ class Workflow(object):
             raise NanoodleError("cancel must be a threading.Event or an object with is_set()",
                                 code="invalid-setting")
         deadline = None if limit is None else time.monotonic() + limit
-        graph = self._copy_graph()
-        order, wires = prepare(
-            graph, specs=self.inputs, unlisted=self._unlisted_inputs, setting_specs=self.settings,
-            inputs=self._normalize_inputs(inputs), settings=settings, catalog=self.catalog,
-            can_pay=bool(self._api_key) or self._payment is not None, api_key=self._api_key,
-            base_url=self._make_engine(None).base_url, deadline=deadline, cancel=cancel)
-        return GraphRun(graph, order, wires, self._make_engine, catalog=self.catalog,
+        catalog, engine = self.catalog, self._make_engine(None)
+        values = {"specs": self.inputs, "unlisted": self._unlisted_inputs, "setting_specs": self.settings,
+                  "inputs": self._normalize_inputs(inputs), "settings": settings}
+        plan = plan_run(self._copy_graph(), catalog=catalog, **values)
+        check_access(plan.graph, bool(self._api_key) or self._payment is not None, self._api_key, engine.base_url)
+        check_programs(plan.steps, catalog)
+        check_films(plan.steps, deadline, cancel)
+        if plan.missing:
+            engine.set_run_deadline(deadline, limit)
+            catalog = with_model_lists(engine, catalog, plan.missing, cancel)
+            if not engine.cancelled():      # else the run ends before its first step
+                plan = plan_run(self._copy_graph(), catalog=catalog, is_last=True, **values)
+                check_programs(plan.steps, catalog)
+        return GraphRun(plan.graph, plan.order, plan.wires, self._make_engine, catalog=catalog,
                         prompt_caps=self._prompt_caps, on_progress=on_progress, timeout=limit,
                         deadline=deadline, cancel=cancel, max_concurrency=max_concurrency).run()
 

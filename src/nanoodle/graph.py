@@ -11,8 +11,11 @@ import re
 from .branches import PORTS as BRANCH_PORTS, is_branch_decider, plan_branches, potentially_skipped_nodes
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of, strict_json
+from .media import is_data_url
 from .models import RETIRED_DECIDE_MODELS, current_model
 from .public_link import saved_link
+from .setting_ports import is_setting_port
+from .split_text import split_names
 from .texture_recipe import texture_recipe
 from .unset import js_string, js_trim
 
@@ -61,9 +64,12 @@ NODE_TYPES = {
     "aupload":    {"title": "Audio input",      "outputs": [("audio", "audio")]},
     "vupload":    {"title": "Video input",      "outputs": [("video", "video")]},
     "mupload":    {"title": "3D input",         "outputs": [("model", "model3d")]},
+    "dupload":    {"title": "Document input",   "outputs": [("document", "document"), ("text", "text")]},
     "choice":     {"title": "Choice",           "outputs": [("text", "text")]},
     "join":       {"title": "Join",             "outputs": [("text", "text")], "static": ["a", "b"]},
-    "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video"],
+    # An output for each of its names, see outputs_of.
+    "split":      {"title": "Split text",       "outputs": [], "static": ["text"]},
+    "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video", "document"],
                    "dynamic": [IMG_PORT_RE], "network": True},
     "image":      {"title": "Image",            "outputs": [("image", "image")],
                    "extra_source_ports": ("images",), "network": True},
@@ -122,7 +128,8 @@ NODE_TYPES = {
     "music":      {"title": "Music",            "outputs": [("audio", "audio")], "network": True},
     "remix":      {"title": "Remix audio",      "outputs": [("audio", "audio")],
                    "static": ["audio"], "network": True},
-    "tts":        {"title": "Speech",           "outputs": [("audio", "audio")], "network": True},
+    "tts":        {"title": "Speech",           "outputs": [("audio", "audio")],
+                   "static": ["audio"], "network": True},
     "trim":       {"title": "Trim audio",       "outputs": [("audio", "audio")],
                    "static": ["audio"]},
     "mixaudio":   {"title": "Mix audio",        "outputs": [("audio", "audio")],
@@ -157,8 +164,10 @@ _WIRE_FIELDS = {
     "aupload": ("audio", "optional"),
     "vupload": ("video", "optional"),
     "mupload": ("model", "optional"),
+    "dupload": ("document", "optional"),
     "choice": ("options", "selected"),
     "join": ("sep",),
+    "split": ("missing",),
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
     "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
@@ -319,11 +328,19 @@ def display_name(node):
     return node.type or "?"
 
 
+def outputs_of(node):
+    """The outputs of a step as [(port, kind)], its main one first. Those of a Split text step are called like what
+    it takes."""
+    if node.type == "split":
+        return [(name, "text") for name in split_names(node.fields)]
+    return node.spec().get("outputs", [])
+
+
 def output_ports(ntype, ports):
     """(name, kind) of the output ``ports`` of a node type."""
     kinds = dict((NODE_TYPES.get(ntype) or {}).get("outputs", ()))
-    if ntype == "vframes":
-        return [(port, "image") for port in ports]
+    if ntype in ("vframes", "split"):
+        return [(port, "image" if ntype == "vframes" else "text") for port in ports]
     # A Custom endpoint names its one port after the kind.
     return [(port, kinds.get(port, port)) for port in ports]
 
@@ -342,7 +359,7 @@ def is_input_port(node, port):
 def _is_source_port(source, port):
     """Whether the type declares the port, independent of what a run emits."""
     spec = source.spec()
-    return (any(name == port for name, _ in spec["outputs"])
+    return (any(name == port for name, _ in outputs_of(source))
             or port in spec.get("extra_source_ports", ())
             or (source.type == "model3d" and re.fullmatch(r"model(?:[2-9]|[1-9][0-9]+)", port) is not None)
             or (source.type == "vframes" and port in _FRAME_PORT_INDEX))
@@ -350,7 +367,8 @@ def _is_source_port(source, port):
 
 def is_field_target(node, port):
     """Whether a wire to ``port`` replaces that field of the node."""
-    return port in _WIRE_FIELDS.get(node.type, ()) or (port == "timeoutMs" and not node.spec().get("note"))
+    return (port in _WIRE_FIELDS.get(node.type, ()) or is_setting_port(node.type, port)
+            or (port == "timeoutMs" and not node.spec().get("note")))
 
 
 def wire_problem(graph, link):
@@ -372,6 +390,15 @@ def wire_problem(graph, link):
     if target.type in NODE_TYPES and not is_input_port(target, port) and not is_field_target(target, port):
         return "invalid-target-port", ('%s uses undeclared target port "%s" on %s'
                                        % (wire, port, display_name(target)))
+    if source.type in NODE_TYPES and target.type in NODE_TYPES:
+        # Anywhere else the file would go out as megabytes of base64 in a paid prompt.
+        if source.type == "dupload" and link.from_port == "document":
+            if port != "document":
+                return "invalid-target-port", ("%s: a document goes only into the “document” port of an LLM step — wire "
+                                               "“text” to %s" % (wire, display_name(target)))
+        elif target.type == "llm" and port == "document":
+            return "invalid-target-port", ("%s: the “document” port takes only the “document” output of a Document input"
+                                           % wire)
     return None
 
 
@@ -474,15 +501,16 @@ _MEDIA_URL_RE = re.compile(r"^(data:|https?:)", re.I)
 def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
     # ``model`` is a model id on every generative node. Only the 3D upload stores
     # a file URL under that key, so only that node scrubs a prose placeholder.
-    keys = _MEDIA_FIELD_KEYS + (("model",) if ntype == "mupload" else ())
-    for key in keys:
-        saved = fields.get(key)
+    for key in (*_MEDIA_FIELD_KEYS, *{"mupload": ("model",), "dupload": ("document",)}.get(ntype, ())):
+        saved, is_document = fields.get(key), key == "document"
         v = saved.strip() if isinstance(saved, str) else saved
         # The editor serializes its built-in samples relative to its own origin.
-        if isinstance(v, str) and re.fullmatch(r"examples/[A-Za-z0-9_./-]+", v) and ".." not in v:
+        if not is_document and isinstance(v, str) and re.fullmatch(r"examples/[A-Za-z0-9_./-]+", v) and ".." not in v:
             fields[key] = "https://nanoodle.com/" + v
             continue
-        if saved is None or saved == "" or (isinstance(v, str) and _MEDIA_URL_RE.match(v)):
+        # A document is never a link.
+        is_file = isinstance(v, str) and (is_data_url(saved) if is_document else _MEDIA_URL_RE.match(v))
+        if saved is None or saved == "" or is_file:
             continue
         if isinstance(v, str):
             shown = '"%s"' % (saved if len(saved) <= 60 else saved[:57] + "…")
@@ -490,10 +518,11 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
             shown = "a non-string value (%s)" % type(v).__name__
         fields[key] = ""
         warnings.append(LoadWarning(
-            "node %s: fields.%s held %s — not a data: or http(s) URL, so it was treated as empty. "
+            "node %s: fields.%s held %s — not a data: %sURL, so it was treated as empty. "
             "Leave media fields \"\" in the graph and supply the %s at run time "
             "(CLI: --input \"<key>=@file\", library: run({\"<key>\": media_from_file(path)}), "
-            "key from inspect/wf.inputs), or inline a data: URL." % (nid, key, shown, key),
+            "key from inspect/wf.inputs), or inline a data: URL."
+            % (nid, key, shown, "" if is_document else "or http(s) ", key),
             "media-placeholder", nid))
 
 
@@ -654,23 +683,35 @@ def topo_order(graph, links=None):
     return order
 
 
-def is_field_wire(node, link):
-    """Does this wire replace a field of the step? The others feed its inputs."""
-    # A text wire selects a 3D generator. A model wire supplies a mesh.
-    model_choice = node.type == "model3d" and link.to_port == "model" and link.from_port == "text"
-    return is_field_target(node, link.to_port) and (model_choice or not is_input_port(node, link.to_port))
+def feeds_input(node, link, source=None):
+    """Does this wire from the step ``source`` feed an input of the step?"""
+    # A text wire selects a 3D generator. A model wire supplies a mesh. Every output of these two is text, whatever
+    # it is called.
+    is_choice = node.type == "model3d" and link.to_port == "model" and (
+        link.from_port == "text" or (source is not None and source.type in ("split", "decide")))
+    return is_input_port(node, link.to_port) and not is_choice
 
 
-def classify_inbound(node, links):
+def is_field_wire(node, link, source=None):
+    """Does it replace a field of the step?"""
+    return is_field_target(node, link.to_port) and not feeds_input(node, link, source)
+
+
+def field_wires(graph, node, links):
+    """Those of the inbound ``links`` of a node that replace its fields."""
+    return [link for link in links if is_field_wire(node, link, graph.node(link.from_node))]
+
+
+def classify_inbound(node, links, step_of=lambda node_id: None):
     """Split a node's inbound links into media/text INPUT ports vs FIELD OVERRIDES.
 
     Declared static ports and dynamic families feed the node's input dict;
     A declared field wire overrides the same-named field (that is how wired
     prompt/system/lyrics/q replace typed values). Returns (inputs, overrides)
-    as {port_or_field: (from_node, from_port)}.
+    as {port_or_field: (from_node, from_port)}. ``step_of`` gives the node with an id.
     """
     inputs, overrides = {}, {}
     for link in links:
-        found = overrides if is_field_wire(node, link) else inputs
+        found = overrides if is_field_wire(node, link, step_of(link.from_node)) else inputs
         found[link.to_port] = (link.from_node, link.from_port)
     return inputs, overrides

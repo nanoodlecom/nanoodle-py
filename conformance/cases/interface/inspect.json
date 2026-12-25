@@ -205,5 +205,28 @@
         "settings": {"$contains": [{"key": "w.temperature", "def": "0.3"}, {"key": "w.model", "kind": "model", "def": "m"}]}
       }
     }
+  },
+  {
+    "name": "text-wires",
+    "note": "a setting that a wire fills is not in the list, and nothing is asked of the provider. The voice sample is an input of its own",
+    "command": "inspect",
+    "graph": {
+      "nodes": [
+        {"id": "Shape", "type": "text", "name": "Shape", "fields": {"text": "round"}},
+        {"id": "i", "type": "image", "fields": {"model": "m1", "prompt": "p"}},
+        {"id": "a", "type": "aupload", "name": "Voice", "fields": {"optional": true}},
+        {"id": "s", "type": "tts", "fields": {"model": "m2", "prompt": "hi"}}
+      ],
+      "links": [
+        {"id": "1", "from": {"node": "Shape", "port": "text"}, "to": {"node": "i", "port": "size"}},
+        {"id": "2", "from": {"node": "Shape", "port": "text"}, "to": {"node": "s", "port": "speed"}},
+        {"id": "3", "from": {"node": "a", "port": "audio"}, "to": {"node": "s", "port": "audio"}}
+      ]
+    },
+    "expect": {
+      "warnings": [],
+      "report": {"inputs": {"$unordered": [{"key": "Shape"}, {"key": "Image prompt"}, {"key": "Voice", "optional": true}, {"key": "Text to speak"}]}, "settings": {"$not": {"$contains": {"key": "i.size"}}}},
+      "requests": []
+    }
   }
 ]

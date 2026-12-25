@@ -111,9 +111,11 @@ class WorkflowReference(unittest.TestCase):
             key, _title, inputs, _outputs, _fields, _needs = line[2:-2].split(" | ")
             kind = key.strip("`")
             seen.append(kind)
-            graph = Graph({"source": Node("source", "text", {}), "step": Node("step", kind, {})}, [], [])
+            graph = Graph({"source": Node("source", "text", {}), "file": Node("file", "dupload", {}),
+                           "step": Node("step", kind, {})}, [], [])
             for name in [] if inputs == "—" else inputs.split(", "):
                 # The first and a later wire of a numbered family such as ref1…
                 for port in [name[:-1], name[:-2] + "3"] if name.endswith("…") else [name]:
-                    self.assertIsNone(wire_issue(graph, Link("l1", "source", "text", "step", port)), (kind, port))
+                    source = ("file", port) if port == "document" else ("source", "text")    # it takes nothing else
+                    self.assertIsNone(wire_issue(graph, Link("l1", *source, "step", port)), (kind, port))
         self.assertCountEqual(seen, NODE_TYPES)

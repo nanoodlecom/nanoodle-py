@@ -146,7 +146,7 @@ class OtherEstimateTest(unittest.TestCase):
                      "links": [{"from": {"node": "f", "port": "text"}, "to": {"node": "n", "port": port}}]}
             self.assertEqual(estimate_graph_cost(graph, catalogs, strict=True).unpriced, unpriced, port)
             if unpriced:
-                self.assertIn("a sound or a clip is billed by its length, which is not known",
+                self.assertIn("a sound, a clip or a document is billed by its length, which is not known",
                               estimate_graph_cost(graph, catalogs).items[0]["guesses"])
 
     def test_image_is_exact_and_bool_is_not_a_price(self):

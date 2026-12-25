@@ -8,7 +8,7 @@ from typing import Any, List, NamedTuple, Optional, Tuple, Union
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
-from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
+from .graph import (MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node, outputs_of,
                     topo_order, wired_frames_floor)
 from .steps import sound_ports
 from .unset import js_string, js_trim
@@ -24,7 +24,7 @@ class InputSpec:
     key: str
     node_id: str
     field: str
-    kind: str                  # textarea | image | audio | video | model3d | choice
+    kind: str                  # textarea | image | audio | video | model3d | document | choice
     label: str
     optional: bool = False
     default: Union[str, dict, None] = None    # a dict is a Texture maker recipe, drawn when the step runs
@@ -71,6 +71,7 @@ INPUT_SPECS = {
     "aupload": [("audio",  "Audio",             "audio",    False, None)],
     "vupload": [("video",  "Video",             "video",    False, None)],
     "mupload": [("model",  "3D file",           "model3d",  False, None)],
+    "dupload": [("document", "Document",        "document", False, None)],
     "llm":     [("prompt", "Prompt",            "textarea", False, None),
                 ("system", "System prompt",     "textarea", True,
                  "You are a helpful, concise assistant.")],
@@ -172,6 +173,8 @@ SETTING_SPECS = {
                  ("mode", "Mode", "select", "chat", ["chat", "image", "video", "audio", "json"], _OPEN),
                  ("model", "Model", "text", "local", None),
                  ("auth", "Authorization (optional)", "text", "", None)],
+    # Its names are no setting: they are the outputs that the wires start from.
+    "split": [("missing", "If one is missing", "select", "stop", ["stop", "empty"])],
     "join": [("sep", "Separator (use \\n for a line break)", "text", " ", None)],
     "inpaint": [("model", "Model", "model", None, None),
                 ("size", "Image size", "select", "1024x1024", _SIZES, _OPEN),
@@ -491,8 +494,7 @@ def derive_outputs(graph):
     sinks = []
     for nid in order:
         node = graph.node(nid)
-        spec = node.spec()
-        if not spec.get("outputs"):
+        if not outputs_of(node):
             continue
         if wires.outbound(nid):
             continue
@@ -504,7 +506,7 @@ def derive_outputs(graph):
     out = []
     for node in sinks:
         key = allocate(display_name(node), node.id)
-        ports = [p for (p, _kind) in NODE_TYPES.get(node.type, {}).get("outputs", [])]
+        ports = [port for port, _kind in outputs_of(node)]
         if node.type == "endpoint":
             from .endpoint import endpoint_out_port
             ports = [endpoint_out_port(node)[0]]

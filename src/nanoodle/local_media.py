@@ -439,18 +439,22 @@ def trim_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, fetcher=None, w
     return make_data_url(cut, "audio/wav")
 
 
+def _seconds_of(path, run_args):
+    """How long a file says it is. None without ffprobe, and for one that does not say."""
+    try:
+        said = _ffprobe(["-show_entries", "format=duration"], path, **run_args)
+    except NanoodleError as error:
+        if error.code not in ("missing-tool", "media-failed"):
+            raise
+        return None
+    return number_of(said.get("format", {}).get("duration"))
+
+
 def _cut_with_ffmpeg(data, url, start, length, sound, default, ra):
     with work_folder() as folder:
         path = _write_bytes(folder, "sound", data, url)
-        duration = None
-        try:
-            duration = number_of(_ffprobe(["-show_entries", "format=duration"], path, **ra).get("format", {})
-                                 .get("duration"))
-        except NanoodleError as error:
-            # Without ffprobe, or for a file that does not say, ffmpeg still cuts what there is.
-            if error.code not in ("missing-tool", "media-failed"):
-                raise
-        start, seconds = wav.piece(start, length, duration, default)
+        # When nothing says how long it is, ffmpeg still cuts what there is.
+        start, seconds = wav.piece(start, length, _seconds_of(path, ra), default)
         out = os.path.join(folder, "piece.wav")
 
         def write(*quality):
@@ -476,6 +480,34 @@ def _cut_with_ffmpeg(data, url, start, length, sound, default, ra):
     if len(cut) <= 100:     # only a header
         raise _failed("there is no sound at the start point — pick an earlier start")
     return cut
+
+
+# What voice models take: mono at this rate.
+_SAMPLE_RATE = 24000
+# This much more than the limit still goes out whole.
+_SPARE_SECONDS = 0.5
+
+
+def _is_mp3(data):
+    """AAC in a bare stream starts almost like an MP3, but names no layer."""
+    return sniff_mime(data) == "audio/mpeg" and (data[0] != 0xff or data[1] & 0x06 != 0)
+
+
+def sample_file(url, seconds, most, fetcher=None, cancel_check=None, deadline=None):
+    """(a recording as a data: URL for a model that copies its voice, whether a part was left out). An MP3 or WAV that
+    is short enough and has at most ``most`` characters stays as it is. Anything else becomes a mono WAV of its first
+    ``seconds``."""
+    data = media_bytes(url, fetcher)
+    file, length = make_data_url(data), wav.seconds_of(data)
+    if length is None:
+        with work_folder() as folder:
+            length = _seconds_of(_write_bytes(folder, "sound", data, url), _run_args(cancel_check, deadline))
+    fits = length is not None and length <= seconds + _SPARE_SECONDS
+    if fits and len(file) <= most and (_is_mp3(data) or sniff_mime(data) == "audio/wav"):
+        return file, False
+    piece = trim_audio_to_wav(file, 0, seconds, _SAMPLE_RATE, cancel_check=cancel_check, deadline=deadline)
+    is_full = len(piece) * 3 / 4 >= seconds * _SAMPLE_RATE * 2
+    return piece, is_full if length is None else not fits
 
 
 def extract_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, fetcher=None,
@@ -619,6 +651,34 @@ def _frame_times(in_path, cancel_check, deadline):
     return ticks, tick
 
 
+_NO_FRAMES = "No video frames in the requested range"
+
+
+def _frames_on_screen(path, ticks, tick, count, gap, start, end, from_end, ra):
+    """Picture numbers for a time range of a WebM: the picture on screen at each time. A browser gets no list of the
+    pictures in such a file, so the page cannot count them, and this step gives the same ones."""
+    clock, pictures = _read_pictures(path, ra)
+    length = _probe_clip(path, ra)["duration"] or _end_of(pictures) or 0
+    if length <= 0:
+        raise _failed("video has no readable duration")
+    start = start or 0
+    last = min(length - 0.001, math.inf if end is None else end)     # inside the last picture
+    if start > last:
+        raise _failed(_NO_FRAMES)
+    starts, picked = [at * tick - clock - _SLACK for at in ticks], []
+    for i in range(count):
+        time = last - i * gap if from_end else start + i * gap
+        if not start - _TIME_TOLERANCE <= time <= last + _TIME_TOLERANCE:
+            break
+        picked.append(max(0, bisect.bisect_right(starts, time) - 1))
+    return picked
+
+
+def _is_webm(path):
+    with open(path, "rb") as f:
+        return f.read(4) == b"\x1a\x45\xdf\xa3"
+
+
 def _frames_in_range(ticks, tick, count, stride, gap, start, end, from_end):
     """Picture numbers in port order: every ``stride``th, or at least ``gap`` seconds apart."""
     times = [(at - ticks[0]) * tick for at in ticks]
@@ -626,7 +686,7 @@ def _frames_in_range(ticks, tick, count, stride, gap, start, end, from_end):
     after = len(times) if end is None else bisect.bisect_right(times, end + _TIME_TOLERANCE)
     numbers = range(first, after)
     if not numbers:
-        raise _failed("no video frames in the requested time range")
+        raise _failed(_NO_FRAMES)
     if from_end:
         numbers = numbers[::-1]
     if stride:
@@ -701,8 +761,11 @@ def extract_video_frames(url, count=1, gap=0.5, dir="end", fetcher=None,
         path = _write_input(folder, "video", url, fetcher)
         if stride is not None or start is not None or end is not None:
             ticks, tick = _frame_times(path, cancel_check, deadline)
-            frames = _save_frames(
-                path, folder, _frames_in_range(ticks, tick, n, stride, gap, start, end, from_end), ra)
+            if stride is None and (gap > 0 or n == 1) and _is_webm(path):
+                numbers = _frames_on_screen(path, ticks, tick, n, gap, start, end, from_end, ra)
+            else:
+                numbers = _frames_in_range(ticks, tick, n, stride, gap, start, end, from_end)
+            frames = _save_frames(path, folder, numbers, ra)
         else:
             frames = _spaced_frames(path, folder, n, gap, from_end, ra)
     return {"frame%d" % i: frame for i, frame in enumerate(frames, 1)}

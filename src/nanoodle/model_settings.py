@@ -40,7 +40,7 @@ def _rule_for(table, model):
 
 # ---- values that a row offers ---------------------------------------------------
 
-def _range_of(entry):
+def range_of(entry):
     """(min, max) of a catalog entry that gives both, else None."""
     low, high = number_of(as_dict(entry).get("min")), number_of(as_dict(entry).get("max"))
     return (low, high) if low is not None and high is not None and low < high else None
@@ -83,7 +83,7 @@ def _is_same(value, other):
     return js_trim(js_string(value)) == js_trim(js_string(other)) or (n is not None and n == number_of(other))
 
 
-def _from_list(value, options, default):
+def from_list(value, options, default):
     """What goes out for a chosen value: itself when it is in the list, else the default. When that is
     "auto", pixels of a listed shape keep their shape (older pictures were saved with pixels)."""
     text = js_trim(js_string(value))
@@ -102,50 +102,66 @@ def _from_list(value, options, default):
 _LIST_STEPS = 120
 
 
-def _list_of(param, size=None):
-    """The values that a video parameter lists, in options or else in enum. Some are only there for
-    some sizes."""
+def choices_of(param, size=None):
+    """The choices that a video parameter lists, in options or else in enum, as (value, label). Some are only
+    there for some sizes."""
     param, listed = as_dict(param), []
     for option in next((v for v in (param.get("options"), param.get("enum")) if isinstance(v, list) and v), ()):
-        sizes = as_dict(as_dict(option).get("showWhen")).get("size")
-        value = as_dict(option).get("value") if isinstance(option, (dict, list)) else option
+        entry = as_dict(option)
+        sizes, label = as_dict(entry.get("showWhen")).get("size"), entry.get("label")
+        value = entry.get("value") if isinstance(option, (dict, list)) else option
         if value is not None and value != "" and (not isinstance(sizes, list) or size in sizes):
-            listed.append(js_string(value))
+            listed.append((js_string(value), js_string(value if label is None else label)))
     return listed
+
+
+def _list_of(param, size=None):
+    return [value for value, _label in choices_of(param, size)]
+
+
+def _step_of(param):
+    step = number_of(param.get("step"))
+    return step if step is not None and step > 0 else 1
+
+
+def range_values(param):
+    """Every value of a range that is short enough for a list, else []."""
+    param = as_dict(param)
+    low, high, step = number_of(param.get("min")), number_of(param.get("max")), _step_of(param)
+    if low is None or high is None or high < low or (high - low) / step > _LIST_STEPS:
+        return []
+    values = []
+    while low + len(values) * step <= high + 1e-9:
+        values.append(js_string(round_half_up((low + len(values) * step) * 1000) / 1000))
+    return values
 
 
 def _choice_of(param, size):
     """How a video parameter of the catalog is chosen: (default, fit), fit(value) being what goes out
     for a chosen value."""
     param, listed = as_dict(param), _list_of(param, size)
-    default = param.get("default")
-    limits, step = _range_of(param), number_of(param.get("step"))
-    step = step if step is not None and step > 0 else 1
+    default, limits = param.get("default"), range_of(param)
     if not listed and not limits:
         return default, lambda value: value
+    listed = listed or range_values(param)
     if not listed:
-        low, high = limits
-        if (high - low) / step > _LIST_STEPS:
-            decimals = Decimal(1).scaleb(-len(js_string(step).partition(".")[2]))
+        (low, high), step = limits, _step_of(param)
+        decimals = Decimal(1).scaleb(-len(js_string(step).partition(".")[2]))
 
-            def on_step(n):
-                n = _clamp(low + round_half_up((_clamp(n, low, high) - low) / step) * step, low, high)
-                # As JavaScript's toFixed: a half goes away from zero, and round() would take the even digit.
-                return tidy_number(float(Decimal(n).quantize(decimals, ROUND_HALF_UP, Context(prec=400))))
+        def on_step(n):
+            n = _clamp(low + round_half_up((_clamp(n, low, high) - low) / step) * step, low, high)
+            # As JavaScript's toFixed: a half goes away from zero, and round() would take the even digit.
+            return tidy_number(float(Decimal(n).quantize(decimals, ROUND_HALF_UP, Context(prec=400))))
 
-            start = number_of(default)
-            fallback = on_step(low if start is None else start)
+        start = number_of(default)
+        fallback = on_step(low if start is None else start)
 
-            def fit(value):
-                n = js_parse_float(value)
-                return on_step(n) if math.isfinite(n) else fallback
-            return None if default is None else fallback, fit
-        i = 0
-        while low + i * step <= high + 1e-9:
-            listed.append(js_string(round_half_up((low + i * step) * 1000) / 1000))
-            i += 1
+        def fit(value):
+            n = js_parse_float(value)
+            return on_step(n) if math.isfinite(n) else fallback
+        return None if default is None else fallback, fit
     default = None if default is None else js_string(default)
-    return default, lambda value: _from_list(value, listed, default)
+    return default, lambda value: from_list(value, listed, default)
 
 
 def _overruled(copies, send):
@@ -157,7 +173,8 @@ def _overruled(copies, send):
 # ---- chat -----------------------------------------------------------------------
 
 def chat_settings(node, row):
-    """For an llm step. A blank effort is left to the provider."""
+    """For an llm step. A blank effort is left to the provider, and thinking is never switched off for want of the
+    chosen effort."""
     saved, row = node.fields.get("reasoningEffort"), as_dict(row)
     value = js_trim(js_string(saved)) if saved is not None and is_scalar(saved) else ""
     denied = js_truthy(row.get("capabilities")) and not js_truthy(as_dict(row["capabilities"]).get("reasoning"))
@@ -165,8 +182,11 @@ def chat_settings(node, row):
         return {}, []
     listed = row.get("reasoning_efforts")
     efforts = [js_string(e) for e in listed] if isinstance(listed, list) and listed else [value]
-    used = _from_list(value, efforts, "medium" if "medium" in efforts else efforts[0])
-    return ({"reasoning_effort": used},
+    used = next((effort for effort in efforts if _is_same(value, effort)), None)
+    if used is None:
+        usual = (as_dict(row.get("reasoning")).get("default_effort"), "medium")
+        used = next((effort for effort in usual if effort in efforts), None if efforts[0] == "none" else efforts[0])
+    return ({} if used is None else {"reasoning_effort": used},
             [] if used == value else [{"field": "reasoningEffort", "value": value, "used": used}])
 
 
@@ -176,7 +196,7 @@ def _texts(values):
     return [v for v in values if isinstance(v, str) and not is_unset(v)] if isinstance(values, list) else []
 
 
-def _image_lists(node, params):
+def image_lists(node, params):
     """What a picture model lists: its sizes, and the shapes it takes as aspect_ratio beside them, or None.
     A list that only repeats the sizes is none: then the size carries the shape."""
     sizes, shapes = _texts(params.get("resolutions")), _texts(params.get("aspect_ratio"))
@@ -186,7 +206,7 @@ def _image_lists(node, params):
 
 def shape_field(node, row):
     """The field of a picture step that holds the shape for the model of this row."""
-    return "aspect" if _image_lists(node, as_dict(supported(row)))[1] else "size"
+    return "aspect" if image_lists(node, as_dict(supported(row)))[1] else "size"
 
 
 def _as_chosen(value):
@@ -194,7 +214,7 @@ def _as_chosen(value):
 
 
 def _within(entry, read=_as_chosen):
-    limits = _range_of(entry)
+    limits = range_of(entry)
     return limits and (lambda n: read(_clamp(n, *limits)))
 
 
@@ -223,12 +243,12 @@ def image_settings(node, row, taken=None, source=None):
     given as ``source``."""
     fields, params, send, not_sent = node.fields, supported(row), {}, []
     taken = taken or {}
-    sizes, shapes = _image_lists(node, as_dict(params))
+    sizes, shapes = image_lists(node, as_dict(params))
     size = fields.get("size")
     if is_unset(size):
         send["size"] = "1024x1024" if not sizes or "1024x1024" in sizes else sizes[0]
     else:
-        send["size"] = _from_list(size, sizes, sizes[0]) if sizes else size
+        send["size"] = from_list(size, sizes, sizes[0]) if sizes else size
         if not _is_same(size, send["size"]):
             not_sent.append({"field": "size", "value": size, "used": send["size"]})
 
@@ -238,7 +258,7 @@ def image_settings(node, row, taken=None, source=None):
         if shapes:
             # Older graphs keep their shape among the settings.
             default = copy if copy in shapes else shapes[0]
-            used = send["aspect_ratio"] = default if is_unset(aspect) else _from_list(js_string(aspect), shapes, default)
+            used = send["aspect_ratio"] = default if is_unset(aspect) else from_list(js_string(aspect), shapes, default)
             if not is_unset(aspect) and not _is_same(aspect, used):
                 not_sent.append({"field": "aspect", "value": aspect, "used": used})
         elif own:
@@ -361,7 +381,7 @@ def video_settings(node, row, copies=None):
 Samples = namedtuple("Samples", "key count default warning", defaults=(None, None, None))
 
 
-def _sample_rule(node, row):
+def sample_rule(node, row):
     """How the number of samples is set: {key, min, max, default}, None when the model has none, {}
     when nothing says."""
     row = as_dict(row)
@@ -382,7 +402,7 @@ def _sample_rule(node, row):
 
 
 def samples_of(node, row):
-    rule = _sample_rule(node, row)
+    rule = sample_rule(node, row)
     key, default = (rule or {}).get("key", "num_samples"), (rule or {}).get("default")
     asked = node.fields.get(key)
     asked = None if is_unset(asked) else number_of(asked)
@@ -401,11 +421,11 @@ def _filled(value):
     return is_scalar(value) and not is_blank(value)
 
 
-def _word_list(values):
+def word_list(values):
     return values if isinstance(values, list) and values and all(isinstance(v, str) for v in values) else None
 
 
-def _catalog_format(params):
+def catalog_format(params):
     """The file types a catalog row lists, and the request key they go out under."""
     upload = as_dict(params.get("upload_audio_format"))
     options = upload.get("options") if isinstance(upload.get("options"), list) else ()
@@ -418,7 +438,7 @@ def _catalog_format(params):
     # Yue2 lists the file type as output_format and ignores the usual response_format, so a wav or
     # flac choice came back as mp3.
     listed = as_dict(params.get("output_format"))
-    values, default = _word_list(listed.get("values")), listed.get("default")
+    values, default = word_list(listed.get("values")), listed.get("default")
     return values and {"key": "output_format", "values": values, "default": "mp3" if default is None else default}
 
 
@@ -440,7 +460,7 @@ def audio_settings(node, row):
     has_range = unlisted or None not in (known.get("min_duration"), known.get("max_duration"))
     billed_by_second = unlisted or js_number(as_dict(row.get("pricing")).get("per_second")) > 0
     voices = known.get("voices")
-    file_type = _rule_for(AUDIO_FORMAT_MODELS, model) if unlisted else _catalog_format(params)
+    file_type = _rule_for(AUDIO_FORMAT_MODELS, model) if unlisted else catalog_format(params)
 
     def put_text(field):
         if _filled(fields.get(field)):
@@ -483,7 +503,7 @@ def audio_settings(node, row):
     def put_language():
         chosen = js_trim(fields["language"]) if isinstance(fields.get("language"), str) else ""
         listed = as_dict(known.get("language"))
-        values, default = _word_list(listed.get("values")), listed.get("default")
+        values, default = word_list(listed.get("values")), listed.get("default")
         if not chosen or (not unlisted and not values) or chosen == default:
             return
         if values:

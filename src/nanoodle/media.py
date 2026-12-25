@@ -53,7 +53,7 @@ _MIME_EXT = {
     "model/gltf-binary": "glb", "model/gltf+json": "gltf",
     "model/ply": "ply", "application/ply": "ply", "application/x-ply": "ply",
     "model/fbx": "fbx", "model/obj": "obj", "model/stl": "stl", "model/vnd.usdz+zip": "usdz", "model/3mf": "3mf",
-    "text/plain": "txt", "application/json": "json", "text/html": "html",
+    "text/plain": "txt", "application/pdf": "pdf", "text/markdown": "md", "text/csv": "csv", "application/json": "json", "text/html": "html",
 }
 
 
@@ -208,6 +208,8 @@ def file_type(stated, data, url):
     """The type that a file is named after. Hosts commonly call a 3D file binary, text or something of
     their own. Then its first bytes tell what it is, and after them the ending of its link."""
     mime = (stated or "").lower()
+    if mime == "text/plain" and is_data_url(url) and re.match("[^,]*;name=", url, re.I):
+        return stated       # the text file of a Document input
     if mime in ("", "text/plain", *GENERIC_MIMES):
         seen = sniff_mime(data, None)
         if seen:
@@ -351,8 +353,9 @@ class MediaRef(object):
     """
 
     def __init__(self, url: str, mime: Optional[str] = None, fetcher: Optional[Callable] = None,
-                 downloader: Optional[Callable] = None) -> None:
+                 downloader: Optional[Callable] = None, name: Optional[str] = None) -> None:
         self.url = url
+        self.name = name        # of the file it was read from. Only documents use it
         self._fetcher = fetcher  # callable(url) -> (bytes, content_type) for https
         # callable(url, path) -> content_type for https: streams to disk with
         # retries (transport.download_to_file via the engine). save() prefers
@@ -429,4 +432,4 @@ def media_from_file(path: Union[str, os.PathLike], mime: Optional[str] = None) -
         mime = _EXT_MIME.get(os.path.splitext(path)[1].lower()) or ""
         if not mime.startswith(("image/", "audio/", "video/", "model/")):
             mime = sniff_mime(data)
-    return MediaRef(make_data_url(data, mime), mime=mime)
+    return MediaRef(make_data_url(data, mime), mime=mime, name=os.path.basename(path))

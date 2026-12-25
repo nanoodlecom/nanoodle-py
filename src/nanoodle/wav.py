@@ -68,10 +68,23 @@ def _header(byte_count, rate, channels):
                        rate * channels * 2, channels * 2, 16, b"data", byte_count)
 
 
+def _read(data):
+    return _find_samples(data) if data[:4] == b"RIFF" and data[8:12] == b"WAVE" else None
+
+
+def seconds_of(data):
+    """How long a common WAV file is, None for any other."""
+    found = _read(data)
+    if found is None:
+        return None
+    kind, _silence, _scale, channels, rate, raw = found
+    return len(raw) // (struct.calcsize(kind) * channels) / rate
+
+
 def cut(data, start, length, sound, default=None, check_cancel=lambda: None):
     """The piece as WAV bytes, or None when ffmpeg has to read this file. ``sound`` as in sound_for: the clip's
     own sound when that is no more than allowed, else mono at another rate."""
-    found = _find_samples(data) if data[:4] == b"RIFF" and data[8:12] == b"WAVE" else None
+    found = _read(data)
     if found is None or sys.byteorder != "little":
         return None
     kind, silence, scale, channels, source_rate, raw = found

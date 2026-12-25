@@ -77,7 +77,7 @@ Hello — reader!
 | --- | --- | --- |
 | `api_key` | the variable `NANOGPT_API_KEY` | Provider key. `""` means no key, and the variable is not read. `None` reads it. |
 | `base_url` | `https://nano-gpt.com` | Provider address. The library does not read `NANOGPT_BASE_URL`; the command line does. |
-| `catalog` | none | `{"chat", "image", "video", "audio", "model3d", "decision"}`, lists of [models](SPEC-engine.md#catalogs). Never downloaded for you. |
+| `catalog` | none | `{"chat", "image", "video", "audio", "model3d", "decision"}`, lists of [models](SPEC-engine.md#catalogs). Downloaded only for a [text wire into a setting](SPEC-engine.md#text-wires-into-settings) or a [voice sample](SPEC-engine.md#a-voice-sample) of a model that is not in it. |
 | `payment` | none | Function that gets an invoice, for [paying per run](https://github.com/nanoodlecom/nanoodle-py#no-account-at-all-pay-per-run-in-nano-x402). |
 | `timeouts` | `submit` 1800, `http` 120, `video` none, `audio` 300, `model3d` 1500, `transcribe` 1800 | Seconds. `submit` is for one request that can bill, `http` for a status check or download, the others for a whole job. `None` is no limit. `http` without `submit` covers both. |
 | `poll_intervals` | `video` and `model3d` 5, `audio`, `transcribe` and `x402` 3 | Seconds between status checks. |
@@ -149,9 +149,10 @@ Every file in `src/nanoodle/`, by task:
 | `iodef.py`, `inputs.py`, `fields.py`, `unset.py` | Inputs, outputs, settings and how values are read |
 | `public_link.py`, `web_address.py` | The `url` of an Image, Audio or Video input, addresses as a browser reads them, and which hosts are not public |
 | `requirements.py`, `known_picture.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
+| `setting_ports.py`, `setting_kit.py`, `wired_settings.py`, `planned_settings.py`, `model_lists.py` | Text wires into settings: which ports take one, what the model offers there, how a text is read, what is known before the run, and the lists of models that it takes |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
 | `video_reference.py`, `model3d_request.py` | What a video or 3D model takes besides its text, and which job it does |
-| `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
+| `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `voice_sample.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
 | `transcript.py`, `job_files.py`, `model3d_result.py`, `result_files.py` | What comes back: lines, subtitles and speakers of a transcription, the outputs of a video or 3D job, and files that have to be opened to know what they are |
 | `transport.py`, `http_pool.py`, `content.py`, `billing.py`, `x402.py` | Requests, redirects, open connections, links to results, prices, payments |
 | `estimate.py`, `video_price.py`, `area_price.py`, `price_tables.py` | [Price forecast](ESTIMATE.md). The second one has the rates of edits, longer clips and references, the third the prices by megapixel |
@@ -161,6 +162,7 @@ Every file in `src/nanoodle/`, by task:
 | `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
 | `vlettering.py` | Video lettering: passes pictures between the page and ffmpeg |
 | `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
+| `documents.py`, `split_text.py` | Reading and checking the file of a Document input, and what a Split text step takes out of a text |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
 
 `page_assets/` and `render3d_assets/` are copies from nanoodle-js, where `conformance/sync.mjs` puts them here. Playwright is an optional extra, so it is imported only when a step needs a browser.
@@ -179,11 +181,11 @@ The specs, `conformance/nodes.json` and the cases are shared, so the step begins
 
 1. In nanoodle-js: write the specs and the JavaScript step. `node conformance/gen-nodes.mjs` then writes its entry in `conformance/nodes.json`: ports, fields that take a wire, defaults, limits, required inputs and programs. Add cases in `conformance/cases/`: the request it sends, the output, a missing input and a failure. [How to write one](../conformance/README.md#a-case).
 2. In nanoodle-js: `node conformance/sync.mjs --to ../nanoodle-py`. The new cases now fail here. The next steps repeat in Python what `nodes.json` says.
-3. `NODE_TYPES` in `graph.py`: title, `outputs` with the main port first, `static` input ports, `dynamic` patterns for numbered ports, and `network` when it calls the provider. `_WIRE_FIELDS` lists the fields that take a wire.
+3. `NODE_TYPES` in `graph.py`: title, `outputs` with the main port first, `static` input ports, `dynamic` patterns for numbered ports, and `network` when it calls the provider. `_WIRE_FIELDS` lists the fields that take a wire. One whose text is read as a person would read it goes into `setting_ports.py`.
 4. `INPUT_SPECS` and `SETTING_SPECS` in `iodef.py`, with defaults and limits.
 5. `requirements.py`: `_MEDIA` for ports that must be there, `_NO_PROMPT` for a prompt that must, `_LOCAL_CHECKS` for settings that cannot work, `_TOOLS` for programs. These checks run before anything is paid for.
 6. A function in `engine.py` or in the file of its kind, and its entry in `_EXECUTORS` in `engine.py`.
-7. When it costs money: `PRICE_KIND` in `estimate.py`, and the price rules if they are new.
+7. When it costs money: `MODEL_KINDS` in `catalog.py`, and the price rules in `estimate.py` if they are new.
 8. `node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle"` until it passes.
 9. A test in `tests/` and a line in the [changelog](https://github.com/nanoodlecom/nanoodle-py/blob/main/CHANGELOG.md).
 

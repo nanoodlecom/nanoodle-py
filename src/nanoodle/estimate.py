@@ -47,30 +47,22 @@ from collections.abc import Hashable, Mapping
 from typing import Any, Optional, Union
 
 from .area_price import block_price, block_tariffs, held_size, megapixel_price
-from .catalog import MODEL3D_IMAGE_DEFAULT, catalog_item, model3d_input_mods, supported
+from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
-from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Node, is_input_port
+from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Link, Node, feeds_input
 from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views
 from .model_settings import audio_settings, image_settings, video_settings
 from .models import SONG_COUNT_RE, audio_dropped_keys, current_model
+from .planned_settings import with_known_settings
 from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _probed, _quietly, _tier_entry,
                            _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
+from .setting_ports import option_key
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
 from .video_reference import (REF_KEYS, video_entry, video_hears, video_job_opts, video_ref_counts, video_sent_keys)
-
-# Billable node type → catalog kind. A type absent here is free and local.
-PRICE_KIND = {
-    "llm": "chat", "vision": "chat", "decide": "decision", "decide-branch": "decision",
-    "image": "image", "edit": "image", "inpaint": "image",
-    "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",
-    "music": "audio", "remix": "audio", "tts": "audio", "transcribe": "audio",
-    "cleanvoice": "audio",
-    "model3d": "model3d",
-}
 
 # Fallback assumptions when a run's real quantity isn't knowable up front.
 EST = {"llmInTokens": 1000, "llmOutTokens": 500, "ttsChars": 600,
@@ -287,6 +279,26 @@ def _to(link):
     return to.get("node"), to.get("port")
 
 
+def _as_link(link):
+    """The wire as the run's own rules read it."""
+    (source, out), (target, into) = [(end.get("node"), "" if end.get("port") is None else js_string(end["port"]))
+                                     for end in (link.get("from") or {}, link.get("to") or {})]
+    return Link(None, source, out, target, into)
+
+
+def _as_planned(graph, catalogs):
+    """The graph with the texts put in that its inputs are sure to wire into settings. They are the saved ones, and
+    the run can be given others, so such a step stays a guess."""
+    nodes, links, steps = _nodes(graph), _links(graph), {}
+    for node in nodes:
+        if isinstance(_nid(node), Hashable):
+            steps.setdefault(_nid(node), _as_step(node))
+    known = with_known_settings(Graph(steps, [wire for wire in map(_as_link, links) if isinstance(
+        wire.from_node, Hashable) and isinstance(wire.to_node, Hashable)], []), catalogs)
+    return {"nodes": [known[_nid(node)] if isinstance(_nid(node), Hashable) else node for node in nodes],
+            "links": links}
+
+
 class _Wiring(object):
     """The graph as the price functions ask about it: which wires reach a node, and from
     what. Built once per estimate, so its time grows with nodes plus wires, not their product.
@@ -313,6 +325,9 @@ class _Wiring(object):
         """Ports of ``node`` that a wire feeds and ``rx`` matches."""
         return [port for (_id, port) in map(_to, self.into(node)) if port is not None and rx.match(str(port))]
 
+    def node(self, node_id):
+        return self._by_id.get(node_id) if isinstance(node_id, Hashable) else None
+
     def feeds(self, node, port):
         return any(_to(link)[1] == port for link in self.into(node))
 
@@ -321,8 +336,7 @@ class _Wiring(object):
         the one saved in it, and what it hands on is of that length."""
         for link in self.into(node):
             if _to(link)[1] == port:
-                nid = (link.get("from") or {}).get("node")
-                found = self._by_id.get(nid) if isinstance(nid, Hashable) else None
+                found = self.node((link.get("from") or {}).get("node"))
                 return found and _with_sent_length(found, self)
         return None
 
@@ -331,7 +345,8 @@ class _Wiring(object):
         render3d, or a step that sends the length to a model whose row takes one."""
         ntype, f = _ntype(source), _fields(source)
         kind, _model_id, entries = _listed(source, self.by_kind)
-        if any(self.feeds(source, port) for port in ("duration", "model", "modelOpts", "extraJson")):
+        if any(port in ("duration", "model", "modelOpts", "extraJson") or option_key(port)
+               for _id, port in map(_to, self.into(source)) if isinstance(port, str)):
             return False
         if kind is None:
             return ntype in ("aupload", "vupload", "render3d")
@@ -1974,13 +1989,15 @@ def _model3d_inputs(model, node, wiring):
     that takes images and lists such an input, and beside a wired mesh only under
     a key made for that. The list replaces every saved image key. Else one image goes
     out, before modelOpts, so a saved image key stays. A text wire into the
-    model port picks the model (graph.classify_inbound); it is no mesh."""
+    model port picks the model (graph.feeds_input); it is no mesh."""
     views = {str(port) for port in wiring.ports(node, EDIT_IMG_RE)}
     if js_trim(js_string(_fields(node).get("image") or "")):
         views.add("image")      # a wire replaces the stored one
     mods = model3d_input_mods({"model3d": [model]}, model.get("id"))
+    step = _as_step(node)
     mesh_goes = mods["mesh"] is not False and any(
-        _to(l)[1] == "model" and (l.get("from") or {}).get("port") != "text" for l in wiring.into(node))
+        wire.to_port == "model" and feeds_input(step, wire, wiring.node(wire.from_node))
+        for wire in map(_as_link, wiring.into(node)))
     spec = model3d_views(model)
     views_go = (mods["image"] and spec is not None and len(views) > 1 and spec.min <= len(views) <= spec.max
                 and (not mesh_goes or spec.key == BESIDE_MESH_KEY))
@@ -2483,14 +2500,14 @@ def _image_step_usd(node, m, wiring, size):
     return image_usd(pricing, size, count, refs, opts) if usd is None else usd * count
 
 
-_CLIP_RE = re.compile(r"^(?:audio|video)\Z")
+_CLIP_RE = re.compile(r"^(?:audio|video|document)\Z")
 
 
 def _node_unit_usd(node, m, wiring):
     """One node's USD per run from its chosen model and settings. ``m`` is the
     catalog row for fields.model (None → unpriceable)."""
     ntype = _ntype(node)
-    kind = PRICE_KIND.get(ntype)
+    kind = MODEL_KINDS.get(ntype)
     if not kind:
         return None
     f = _fields(node)
@@ -2757,7 +2774,7 @@ def _node_unit_usd(node, m, wiring):
         return u * (2 if ntype == "decide" and decide_mode(f) == "pick" else 1)
     if kind == "chat":
         if ntype == "llm" and wiring.ports(node, _CLIP_RE):
-            _guess("a sound or a clip is billed by its length, which is not known")
+            _guess("a sound, a clip or a document is billed by its length, which is not known")
         lens = [_text_len(f.get("system")), _text_len(f.get("prompt"))]
         if None in lens:
             return None
@@ -2915,7 +2932,7 @@ def _is_price_field(k, v):
 def _field_applies(node, model, wiring):
     """Whether a price field can apply to this node's request (see _video_field_applies)."""
     ntype = _ntype(node)
-    kind = PRICE_KIND.get(ntype)
+    kind = MODEL_KINDS.get(ntype)
     f = _fields(node)
     opts = _opts(f)
 
@@ -3004,7 +3021,7 @@ def _priced_node(node, model, wiring):
                     _guess("the catalog's %s is not part of this estimate" % k)
             # A usage-billed model's per-image estimate leaves out what references add.
             ntype = _ntype(node)
-            if (PRICE_KIND.get(ntype) == "image" and ntype != "image"
+            if (MODEL_KINDS.get(ntype) == "image" and ntype != "image"
                     and re.search("usage", js_string(p.get("billing") or ""), re.I)):
                 _guess("the model bills actual usage, and the reference images add to it")
         return usd
@@ -3067,7 +3084,7 @@ def _listed(node, by_kind):
     """(kind, model id, rows) of the model that a node runs: the saved one, else the runner's default.
     A Decide model can also be listed under chat, where the run finds it too (chat_nodes.decide_limits)."""
     ntype, saved = _ntype(node), _fields(node).get("model")
-    kind = PRICE_KIND.get(ntype)
+    kind = MODEL_KINDS.get(ntype)
     model_id = js_trim("" if saved is None else js_string(saved)) or _DEFAULT_MODELS.get(ntype)
     if not kind or not model_id:
         return kind, model_id, None
@@ -3146,25 +3163,19 @@ def _runner_finds_another(node, kind, model_id, entries, catalogs):
     return found is not first and (found is None or _entry_key(found) != _entry_key(first))
 
 
-# A wire into a setting replaces it at run time (graph.classify_inbound), so the
-# value saved on the node, which is what the estimate reads, may not be what goes
-# out. These are the settings the pricing reads. The prompt and the other text a
+# A wire into a setting replaces it at run time (graph.is_field_wire), so the value
+# that the estimate reads, the saved one or the one of _as_planned, may not be what
+# goes out. These are the settings the pricing reads. The prompt and the other text a
 # chat model reads are left out: their length is a forecast either way.
-_PRICED_SETTINGS = frozenset(("model", "duration", "resolution", "fps", "num_samples", "size", "variations",
+_PRICED_SETTINGS = frozenset(("model", "duration", "resolution", "aspect", "fps", "num_samples", "size", "variations",
                               "maxTokens", "modelOpts", "extraJson", "loras", "loraUrl", "loraStrength", "mode",
                               "branch", "inputVideoSeconds"))
 
 
 def _wired_setting(node, wiring):
-    as_node = _as_step(node)
-    for l in wiring.into(node):
-        port = _to(l)[1]
-        if port not in _PRICED_SETTINGS:
-            continue
-        if (not is_input_port(as_node, port)
-                or (as_node.type == "model3d" and port == "model" and (l.get("from") or {}).get("port") == "text")):
-            return True
-    return False
+    step = _as_step(node)
+    return any((wire.to_port in _PRICED_SETTINGS or option_key(wire.to_port))
+               and not feeds_input(step, wire, wiring.node(wire.from_node)) for wire in map(_as_link, wiring.into(node)))
 
 
 # Free-form settings (modelOpts, extraJson) go out as written, and no list of
@@ -3232,6 +3243,7 @@ def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Option
     catalogs = catalogs or {}
     strict = bool(strict)
     maps = _entries_by_kind(catalogs)
+    graph = _as_planned(graph, catalogs)
     wiring = _Wiring(graph, maps)
     usd = 0.0
     priced = unpriced = guessed = 0

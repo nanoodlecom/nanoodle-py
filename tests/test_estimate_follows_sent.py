@@ -19,6 +19,7 @@ import unittest
 
 from tests import fixture
 from nanoodle import estimate_graph_cost
+from nanoodle.catalog import MODEL_KINDS
 from nanoodle.engine import Engine
 from nanoodle.errors import NanoodleError
 from nanoodle.estimate import node_unit_usd
@@ -499,16 +500,19 @@ class EstimateFollowsSentTest(unittest.TestCase):
         self.near(priced(bare("m/unsaid"), cats)["strict"]["usd"], 0.3)
         self.near(priced(bare("m/flat"), cats, mesh_link, [mesh])["strict"]["usd"], 0.6)
 
-    def test_a_wire_into_a_priced_setting_replaces_the_saved_value_at_run_time(self):
-        video = {"video": [{"id": "v/secs", "supported_parameters": {"parameters": {"duration": {"type": "integer"}}},
-                            "pricing": {"per_second": 0.1}}]}
+    def test_a_wire_into_a_priced_setting_can_bring_another_value_at_run_time(self):
+        any_length = {"parameters": {"duration": {"type": "integer"}}}
+        video = {"video": [{"id": "v/secs", "supported_parameters": any_length, "pricing": {"per_second": 0.1}},
+                           {"id": "v/flat", "supported_parameters": any_length, "pricing": {"per_video": 0.3}}]}
         text = {"id": "t", "type": "text", "fields": {"text": "20"}}
         tv = {"id": "v", "type": "tvideo", "fields": {"model": "v/secs", "prompt": "x", "duration": "5"}}
-        for port in ("duration", "model", "modelOpts"):
-            p = priced(tv, video, [{"from": {"node": "t", "port": "text"}, "to": {"node": "v", "port": port}}], [text])
+        # The length that the text sets is 10, the nearest one, and the model is the one that the text names.
+        for port, words, usd in (("duration", "20", 1), ("model", "v/flat", 0.3), ("modelOpts", "20", 0.5)):
+            p = priced(tv, video, [{"from": {"node": "t", "port": "text"}, "to": {"node": "v", "port": port}}],
+                       [dict(text, fields={"text": words})])
             self.assertIsNone(p["strict"]["usd"], port)
             self.assertTrue(has(p, "wire sets"), "%s: %s" % (port, "; ".join(p["loose"]["guesses"])))
-            self.near(p["loose"]["usd"], 0.5, port)
+            self.near(p["loose"]["usd"], usd, port)
         # A wired prompt is the step's input, not one of its priced settings.
         prompt = priced(tv, video, [{"from": {"node": "t", "port": "text"}, "to": {"node": "v", "port": "prompt"}}], [text])
         self.assertEqual(prompt["strict"]["basis"], "catalog")
@@ -914,7 +918,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
                           {"id": "v/source", "supported_parameters": {"parameters": {}}, "pricing": {
                               "unit": "input_video_second", "per_second_by_output_resolution": {"720p": 0.1},
                               "default_resolution": "720p"}}]}
-        text = {"id": "t", "type": "text", "fields": {"text": "30"}}
+        text = {"id": "t", "type": "llm", "fields": {"model": "c", "prompt": "How long?"}}
 
         def after(step, port, source, wired=None):
             links = [{"from": {"node": "s", "port": port}, "to": {"node": "n", "port": port}}]
@@ -1107,8 +1111,7 @@ class StrictFreeFormTest(unittest.TestCase):
         self.assertLess(abs(actual - expected), 1e-9, "%s %r != %r" % (msg, actual, expected))
 
     def test_every_billable_type_is_listed(self):
-        from nanoodle.estimate import PRICE_KIND
-        self.assertEqual(sorted(PRICE_KIND), sorted(EVERY_MODELS))
+        self.assertEqual(sorted(MODEL_KINDS), sorted(EVERY_MODELS))
 
     def test_strict_mode_prices_no_step_that_sends_free_form_settings_whatever_the_keys_and_the_node_type(self):
         # Not empty: a dict with a key (one holding None too), a list with an item,

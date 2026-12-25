@@ -143,7 +143,7 @@ def _is_alias(entry, key, name):
     return key == name or name in (_param(entry, key).get("aliases") or ())
 
 
-def _show_when_ok(show_when, opts, entry):
+def show_when_ok(show_when, opts, entry):
     """Does this parameter apply with these options? showWhen names other settings and the values they
     may have: the stored one, else the catalog default, else the first option of a list. A setting the
     entry does not describe cannot be judged, so it hides nothing."""
@@ -160,6 +160,13 @@ def _show_when_ok(show_when, opts, entry):
         if value is not None and js_string(value) not in map(js_string, allowed):
             return False
     return True
+
+
+def decides_inputs(entry, key):
+    """Can the inputs of the step depend on this option? It picks the job or the number of people, or a showWhen
+    names it."""
+    return key in ("mode", "generation_mode", "people") or any(
+        key in as_dict(as_dict(param).get("showWhen")) for param in (entry.params or {}).values())
 
 
 # ---- the job ------------------------------------------------------------------------
@@ -196,7 +203,7 @@ def _mode_ok(ntype, entry, key, value):
 Job = namedtuple("Job", "key value default")
 
 
-def _job(ntype, entry, opts, refs=False):
+def video_job(ntype, entry, opts, refs=False):
     """The setting that picks the job, or None. ``refs``: something is wired into a reference port.
 
     A catalog default this step cannot feed gives way to the job a saved task names, else to the first
@@ -288,10 +295,10 @@ def _ports(ntype, entry, opts):
     out, edit, params, mods = {}, ntype == "vedit", entry.params, entry.mods
     if params is None:
         return out
-    job = _job(ntype, entry, opts)
+    job = video_job(ntype, entry, opts)
 
     def shown(key):
-        return _show_when_ok(_param(entry, key).get("showWhen"), opts, entry)
+        return show_when_ok(_param(entry, key).get("showWhen"), opts, entry)
 
     def fits(key):
         """"Reference/edit mode", "in image or extend mode": an input for some jobs only."""
@@ -357,7 +364,7 @@ def _ports(ntype, entry, opts):
     if (ntype == "lipsync" and js_truthy(params.get("left_audio")) and js_truthy(params.get("right_audio"))
             and shown("right_audio")):
         people = next((key for key in ("people", "generation_mode") if "single" in _option_values(params.get(key))), None)
-        if not people or not _show_when_ok({people: "single"}, opts, entry):
+        if not people or not show_when_ok({people: "single"}, opts, entry):
             out["audio2"] = Port("right_audio", required=True)
     return out
 
@@ -384,7 +391,7 @@ def video_job_opts(ntype, entry, opts, wired):
     """The model options to send. They name the job when the catalog's default is one this step cannot
     feed, or when wired references need another one. Otherwise they are the saved options, untouched."""
     def job_opts(refs):
-        job = _job(ntype, entry, opts, refs)
+        job = video_job(ntype, entry, opts, refs)
         if job is None or job.value == js_string(_given(opts.get(job.key), job.default)):
             return opts
         return {**opts, job.key: job.value}
@@ -421,6 +428,15 @@ def _is_saved(port, opts):
     if port == "audio2":
         return _is_set(opts.get("left_audio")) and _is_set(opts.get("right_audio"))
     return port == "audio" and any(_is_set(opts.get(key)) for key in ("audio", "audioUrl", "audio_url", "audioDataUrl"))
+
+
+def check_quote(entry, opts):
+    """The provider refuses such a model without the token of a price quote. A saved one that has a token still goes
+    out."""
+    if js_truthy(as_dict((entry.params or {}).get("quote_token")).get("required")) and not js_trim(
+            _text(opts.get("quote_token"))):
+        raise NanoodleError("This model needs a price quote, which nanoodle can’t ask for yet. Pick another model.",
+                            code="invalid-setting")
 
 
 def check_video_wires(ntype, entry, opts, wired, values):

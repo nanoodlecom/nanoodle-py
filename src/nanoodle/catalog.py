@@ -1,14 +1,25 @@
 """Reading the opt-in model catalog (``Workflow(catalog=...)``).
 
-The library never fetches it. Every gate is permissive: without a catalog, for a
-model it does not list, or where its row says nothing, a request goes out as the
-graph has it. Only what the catalog states about the model changes a request.
+The library fetches a list only where nothing can run without it (model_lists.py).
+Every other gate is permissive: without a catalog, for a model it does not list, or
+where its row says nothing, a request goes out as the graph has it. Only what the
+catalog states about the model changes a request.
 """
 
 import re
 
 from .fields import number_of
 from .unset import js_trim, js_truthy
+
+# Step type -> the catalog list with its models. These are also the steps that NanoGPT bills: a type that is
+# not here is a free local step.
+MODEL_KINDS = {
+    "llm": "chat", "vision": "chat", "decide": "decision", "decide-branch": "decision",
+    "image": "image", "edit": "image", "inpaint": "image",
+    "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",
+    "music": "audio", "remix": "audio", "tts": "audio", "transcribe": "audio", "cleanvoice": "audio",
+    "model3d": "model3d",
+}
 
 
 def catalog_item(catalog, kind, model_id):
