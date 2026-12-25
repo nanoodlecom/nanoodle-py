@@ -22,11 +22,22 @@
 - **Video steps take every extra input that the model lists**: end frames, reference pictures, clips and sounds, a sound for the lips, a second voice, presenter and guest, and lists of shots, elements or keyframes. Each goes out under the name that the model's catalog entry uses, up to the number the model takes. What is left out is listed as a warning. A wire wins over a value that is saved for the same thing in `modelOpts`.
 - **More settings that only some models take reach the model, as in the editor.** Pictures send `negativePrompt`, `steps`, `guidance` and `promptExpansion` beside `aspect`. Video and Music send `num_samples`. A video model with one list of sizes, such as PixVerse v5 or Pika 2.2, gets a `size`. It used to get an `aspect_ratio` that it does not know, and made its default shape. Most need the model catalog. `wf.settings` and `inspect` list them, and `settings`, `--set` and wires can change them. On `edit` and `inpaint` that holds for `aspect` only, and the others go out as saved.
 - **Every setting that the model does not get as chosen is reported** in `result.notices`, and in `warnings` of the report, with the code `setting-dropped`. In 0.10.1 only a language was. The message names the setting and the model.
+- **The Mask step runs.** `mask` makes a black and white picture for `inpaint` out of a cutout or by brightness, can swap it, and grows or shrinks the white. It is free and needs no other program.
+- **The QR code step runs.** `qr` makes a code out of a link or a text, alone or on a picture. The look `plain` needs no other program. The others are the editor's and need the extra `render3d` and Chromium. A text that is too long, or a picture that is known to be too small, is refused before anything is paid.
+- **`composite` can lay pictures on the first one**, with the new `layout` `layer` and the settings `scale`, `x` and `y` in percent.
+- **The Mix audio step runs.** `mixaudio` adds several sounds up, together or one after the other, each with its own volume and start. It needs ffmpeg.
+- **The Trim video step runs.** `trimvideo` cuts a part out of a clip and makes it small enough for a request, or as large as you say. The same settings give the same bytes every time, so a paid step after it finds a job it already started. It needs ffmpeg with an H.264 encoder.
+- **`soundtrack` can keep the video's own sound** and add the new one to it, with `keepSound`, `videoVolume` and `audioVolume`.
+- **An Image, Audio or Video input can hold a public link** in its field `url`. It counts when there is no file, goes out as it is, and local steps download it. It has to start with `https://`. A link to your own computer or network is refused, however it is written.
+- A setting that does something only while another one has a certain value says so in `when`, in `wf.settings` and in `inspect`.
 - Settings have a new kind, `color`: six hexadecimal digits, with or without `#`.
 - **A video can be wired into an LLM step.** An `https` link goes out as it is, any other clip inline, up to about 4 MB. With `catalog`, a model that cannot watch video is refused before anything is paid.
 - `catalog` takes a sixth list, `decision`. A Decide step reads its picture limits there first, then under `chat`, and the estimate finds its price there. A text-only model in that list is refused before anything is paid.
 
 ### Changed
+- **A download that starts at a public address no longer follows a redirect to your own computer or network.** It follows at most 20 redirects, and ends with the code `download`.
+- A file for an Audio or Video input that is too large for a request is refused before the run in every workflow with a paid step, unless it goes only to steps that make it smaller: Trim audio, Mix audio, Trim video, Extract audio and Video → frames. Only a file that went straight to a paid step was refused before. The message names the step that helps.
+- A local step that gets a web page, a message or nothing from the link of a picture, sound or video ends with `download` and the link. It used to say that the file could not be read.
 - **Everything that a step returned is saved, not only its main output.** A run used to pay for four variations and keep one. The other pictures, the matte, cutout and maps that come with a video or 3D model, the layout and preview of `slice-3d`, the picture and scores of `decide` and the layer notes of `edit` are now in `extraOutputs`, and with `--save-step` in `stepFiles`. One that cannot be saved fails the run with `output-save-failed` and its link.
 - **The type of a hosted file is known once it was read.** `MediaRef.mime` of a 3D result is `None` until `bytes()` or `save()`. It used to be `model/gltf-binary` whatever the file was. `suggested_extension()` goes by the ending of the link until then.
 - An LLM step with a wired sound or clip is a guess in the estimate, because it is billed by its length. With `strict` it is `unpriced`.
@@ -61,6 +72,7 @@
 - `resize` keeps the see-through parts of a WebP, GIF, AVIF or SVG by writing a PNG, as in the editor. They used to show the colors stored under them.
 - A WebP is no longer turned by the rotation that a camera stored in it, because browsers ignore it.
 - `decide` reads an animated WebP, and no longer squeezes a photo that was taken with the camera turned.
+- **A gray PNG that marks one shade as clear keeps it clear** when it has more or less than 8 bits a pixel, and a PNG of 16 bits a color too. `resize`, `composite` and the other picture steps used to make it opaque.
 - A mask that is a 16-bit gray PNG keeps its grays in `inpaint`. They used to become white.
 - An SVG that starts with a document type is recognised.
 - FBX, OBJ, STL, USDZ, 3MF and PLY models, AVIF, BMP and icon pictures, MKV clips and more kinds of sound are saved with their own ending instead of `.bin`, or `.glb` for a 3D model. Without a usable type from the server, the first bytes count, then the ending of the link.

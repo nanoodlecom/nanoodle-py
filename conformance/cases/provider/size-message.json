@@ -16,7 +16,7 @@
     },
     "expect": {
       "exit": 1,
-      "runError": { "code": "body-too-large", "message": { "$re": "^(?!.*Trim).*this video is too large to send" } },
+      "runError": { "code": "body-too-large", "message": { "$re": "^(?!.*Trim audio).*this video is too large to send.*Trim video step" } },
       "costUsd": 0,
       "costExact": true,
       "requests": []

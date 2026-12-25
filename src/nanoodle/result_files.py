@@ -4,12 +4,12 @@ behind it: the provider's own links have no ending, and a reply may name no type
 import re
 
 from .content import lost_file
-from .endpoint import is_local_link
 from .errors import NanoodleError
 from .http_pool import origin_of
 from .job_files import file_kind_of
 from .media import is_data_url, parse_data_url, sniff_mime
 from .mesh_file import mesh_format
+from .web_address import is_local_link
 
 # As many bytes of a file as its kind needs.
 START_BYTES = 1024

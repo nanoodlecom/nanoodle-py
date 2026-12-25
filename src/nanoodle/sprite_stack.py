@@ -146,7 +146,7 @@ def run_sprite(engine, node, inp, on_cost):
         if slice_settings(fields)[2] and inp.get("paletteImage"):
             palette = decode_image(media_bytes(inp["paletteImage"], fetch))
         width, height, atlases, layout = open_mesh(
-            inp["model"], ("glb", "gltf", "ply"), lambda source: media_bytes(source, fetch),
+            inp["model"], ("glb", "gltf", "ply"), lambda source: media_bytes(source, engine.model_fetcher()),
             lambda raw: slice_sequence(raw, fields, palette, decode_image, check_cancel=check_cancel))
         first = next(atlases)
         motion = layout.get("animation")

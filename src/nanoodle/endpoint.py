@@ -9,17 +9,17 @@ http is allowed for localhost, 127.0.0.1, ::1, RFC1918, link-local, and
 they belong in the Authorization field.
 """
 
-import ipaddress
 import json
 import re
-from urllib.parse import quote, unquote, urljoin
+from urllib.parse import quote, urljoin
 
 from .errors import NanoodleError
 from .fields import indented_json, is_blank
 from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type, sniff_mime
 from .steps import as_dict, first_text
 from .transport import origin_of, same_origin
-from .unset import js_string
+from .unset import js_string, js_trim
+from .web_address import web_address
 
 ENDPOINT_DEF_URL = "http://127.0.0.1:8787/v1/chat/completions"
 ENDPOINT_MODES = ("chat", "image", "video", "audio", "json")
@@ -42,65 +42,8 @@ def endpoint_out_port(node, *, emitted=None):
     return port, port
 
 
-_LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")))
-_NOT_ALLOWED = "that URL isn’t allowed — "
-
-
-def _ipv4(host):
-    """An IPv4 address in any spelling a browser takes (127.1, 0x7f.0.0.1, 010.0.0.1 is octal),
-    or None when the host is a name. Raises ValueError for a number that is no address."""
-    parts = host.removesuffix(".").split(".")
-    if not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", parts[-1]):
-        return None
-    numbers = []
-    for part in parts:
-        digits = re.fullmatch(r"0x([0-9a-f]*)|(0[0-7]*)|([1-9][0-9]*)", part)
-        if digits is None:
-            raise ValueError(host)
-        base = 16 if digits[1] is not None else 8 if digits[2] else 10
-        numbers.append(int(digits[1] or digits[2] or digits[3] or "0", base))
-    if len(numbers) > 4 or any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
-        raise ValueError(host)
-    return ipaddress.IPv4Address(sum(n << (8 * (3 - i)) for i, n in enumerate(numbers[:-1])) + numbers[-1])
-
-
-def _host(text):
-    """The host as a browser would call it, so that what is checked is what is asked."""
-    if text.startswith("["):
-        return "[%s]" % ipaddress.IPv6Address(text.removeprefix("[").removesuffix("]")).compressed
-    host = unquote(text, errors="strict").lower()
-    if not host or re.search(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]", host):
-        raise ValueError(text)
-    return str(_ipv4(host) or host)
-
-
-def _is_local(host):
-    """Is this host, spelled as _host does, this computer or on its own network?"""
-    if host in ("localhost", "127.0.0.1", "[::1]") or host.endswith(".local"):
-        return True
-    return re.fullmatch(r"[0-9.]+", host) is not None and any(ipaddress.IPv4Address(host) in lan for lan in _LAN)
-
-
-def _address(url):
-    """(scheme, login, host, port, the path and what follows it) of an http(s) address, taken apart as a
-    browser does. Raises ValueError for anything else."""
-    text = re.sub(r"[\t\r\n]", "", str(url or "")).strip()
-    m = re.fullmatch(r"(https?):[/\\]*([^/\\?#]*)([^?#]*)(.*)", text, re.I | re.S)
-    if m is None:
-        raise ValueError(url)
-    login, _, server = m[2].rpartition("@")
-    found = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::([0-9]*))?", server)
-    if found is None or (found[2] and int(found[2]) > 65535):
-        raise ValueError(url)
-    return m[1].lower(), login, found[1], found[2], (m[3].replace("\\", "/") or "/") + m[4]
-
-
-def is_local_link(url):
-    """Does the link lead to this computer or its own network? Nobody outside can open it."""
-    try:
-        return not is_data_url(url) and _is_local(_host(_address(url)[2]))
-    except ValueError:
-        return False
+# The networks that a custom endpoint may be in without https, as in the editor. is_local_link knows more of them.
+_LAN = re.compile(r"(?:10|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.[\d.]+\Z")
 
 
 def endpoint_url(url):
@@ -111,20 +54,20 @@ def endpoint_url(url):
     """
     if not str(url or "").strip():
         raise NanoodleError("URL required — set the custom endpoint URL", code="invalid-setting")
-    allowed = "use http://localhost, 127.0.0.1, a LAN host, or https"
-    try:
-        scheme, login, host, port, rest = _address(url)
-        if login.strip(":"):
-            allowed = "don’t put credentials in the URL; use the Authorization field"
-            raise ValueError(url)
-        host = _host(host)
-        if scheme == "http" and not _is_local(host):
-            allowed = ("http is only for localhost, 127.0.0.1, or a LAN host; "
-                       "use https for a public host")
-            raise ValueError(url)
-    except ValueError:
-        raise NanoodleError(_NOT_ALLOWED + allowed, code="invalid-setting") from None
-    return "%s://%s%s%s" % (scheme, host, ":" + port if port else "", quote(rest, safe=_URL_SAFE + "#"))
+    address = web_address(js_trim(js_string(url)))
+    if address is None:
+        raise _not_allowed("use http://localhost, 127.0.0.1, a LAN host, or https")
+    if address.login:
+        raise _not_allowed("don’t put credentials in the URL; use the Authorization field")
+    host = address.host
+    if address.scheme == "http" and not (host in ("localhost", "127.0.0.1", "[::1]") or host.endswith(".local")
+                                         or _LAN.match(host)):
+        raise _not_allowed("http is only for localhost, 127.0.0.1, or a LAN host; use https for a public host")
+    return address.href
+
+
+def _not_allowed(instead):
+    return NanoodleError("that URL isn’t allowed — " + instead, code="invalid-setting")
 
 
 def endpoint_url_ok(url):

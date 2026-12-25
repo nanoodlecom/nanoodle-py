@@ -12,6 +12,7 @@ from .branches import PORTS as BRANCH_PORTS, is_branch_decider, plan_branches, p
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of, strict_json
 from .models import RETIRED_DECIDE_MODELS, current_model
+from .public_link import saved_link
 from .texture_recipe import texture_recipe
 from .unset import js_string, js_trim
 
@@ -20,6 +21,7 @@ IMG_PORT_RE = re.compile(r"^img\d*$")        # llm vision slots, decide candidat
 EDIT_IMG_RE = re.compile(r"^image\d*$")      # edit multi-reference: image, image2, ...
 VID_PORT_RE = re.compile(r"^vid\d*$")        # combine clips
 CLIP_PORT_RE = re.compile(r"^clip\d*$")      # combine clips (spec alias)
+SOUND_PORT_RE = re.compile(r"^audio[0-9]*$")  # mixaudio sounds
 REF_PORT_RE = re.compile(r"^ref\d*$")        # reference pictures of the video steps
 REF_VIDEO_PORT_RE = re.compile(r"^refvideo\d*$")
 REF_AUDIO_PORT_RE = re.compile(r"^refaudio\d*$")
@@ -81,6 +83,10 @@ NODE_TYPES = {
                    "static": ["image"]},
     "composite":  {"title": "Composite images", "outputs": [("image", "image")],
                    "dynamic": [EDIT_IMG_RE]},
+    "mask":       {"title": "Mask",             "outputs": [("image", "image")],
+                   "static": ["image"]},
+    "qr":         {"title": "QR code",          "outputs": [("image", "image")],
+                   "static": ["image"]},
     "lettering":  {"title": "Lettering",        "outputs": [("image", "image")],
                    "static": ["material", "background"]},
     "vlettering": {"title": "Video lettering",  "outputs": [("video", "video")],
@@ -119,6 +125,10 @@ NODE_TYPES = {
     "tts":        {"title": "Speech",           "outputs": [("audio", "audio")], "network": True},
     "trim":       {"title": "Trim audio",       "outputs": [("audio", "audio")],
                    "static": ["audio"]},
+    "mixaudio":   {"title": "Mix audio",        "outputs": [("audio", "audio")],
+                   "dynamic": [SOUND_PORT_RE]},
+    "trimvideo":  {"title": "Trim video",       "outputs": [("video", "video")],
+                   "static": ["video"]},
     "extractaudio": {"title": "Extract audio",  "outputs": [("audio", "audio")],
                      "static": ["video"]},
     "transcribe": {"title": "Transcribe",       "outputs": [("text", "text")],
@@ -161,7 +171,9 @@ _WIRE_FIELDS = {
     "sprite-stack-render": ("yaw", "pitch", "spacing", "scale", "turntable", "fps", "duration",
                             "yawStart", "yawEnd"),
     "resize": ("mode", "width", "height"),
-    "composite": ("layout", "gap", "background"),
+    "composite": ("layout", "scale", "x", "y", "gap", "background"),
+    "mask": ("from", "level", "grow", "invert"),
+    "qr": ("text", "look", "place"),
     "lettering": ("text", "font", "finish", "color", "backgroundColor"),
     "vlettering": ("text", "finish", "font", "color", "backgroundColor", "size", "place", "start", "ending", "aspect",
                    "duration"),
@@ -175,7 +187,9 @@ _WIRE_FIELDS = {
     "model3d": ("model", "prompt", "modelOpts"),
     "vframes": ("frames", "gap", "dir", "stride", "startSec", "endSec"),
     "combine": ("dedup",),
-    "soundtrack": ("loop",),
+    "soundtrack": ("loop", "keepSound", "videoVolume", "audioVolume"),
+    "mixaudio": ("mode",),
+    "trimvideo": ("start", "length", "size"),
     "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
     "remix": (*_AUDIO_FIELDS, "lyrics", "duration", "music_mode", "strength", "repainting_start", "repainting_end"),
     "tts": (*_AUDIO_FIELDS, "voice", "language", "speed", "instructions"),
@@ -575,8 +589,11 @@ def materialize(data, warnings=None):
             fields["model"] = current_model(ntype, js_string(fields["model"]))
         if ntype in NODE_TYPES:
             _scrub_media_placeholders(nid, fields, warnings, ntype)
+        linked = saved_link(ntype, fields)
         recipe = texture_recipe(fields.get("texture")) if ntype == "upload" and not fields.get("image") else None
-        if recipe:      # the saved picture of the step, which is drawn when it runs
+        if linked:
+            fields[linked[0]] = linked[1]
+        elif recipe:    # the saved picture of the step, which is drawn when it runs
             fields["image"] = recipe
         nodes[nid] = Node(nid, ntype, fields, _node_name(raw))
 

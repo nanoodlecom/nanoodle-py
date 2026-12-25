@@ -1,5 +1,6 @@
-"""What page_assets/page.html makes in Chromium. With the website's own drawing modules: the words of a
-Lettering step cut from cloth, and the picture of a Texture maker recipe. By itself: an SVG as pixels.
+"""What page_assets/page.html makes in Chromium. With the website's own drawing modules: the words of a Lettering
+step cut from cloth, a QR code grown from two materials, and the picture of a Texture maker recipe. By itself: an
+SVG as pixels.
 """
 import contextlib
 import re
@@ -72,6 +73,11 @@ def two_minutes(step, cancel_check=None):
     return check, deadline
 
 
+def option(fields, name):
+    """A choice as the drawing modules spell it."""
+    return js_trim(js_string(fields.get(name))).lower()
+
+
 def read_picture(name, url, fetcher):
     """(bytes, type) of what is wired to the port ``name``."""
     data = media_bytes(url, fetcher)
@@ -82,8 +88,7 @@ def read_picture(name, url, fetcher):
 
 def draw_lettering(fields, pictures, *, fetcher, **limits):
     """The words in ``fields``, cut from the picture ``material`` and sewn on ``background`` when they are given."""
-    option = lambda name: js_trim(js_string(fields.get(name))).lower()  # noqa: E731
-    given = {"text": fields["text"], "font": option("font"), "finish": option("finish"),
+    given = {"text": fields["text"], "font": option(fields, "font"), "finish": option(fields, "finish"),
              "color": fields.get("color"), "backgroundColor": fields.get("backgroundColor")}
     with work_folder() as temp:
         files = {}
@@ -95,6 +100,18 @@ def draw_lettering(fields, pictures, *, fetcher, **limits):
             files[name] = Path(temp) / (name + ".svg" if mime == "image/svg+xml" else name)
             files[name].write_bytes(data)
         return _draw("Lettering", "lettering", given, files, temp, **limits)
+
+
+def draw_qr(fields, picture, *, fetcher, **limits):
+    """A JPEG of the QR code for ``fields``, on the picture when there is one."""
+    given = {"text": fields["text"], "look": option(fields, "look"), "place": option(fields, "place"),
+             "seed": fields.get("seed", 1)}
+    if picture:
+        data, mime = read_picture("QR code", picture, fetcher)
+        # Chromium looks at the bytes of every picture but an SVG.
+        given["picture"] = make_data_url(data, mime if mime.startswith("image/") else "image/png")
+    with work_folder() as temp:
+        return _draw("QR code", "qr", given, {}, temp, **limits)
 
 
 def draw_texture(engine, recipe):

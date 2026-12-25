@@ -144,7 +144,7 @@ class PoolTest(unittest.TestCase):
         self.assertNotIn("cret", str(ctx.exception))
 
     def test_a_local_file_is_no_download(self):
-        with mock.patch("urllib.request.urlopen") as opened, self.assertRaises(NanoodleError) as ctx:
+        with mock.patch("nanoodle.transport._open_url") as opened, self.assertRaises(NanoodleError) as ctx:
             download_to_file("file:///etc/hostname", "/nonexistent/x")
         self.assertEqual(ctx.exception.code, "download")
         opened.assert_not_called()

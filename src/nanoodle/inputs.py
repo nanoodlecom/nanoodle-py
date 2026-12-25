@@ -102,7 +102,7 @@ def _media_url(value, key):
 def input_value(spec, value, sent_inline=False, options_known=True):
     """Check one run input and return the field value. None and "" leave it empty.
 
-    ``sent_inline``: a step puts this very media into a request. ``options_known``: the
+    ``sent_inline``: it has to fit into a request, unless it is a picture. ``options_known``: the
     options of a choice are those in the file.
     """
     if value is None:

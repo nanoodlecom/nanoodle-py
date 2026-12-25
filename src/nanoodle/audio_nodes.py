@@ -11,7 +11,7 @@ from .cleanvoice import CLEANVOICE_DEFAULT_MODEL, clean_voice_error, clean_voice
 from .errors import NanoodleError
 from .fields import is_blank, is_scalar, strict_json
 from .http_pool import origin_of
-from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef, as_url, is_data_url, is_page_type,
+from .media import (MAKE_SMALLER, MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef, as_url, is_data_url, is_page_type,
                     make_data_url, media_type, parse_data_url)
 from .model_settings import audio_settings, track_modes
 from .models import AUDIO_URL_MODELS, SONG_COUNT_RE, audio_dropped_keys
@@ -85,7 +85,7 @@ def remix_track(node, source, row):
             raise NanoodleError("this model needs a hosted track, and this one is a file — wire a track from a Music "
                                 "step or a public link, or pick another model", code="unsupported-model-input")
     if not hosted and len(source) > MEDIA_INLINE_MAX:
-        raise NanoodleError("source audio is too large to inline (~4 MB send limit) — use a shorter clip",
+        raise NanoodleError("source audio is too large to inline (~4 MB send limit) — " + MAKE_SMALLER["audio"],
                             code="body-too-large")
     return {"audio": source}
 
@@ -183,7 +183,7 @@ def _sound_form(engine, params, source):
     """(content type, body) of the upload of a sound. The provider wants it as the field "file"."""
     def too_big():
         return NanoodleError("this clip is too big to transcribe directly (~3.5 MB max) — nanoodle sends audio "
-                             "inline; use a shorter clip or a public https link", code="body-too-large")
+                             "inline; " + MAKE_SMALLER["audio"] + ", or use a public https link", code="body-too-large")
     if is_data_url(source):
         mime, data = parse_data_url(source)
     else:

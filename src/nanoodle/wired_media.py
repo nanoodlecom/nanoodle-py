@@ -9,13 +9,14 @@ this network returned.
 import re
 
 from .content import lost_file
-from .endpoint import endpoint_resolve_target, is_local_link
+from .endpoint import endpoint_resolve_target
 from .errors import NanoodleError
 from .fields import is_blank
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, display_name
 from .media import as_url, is_media_link, make_data_url, sniff_mime
 from .transport import shown_url
 from .unset import js_trim
+from .web_address import is_local_link
 
 # The ports that take a whole list of pictures.
 _LIST_PORTS = {"edit": EDIT_IMG_RE, "llm": IMG_PORT_RE, "decide": IMG_PORT_RE}

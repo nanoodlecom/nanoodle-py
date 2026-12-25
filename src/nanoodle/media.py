@@ -22,6 +22,9 @@ TRANSCRIBE_MAX_BYTES = int(3.5 * 1024 * 1024)
 # An SVG shows itself within this many bytes.
 SVG_HEAD = 6144
 
+# What to do about a clip that no request can carry.
+MAKE_SMALLER = {"audio": "cut it with a Trim audio step", "video": "make it smaller with a Trim video step"}
+
 GENERIC_MIMES = ("application/octet-stream", "binary/octet-stream")
 
 _EXT_MIME = {
@@ -238,7 +241,7 @@ def check_inline_clip(url, what):
     if not is_data_url(url) or "," not in url:
         raise NanoodleError("%s input must be a data: URL or a link to a clip" % what, code="invalid-input")
     if len(url) > MEDIA_INLINE_MAX:
-        raise NanoodleError("%s clip is too large to inline (~4 MB send limit) — use a shorter clip" % what,
+        raise NanoodleError("%s clip is too large to inline (~4 MB send limit) — %s" % (what, MAKE_SMALLER[what]),
                             code="body-too-large")
     if not clip_type(url):
         raise NanoodleError("cannot tell what kind of %s clip this is — use a file with a known type, such as %s"
@@ -248,10 +251,8 @@ def check_inline_clip(url, what):
 _TOO_LARGE = {
     "model": "this 3D file is too large to send (%.1f MB, and about 3 MB fits) — use a smaller file, or give the "
              "3D input a public link to it",
-    "video": "this video is too large to send (~4 MB limit of one request) — use a shorter or smaller clip, or a "
-             "public link to it",
-    "audio": "this audio is too large to send (~4 MB limit of one request) — shorten it with a Trim audio step, or "
-             "use a public link to it",
+    **{kind: "this %s is too large to send (~4 MB limit of one request) — %s, or use a public link to it" % (kind, how)
+       for kind, how in MAKE_SMALLER.items()},
     "image": "these pictures are too large to send (~4 MB limit of one request) — use fewer or smaller pictures",
     "file": "this file is too large to send (~4 MB limit of one request) — use a smaller one",
     "text": "request body is too large (~4 MB max) — shorten the text",

@@ -23,6 +23,7 @@ from . import http_pool
 from .errors import NanoodleError
 from .http_pool import origin_of
 from .unset import js_string, js_trim
+from .web_address import is_local_link, web_address
 
 # Characters left as they are in a URL; the rest (spaces, accents) is escaped,
 # as a browser does. "%" is among them, so an escaped URL does not change.
@@ -271,8 +272,25 @@ def same_origin(a, b):
     return a is not None and a == origin_of(b)
 
 
-def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow, leaving=None, answered=None,
-         enough=None):
+def ask_once(http, method, url, headers=None, body=None, timeout=None, *, leaving=None, answered=None, enough=None):
+    """One request, without its redirects. ``leaving``, ``answered`` and ``enough`` as in ``default_http``.
+    Another transport cannot say when a request leaves, so there the first two come before and after its
+    call. It always gives the whole body.
+    """
+    given = {} if body is None else {"body": body}
+    if http is default_http:
+        hooks = {"leaving": leaving, "answered": answered, "enough": enough}
+        given.update((name, hook) for name, hook in hooks.items() if hook)
+        leaving = answered = None
+    if leaving:
+        leaving()
+    resp = http(method, url, headers=headers, timeout=timeout, **given)
+    if answered:
+        answered(resp)
+    return resp
+
+
+def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow, leaving=None, answered=None):
     """Send a request and follow the redirects ``may_follow(status, from_url, to_url)`` allows.
 
     Everything this library sends goes through here, because a redirect carries
@@ -280,22 +298,12 @@ def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow
     nothing is sent to the new address. The answer, or the error, has the answers
     on the way in ``redirects``: they can say what the request cost.
 
-    ``leaving``, ``answered`` and ``enough`` as in ``default_http``, for each hop. Another transport cannot
-    say when a request leaves, so there the first two come before and after its call. It always gives the
-    whole body.
+    ``leaving`` and ``answered`` as in ``ask_once``, for each hop.
     """
     hops = ()
-    ours = http is default_http
-    hooks = {name: hook for name, hook in (("leaving", leaving), ("answered", answered), ("enough", enough))
-             if ours and hook}
     try:
         for _ in range(MAX_REQUESTS):
-            opts = {} if body is None else {"body": body}
-            if leaving and not ours:
-                leaving()
-            resp = http(method, url, headers=headers, timeout=timeout, **opts, **hooks)
-            if answered and not ours:
-                answered(resp)
+            resp = ask_once(http, method, url, headers, body, timeout, leaving=leaving, answered=answered)
             if isinstance(resp, HttpResponse):
                 resp.redirects = hops
             target = redirect_target(resp, url)
@@ -324,9 +332,33 @@ def within_origin(_status, url, target):
     return same_origin(url, target)
 
 
-def to_any_host(_status, _url, target):
-    """Requests without credentials: any http(s) address."""
-    return origin_of(target) is not None
+DOWNLOAD_REDIRECTS = 20     # as many as a browser follows
+
+
+def follow_download(ask, url):
+    """The answer of ``ask(address)`` to a request without credentials for the file at ``url``, after its redirects.
+
+    A link to somebody else's server may not lead to this computer or its network, where whoever wrote the link
+    could choose what is read.
+    """
+    def refuse(why):
+        error = NanoodleError("the link to %s %s" % (shown_host(url), why), code="download")
+        error.url = url
+        return error
+
+    here, address, public = web_address(url), url, not is_local_link(url)
+    for _ in range(DOWNLOAD_REDIRECTS + 1):
+        resp = ask(address)
+        location = resp.headers.get("location") if resp.status in (301, 302, 303, 307, 308) else None
+        if not location:
+            return resp
+        here = web_address(location, here)
+        if here is None:
+            raise refuse("redirected to no usable location")
+        if public and is_local_link(here.href):
+            raise refuse("leads to your own computer or network, so it was not followed. Use a public one")
+        address = here.href
+    raise refuse("redirected more than %d times" % DOWNLOAD_REDIRECTS)
 
 
 # Statuses worth asking again for something that is only read.
@@ -357,6 +389,17 @@ class SilentDownload(NanoodleError):
 _DOWNLOAD_ATTEMPTS = 30
 _DOWNLOAD_STALL_LIMIT = 3
 _CONTENT_RANGE_RE = re.compile(r"bytes (\d+)-(\d+)/(\d+|\*)")
+
+
+def _open_url(request, timeout):
+    """urlopen, but a redirect is an answer, without its body."""
+    try:
+        return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        if error.code >= 400:
+            raise
+        with error:
+            return HttpResponse(error.code, error.headers, None)
 
 
 def _content_length(resp):
@@ -460,13 +503,14 @@ def download_to_file(url, path, headers=None, timeout=None,
     try:
         for attempt in range(1, attempts + 1):
             before = received
-            req = urllib.request.Request(url, method="GET", headers=headers or {})
+            asked = dict(headers or {})
             if received:
-                req.add_header("Range", "bytes=%d-" % received)
+                asked["Range"] = "bytes=%d-" % received
                 if validator:
-                    req.add_header("If-Range", validator[1])
+                    asked["If-Range"] = validator[1]
             try:
-                response = urllib.request.urlopen(req, timeout=timeout)
+                response = follow_download(lambda address: _open_url(
+                    urllib.request.Request(address, method="GET", headers=asked), timeout), url)
             except urllib.error.HTTPError as e:
                 status = e.code
                 e.close()

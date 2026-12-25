@@ -1,4 +1,4 @@
-# What the lettering steps and Texture maker recipes are drawn with
+# What the lettering steps, QR codes and Texture maker recipes are drawn with
 
 These are nanoodle.com's own drawing modules, run in a local headless Chromium. They use no network and no model service.
 
@@ -7,10 +7,11 @@ These are nanoodle.com's own drawing modules, run in a local headless Chromium. 
 | `page.html` | Written for the executors. Starts one drawing and hands back a picture or an error text. Also [turns an SVG into pixels](#an-svg-as-pixels) |
 | `vlettering.mjs` | Written for the executors. Connects the film of Video lettering with ffmpeg: [the addresses](#a-film-of-moving-letters) |
 | `lettering/`, `righteous/` | Lettering, Video lettering (`card.mjs`, `film.mjs`, `film/`) and their fonts |
+| `qr/` | QR codes, grown out of two materials with `texture/`. The executors draw the black and white look themselves |
 | `texture/` | The Texture maker, its recipes and its small network |
 
 Everything except `page.html`, `vlettering.mjs` and this file is a byte-identical copy from `vendor/` in https://github.com/nanoodlecom/nanoodle,
-commit `8ef1872c`. Do not edit the copies. In nanoodle-js, `node scripts/page-assets.mjs CHECKOUT` takes them again from a
+commit `5322100e`. Do not edit the copies. In nanoodle-js, `node scripts/page-assets.mjs CHECKOUT` takes them again from a
 checkout of that repository, and `--check` compares them. nanoodle-py and nanoodle-rs get this folder from
 `conformance/sync.mjs` in nanoodle-js.
 
@@ -63,4 +64,5 @@ The code and the network are nanoodle's, under the MIT licence. The network was 
 are under the SIL Open Font License, in `lettering/fonts/OFL.txt`. Its list of authors leaves out Righteous: Copyright (c) 2011 by
 Brian J. Bonislawsky DBA Astigmatic (AOETI) (astigma@astigmatic.com), with Reserved Font Name "Righteous". The finishes in
 `lettering/film/` carry cut-down fonts of their own, under the same licence. `lettering/film/notices.json` names them and their
-authors, and holds the MIT licence of ParticleGAN, which painted the colors.
+authors, and holds the MIT licence of ParticleGAN, which painted the colors. The code writer
+in `qr/qr.mjs` is derived from Project Nayuki's QR Code generator library, also under the MIT licence. The notice is in the file.

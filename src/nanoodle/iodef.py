@@ -3,13 +3,14 @@ user-supplied keys. Mirrors play.html deriveInputs / deriveOutputs / deriveSetti
 
 import re
 from dataclasses import dataclass, field as dc_field
-from typing import Any, List, NamedTuple, Optional, Union
+from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_word
 from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, display_name, frame_count, locked_node, optional_node,
                     topo_order, wired_frames_floor)
+from .steps import sound_ports
 from .unset import js_string, js_trim
 
 # What a custom endpoint can work with in place of a prompt, when a wire brings it.
@@ -59,6 +60,8 @@ class SettingSpec:
     # the chosen model, and an endpoint mode may carry a route.
     open: bool = False
     locked: bool = False              # the author locked the node: run() refuses an override
+    # (field, value): the setting does something only while that field of the step has that value.
+    when: Optional[Tuple[str, Any]] = None
 
 
 # INPUT_SPECS (play.html 3140-3155) — field, label, kind, optional, default.
@@ -79,11 +82,14 @@ INPUT_SPECS = {
     "endpoint": [("prompt", "Prompt",           "textarea", False, None)],
     "lettering": [("text",  "Words",            "textarea", False, None)],
     "vlettering": [("text", "Words",            "textarea", False, None)],
+    "qr":      [("text",   "Link or text",      "textarea", False, None)],
 }
 
 # SETTING_SPECS (play.html 3234-3310) — per-node knobs that are not IO shape:
-# field, label, kind, default, options, and where needed {"min", "max", "open"}.
+# field, label, kind, default, options, and where needed {"min", "max", "open", "when"}.
 _OPEN = {"open": True}
+_LAYER = {"when": ("layout", "layer")}
+_KEEP_SOUND = {"when": ("keepSound", True)}
 _ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4"]
 _SIZES = ["1024x1024", "1024x1536", "1536x1024", "auto"]   # play.html SIZES verbatim
 _FONTS = ["rounded", "varsity", "slab", "serif", "script", "western", "blackletter", "retro"]
@@ -208,9 +214,20 @@ SETTING_SPECS = {
     "resize": [("mode", "Mode", "select", "fit", ["fit", "fill", "exact"]),
                ("width", "Width", "number", None, None),
                ("height", "Height", "number", None, None)],
-    "composite": [("layout", "Layout", "select", "over", ["over", "row", "grid"]),
+    "composite": [("layout", "Layout", "select", "over", ["layer", "over", "row", "grid"]),
+                  # Out of range is moved into it, so there are no limits to refuse by.
+                  ("scale", "Size (%)", "number", "50", None, _LAYER),
+                  ("x", "Left to right (%)", "number", "50", None, _LAYER),
+                  ("y", "Top to bottom (%)", "number", "50", None, _LAYER),
                   ("gap", "Gap (px)", "number", "0", None),
                   ("background", "Background", "select", "transparent", ["transparent", "dark", "light"])],
+    "mask": [("from", "White is", "select", "transparency", ["transparency", "brightness"]),
+             ("level", "Cut-off (%)", "number", "50", None),
+             ("grow", "Grow the white (px)", "number", "0", None),
+             ("invert", "Swap black and white", "boolean", False, None)],
+    "qr": [("look", "Look", "select", "snow", ["snow", "lawn", "marble", "walnut", "velvet", "cotton", "plain"]),
+           ("place", "Place on the picture", "select", "bottom right",
+            ["bottom right", "bottom left", "top right", "top left", "center"])],
     "lettering": [("font", "Font", "select", "rounded", _FONTS),
                   ("finish", "Finish", "select", "patch", ["patch", "thread", "inlay"]),
                   ("color", "Letter color (when no material is wired)", "color", "#efe6d2", None),
@@ -242,12 +259,27 @@ SETTING_SPECS = {
                 ("startSec", "Range start (s)", "number", None, None),
                 ("endSec", "Range end (s)", "number", None, None)],
     "combine": [("dedup", "Trim duplicate seam frame", "boolean", True, None)],
-    "soundtrack": [("loop", "Loop audio to fill video", "boolean", False, None)],
+    "soundtrack": [("loop", "Loop audio to fill video", "boolean", False, None),
+                   ("keepSound", "Keep the video’s own sound", "boolean", False, None),
+                   ("videoVolume", "Video volume (%)", "number", "100", None, _KEEP_SOUND),
+                   ("audioVolume", "New audio volume (%)", "number", "100", None, _KEEP_SOUND)],
+    # the volumes and starts of its sounds are listed by _mix_settings below
+    "mixaudio": [("mode", "Play them", "select", "together", ["together", "sequence"])],
+    "trimvideo": [("start", "Start (s)", "number", "0", None),
+                  ("length", "Length (s)", "number", None, None),
+                  ("size", "Size", "select", "send", ["send", "keep", "1920", "1280", "854", "640"])],
     "trim": [("start", "Start (s)", "number", "0", None),
              ("length", "Length (s)", "number", "30", None)],
     "extractaudio": [("start", "Start (s)", "number", "0", None),
                      ("length", "Length (s)", "number", None, None)],
 }
+
+
+def _mix_settings(port):
+    """The settings of a Mix audio step for the sound on one port. The number of the port is in their names."""
+    n = port.removeprefix("audio")
+    return [("volume" + n, "Volume %s (%%)" % (n or 1), "number", "100", None),
+            ("start" + n, "Start %s (s)" % (n or 1), "number", "0", None, {"when": ("mode", "together")})]
 
 
 def _field_default(node, field, spec_default):
@@ -486,7 +518,11 @@ def derive_settings(graph):
     for node in graph.nodes.values():
         name = (str(node.name).strip() or None) if node.name else None
         locked = locked_node(node)
-        for (field, label, kind, default, options, *extra) in SETTING_SPECS.get(node.type, []):
+        rows = list(SETTING_SPECS.get(node.type, ()))
+        if node.type == "mixaudio":
+            for port in sound_ports({link.to_port for link in wires.inbound(node.id)}):
+                rows += _mix_settings(port)
+        for (field, label, kind, default, options, *extra) in rows:
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream
             limits = extra[0] if extra else {}
@@ -501,7 +537,7 @@ def derive_settings(graph):
             out.append(SettingSpec("%s.%s" % (node.id, field), node.id, field, kind, label,
                                    default=_field_default(node, field, default),
                                    options=options, node_name=name, min=smin, max=limits.get("max"),
-                                   open=limits.get("open", False), locked=locked))
+                                   open=limits.get("open", False), locked=locked, when=limits.get("when")))
         if node.type == "image" and node.fields.get("model") == "custom-civitai":
             out.append(SettingSpec("%s.customCivitaiAir" % node.id, node.id, "customCivitaiAir",
                                    "text", "CivitAI model", default=node.fields.get("customCivitaiAir") or "",

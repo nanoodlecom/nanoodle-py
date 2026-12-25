@@ -8,6 +8,7 @@ those whose failure the author chose to skip.
 
 import re
 from contextlib import contextmanager
+from functools import partial
 
 from .branches import plan_branches, potentially_skipped_nodes
 from .errors import NanoodleError, UnsupportedNodeError
@@ -17,9 +18,11 @@ from .graph import (NODE_TYPES, Node, classify_inbound, display_name, is_field_w
 from .inputs import input_value, setting_value, tidy_fields, wired_field
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
+from .known_picture import known_picture
 from .media import MEDIA_INLINE_MAX, as_url, is_svg_url
 from .missing_outputs import check_still_render
 from .models import SVG_MODELS
+from .qr_code import or_plain
 from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
                            planned_pictures, portrait_room, sound_too_long)
 from .transport import check_api_key, check_base_url
@@ -70,22 +73,37 @@ def resolve_inputs(graph, specs, unlisted, inputs):
     return [(resolver.resolve(key), value) for key, value in inputs.items()]
 
 
+# Input step -> the steps that send something else than its file, and avatars, for which check_avatar_sounds looks.
+_CHECKED_LATER = {"aupload": ("trim", "mixaudio", "vlettering", "lipsync"),
+                  "vupload": ("trimvideo", "extractaudio", "vframes", "vlettering")}
+
+
+def _has_to_fit(graph, spec, wires):
+    """Is a file for this input to be refused when it is too large for a request? A clip is, unless it only feeds
+    the steps above, where Mix audio has a port for each sound: audio, audio2, …"""
+    outbound = wires.outbound(spec.node_id)
+    if spec.kind == "model3d":      # most stay here
+        return any(graph.node(link.to_node).spec().get("network") for link in outbound)
+    steps = _CHECKED_LATER.get(graph.node(spec.node_id).type, ())
+    return not outbound or not all(
+        link.from_port == spec.kind == re.sub("[0-9]+$", "", link.to_port) and graph.node(link.to_node).type in steps
+        for link in outbound)
+
+
 def apply_inputs(graph, found):
     """Write the caller's inputs into the run's own copy of the graph.
 
     Returns the ids of the input specs the caller named, so that a default does
     not fill an explicit blank.
     """
-    # Media that only local steps read may be of any size. check_avatar_sounds looks at a sound for an avatar.
-    sending = {link.from_node for link in graph.links if graph.node(link.to_node).spec().get("network")
-               and not (link.from_port == link.to_port == "audio" and graph.node(link.to_node).type == "lipsync")}
+    paid, wires = needs_network(graph), graph.wires()
     # Options that come by wire are not known yet: the saved ones say nothing about a choice.
     wired_options = {link.to_node for link in graph.links if link.to_port == "options"}
     supplied = set()
     for spec, value in found:
         target = graph.node(spec.node_id)
         with blamed(target):
-            target.fields[spec.field] = input_value(spec, value, spec.node_id in sending,
+            target.fields[spec.field] = input_value(spec, value, paid and _has_to_fit(graph, spec, wires),
                                                     spec.node_id not in wired_options)
         supplied.add(id(spec))
     return supplied
@@ -125,9 +143,9 @@ def apply_defaults(graph, specs, supplied):
         node = graph.node(spec.node_id)
         fields = node.fields
         value = fields.get(spec.field)
-        # Spaces saved in a Text step are its output; a prompt of spaces is no prompt, and
-        # spaces from the caller supply nothing.
-        saved_spaces = node.type == "text" and isinstance(spec.default, str) and spec.default != ""
+        # Spaces saved in a Text step are its output, and a QR code says itself that they are too little; a
+        # prompt of spaces is no prompt, and spaces from the caller supply nothing.
+        saved_spaces = node.type in ("text", "qr") and isinstance(spec.default, str) and spec.default != ""
         if not is_blank(value) or (saved_spaces and value and id(spec) not in supplied):
             continue
         # an EXPLICIT empty value clears an optional input (e.g. run with
@@ -166,10 +184,10 @@ def certain_steps(graph, wires):
 
 def _held_media(graph, wires, source, port=None):
     """What a wire to ``port`` will bring, when that is known now: the clip or picture an upload step
-    already holds, the list a Text step holds for a video step, or that a cut sound is a file and no link.
+    already holds, the list a Text step holds for a video step, or that a cut or mixed sound is a file and no link.
     None when only the run can tell."""
     node = graph.node(source[0])
-    if node.type in ("trim", "extractaudio"):
+    if node.type in ("trim", "extractaudio", "mixaudio"):
         return "data:audio/wav,"
     field = "text" if node.type == "text" and port in JSON_PORTS else UPLOAD_FIELDS.get(node.type)
     return as_url(node.fields.get(field)) if field and not wires.fed(node.id, field) else None
@@ -220,10 +238,13 @@ def check_steps(graph, steps, wires, catalog):
         blank = {port for port, source in ports.items() if _brings_nothing(graph, wires, source)}
         ports = {port: source for port, source in ports.items() if port not in blank}
         media = {port: _held_media(graph, wires, source, port) for port, source in ports.items()}
+        picture = (known_picture(node.id, graph, wires, partial(_held_media, graph, wires))
+                   if node.type in ("mask", "qr") else None)
         with blamed(node):
             if node.type == "vlettering":
                 node, wired_fields = _with_brought(graph, wires, node, wired_fields)
-            check_step(node, ports, wired_fields, catalog, media, blank, _known_lists(graph, wires, node, catalog))
+            check_step(node, ports, wired_fields, catalog, media, blank, _known_lists(graph, wires, node, catalog),
+                       picture)
             check_still_render(wires.inbound(node.id), is_still)
             _check_locked_inputs(node, {*ports, *wired_fields})
         if node.type == "vlettering" and "text" not in wired_fields and TIME_RE.search(node.fields["text"]):
@@ -277,6 +298,7 @@ def check_programs(graph, steps, wires):
             try:
                 check_tool(tool)
             except NanoodleError as error:
+                error = or_plain(error) if node.type == "qr" else error
                 raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)), code=error.code,
                                     node_id=node.id, node_name=display_name(node)) from None
 

@@ -94,7 +94,7 @@ class _Clip(object):
             found = _ffprobe(["-show_entries", "stream=codec_type,codec_name,pix_fmt,start_time,color_space,"
                               "color_primaries,color_transfer:stream_disposition=attached_pic:format=start_time"],
                              self.path, **ra)
-            seconds = clip["duration"] if clip["duration"] > 0 else _picture_duration(self.path, ra)
+            seconds = clip["duration"] if clip["duration"] > 0 else _picture_duration(self.path, False, ra)
         streams = found["streams"]
         picture = next(s for s in streams if s["codec_type"] == "video" and not s["disposition"].get("attached_pic"))
         sound = next((s for s in streams if s["codec_type"] == "audio"), None)

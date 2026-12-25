@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 from . import mp4cat, wav
 from .errors import NanoodleError
@@ -226,17 +227,47 @@ def _ffprobe(args, path, **run_args):
 
 # ---- H.264 ------------------------------------------------------------------------
 
+class _Wanted(NamedTuple):
+    """What h264_args is asked for."""
+    size: tuple = (1280, 720)
+    fps: float = 30
+    crf: int = 18
+    preset: str | None = None
+    bitrate: int | None = None
+    seconds: float | None = None
+
+
 def _by_bitrate(name):
-    """For encoders without a constant quality we can rely on: a bit rate that suits the picture."""
-    return lambda crf, preset, size, fps: [
-        "-c:v", name, "-b:v", str(round(max(1e6, size[0] * size[1] * fps * 0.5)))]
+    """For encoders without a constant quality we can rely on: the wanted bit rate, or one that suits the picture."""
+    def arguments(want):
+        rate = want.bitrate or round(max(1e6, want.size[0] * want.size[1] * want.fps * 0.5))
+        return ["-c:v", name, "-b:v", str(rate), *(["-bf", "0"] if want.bitrate else [])]
+    return arguments
+
+
+def _x264(want):
+    out = ["-c:v", "libx264", *(["-preset", want.preset] if want.preset else [])]
+    if not want.bitrate:
+        return [*out, "-crf", str(want.crf)]
+    if want.seconds:
+        limit = str(round_half_up(want.bitrate * want.seconds / (want.seconds + 1)))
+        out += ["-crf", str(want.crf), "-maxrate", limit, "-bufsize", limit]
+    else:
+        out += ["-b:v", str(want.bitrate)]
+    # Without fps, a filter or an uneven clip can leave the pictures a second out.
+    return [*out, "-profile:v", "baseline", "-x264-params", "fps=%d/1000" % round_half_up(want.fps * 1000)]
+
+
+def _openh264(want):
+    if want.bitrate:
+        return [*_by_bitrate("libopenh264")(want), "-rc_mode", "bitrate"]
+    return ["-c:v", "libopenh264", "-rc_mode", "off"]
 
 
 # In order of preference. libopenh264 alone aims at 2 Mbit/s, which ruins large pictures.
 _H264_ENCODERS = (
-    ("libx264", lambda crf, preset, size, fps:
-        ["-c:v", "libx264", *(["-preset", preset] if preset else []), "-crf", str(crf)]),
-    ("libopenh264", lambda crf, preset, size, fps: ["-c:v", "libopenh264", "-rc_mode", "off"]),
+    ("libx264", _x264),
+    ("libopenh264", _openh264),
     ("libopenh264", _by_bitrate("libopenh264")),      # ffmpeg builds from before rc_mode
     *((name, _by_bitrate(name)) for name in (
         "h264_videotoolbox", "h264_mf", "h264_nvenc", "h264_qsv", "h264_amf")),
@@ -258,7 +289,7 @@ def _working_encoder(run_args):
             _found_encoders[key] = None
             try:
                 for _name, build in _H264_ENCODERS:
-                    if _encodes(build(18, "ultrafast", (256, 256), 25), run_args):
+                    if _encodes(build(_Wanted((256, 256), preset="ultrafast")), run_args):
                         _found_encoders[key] = build
                         break
             except BaseException:       # stopped before there was an answer
@@ -280,14 +311,19 @@ def _encodes(encoder, run_args):
         return False
 
 
-def h264_args(size=(1280, 720), fps=30, crf=18, preset=None, **run_args):
-    """ffmpeg arguments that encode H.264 on this computer."""
+def h264_args(size=(1280, 720), fps=30, crf=18, preset=None, bitrate=None, seconds=None, **run_args):
+    """ffmpeg arguments that encode H.264 on this computer.
+
+    ``crf`` and ``preset`` are for libx264, ``size`` and ``fps`` for encoders that need a bit rate. ``bitrate``:
+    bits a second to aim at, without B-frames. With ``seconds``, the length of the clip, libx264 does not go
+    over it: its buffer adds one second's worth.
+    """
     build = _working_encoder(run_args)
     if build is None:
         raise NanoodleError(
             "this ffmpeg has no working H.264 encoder (tried %s). Install an ffmpeg build with libx264."
             % ", ".join(dict.fromkeys(name for name, _build in _H264_ENCODERS)), code="missing-tool")
-    return build(crf, preset, size, fps)
+    return build(_Wanted(size, fps, crf, preset, bitrate, seconds))
 
 
 # ---- files --------------------------------------------------------------------------
@@ -448,11 +484,15 @@ _SQUARE = "scale=round(iw*max(sar\\,1)):round(ih/min(sar\\,1)),setsar=1"
 
 def _probe_clip(path, ra):
     """What a file says about its picture: the size it is shown at, how many seconds it lasts (0 when it
-    does not say) and how far apart the pictures are. ``even``: they are all that far apart, for sure."""
+    does not say) and how far apart the pictures are. ``even``: they are all that far apart, for sure.
+    ``begins``: seconds from the start of the file to the first picture. ``colors``: how they are stored, None
+    for what the file does not name. A browser then takes it as ``usual``, which goes by the height it is
+    stored with."""
     result = _ffprobe([
         # Before 5.1 "stream_side_data=rotation" is an error.
-        "-show_entries", "stream=codec_type,width,height,sample_aspect_ratio,duration,avg_frame_rate,r_frame_rate:"
-        "stream_disposition=attached_pic:stream_side_data_list:format=duration"], path, **ra)
+        "-show_entries", "stream=codec_type,width,height,sample_aspect_ratio,color_space,color_primaries,color_transfer,"
+        "start_time,duration,avg_frame_rate,r_frame_rate:"
+        "stream_disposition=attached_pic:stream_side_data_list:format=start_time,duration"], path, **ra)
     streams = result.get("streams", [])
     v = next((s for s in streams if s.get("codec_type") == "video"
               and not s.get("disposition", {}).get("attached_pic")), None)
@@ -469,9 +509,17 @@ def _probe_clip(path, ra):
     if any(d.get("rotation", 0) % 180 == 90 for d in v.get("side_data_list", [])):
         width, height = height, width
     n, d = pair(v.get("avg_frame_rate"), "/") or (30, 1)
-    stated = number_of(v.get("duration")) or 0
+    stated, file = number_of(v.get("duration")) or 0, result.get("format", {})
+    begins, file_begins = number_of(v.get("start_time")), number_of(file.get("start_time"))
+
+    def named(key):
+        return None if v.get(key) in (None, "", "unknown", "reserved", "gbr") else v[key]
+
     return dict(width=width, height=height, frame=d / n,
-                duration=stated or number_of(result.get("format", {}).get("duration")) or 0,
+                duration=stated or number_of(file.get("duration")) or 0,
+                begins=0 if None in (begins, file_begins) else begins - file_begins,
+                colors=dict(usual="smpte170m" if v["height"] < 720 else "bt709", matrix=named("color_space"),
+                            primaries=named("color_primaries"), transfer=named("color_transfer")),
                 # Matroska can state one rate for uneven pictures. It never states the length of a stream.
                 even=stated > 0 and v.get("avg_frame_rate") == v.get("r_frame_rate"),
                 audio=any(s.get("codec_type") == "audio" for s in streams))
@@ -800,12 +848,16 @@ def concat_videos(urls, dedup=True, fetcher=None, cancel_check=None, deadline=No
         return _data_url_from_file(out_path, "video/mp4")
 
 
-def _picture_duration(path, ra):
+def _picture_duration(path, late, ra):
     # The old audio track can outlast the picture. Count only the pictures, without attached covers, and
     # read them unless they are even: other files can state a length that ends before the last, or none.
+    # Sound can begin before the pictures. With ``late`` that time counts for every file.
     try:
         clip = _probe_clip(path, ra)
-        duration = clip["duration"] if clip["even"] else _end_of(_read_pictures(path, ra)[1])
+        if clip["even"]:
+            duration = clip["duration"] + (clip["begins"] if late else 0)
+        else:
+            duration = _end_of(_read_pictures(path, ra)[1])
         if duration and duration > 0:
             return duration
     except NanoodleError as error:
@@ -821,14 +873,19 @@ def _picture_duration(path, ra):
 
 
 def mux_soundtrack(video_url, audio_url, loop=False, fetcher=None,
-                   cancel_check=None, deadline=None):
-    """Keep the complete picture. After the new track ends, loop it or play silence."""
+                   cancel_check=None, deadline=None, *, volumes=None):
+    """Keep the complete picture. After the new track ends, loop it or play silence. ``volumes``: keep the
+    video's own sound too, both at these factors, (video, new sound)."""
     ra = _run_args(cancel_check, deadline)
     with work_folder() as folder:
         v_path = _write_input(folder, "video", video_url, fetcher)
         a_path = _write_input(folder, "audio", audio_url, fetcher)
         out_path = os.path.join(folder, "out.mp4")
-        duration = str(_picture_duration(v_path, ra))
+        seconds = _picture_duration(v_path, volumes is not None, ra)
+        if volumes:
+            from .audio_mix import mix_soundtrack
+            a_path, loop = mix_soundtrack(v_path, a_path, seconds, loop, volumes, folder, ra), False
+        duration = str(seconds)
         # Count decoded samples. Repeating MP3 timestamps can add a gap
         # for the encoder delay at every seam. Pad one-shot audio instead.
         clock = "asettb=1/sr,asetpts=N" + ("" if loop else ",apad=whole_dur=" + duration)

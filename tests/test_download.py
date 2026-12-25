@@ -51,6 +51,12 @@ class _FlakyServer(object):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                if self.path == "/moved":
+                    self.send_response(302)
+                    self.send_header("Location", "asset")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 range_header = self.headers.get("Range")
                 with outer._lock:
                     outer.hits += 1
@@ -132,7 +138,7 @@ class DownloadToFileTest(unittest.TestCase):
             first = _Response(b"ab", **{"Content-Length": "6", "ETag": '"old"'})
             last = _Response(b"cdef", 206, **{"Content-Length": "4", **headers})
             with self.subTest(headers=headers), tempfile.TemporaryDirectory() as d, \
-                    patch("urllib.request.urlopen", side_effect=[first, last]):
+                    patch("nanoodle.transport._open_url", side_effect=[first, last]):
                 dest = os.path.join(d, "existing")
                 with open(dest, "wb") as f:
                     f.write(b"old")
@@ -146,7 +152,7 @@ class DownloadToFileTest(unittest.TestCase):
         first = _Response(b"ab", **{"Content-Length": "6", "Content-Type": "video/mp4", "ETag": '"old"'})
         replacement = _Response(b"new", **{"Content-Length": "3", "Content-Type": "video/webm", "ETag": '"new"'})
         with tempfile.TemporaryDirectory() as d, \
-                patch("urllib.request.urlopen", side_effect=[first, replacement]) as request:
+                patch("nanoodle.transport._open_url", side_effect=[first, replacement]) as request:
             dest = os.path.join(d, "result")
             self.assertEqual(download_to_file("https://cdn.example/x", dest, backoff=0), "video/webm")
             self.assertEqual(request.call_args.args[0].get_header("If-range"), '"old"')
@@ -155,7 +161,7 @@ class DownloadToFileTest(unittest.TestCase):
 
     def test_unsolicited_partial_response_cannot_land(self):
         partial = _Response(b"cdef", 206, **{"Content-Length": "4", "Content-Range": "bytes 2-5/6"})
-        with tempfile.TemporaryDirectory() as d, patch("urllib.request.urlopen", return_value=partial):
+        with tempfile.TemporaryDirectory() as d, patch("nanoodle.transport._open_url", return_value=partial):
             dest = os.path.join(d, "result")
             with self.assertRaises(HttpBodyReadError):
                 download_to_file("https://cdn.example/x", dest, attempts=1)
@@ -211,6 +217,14 @@ class DownloadToFileTest(unittest.TestCase):
             self.assertIn("404", str(ctx.exception))
             self.assertFalse(os.path.exists(dest))
 
+    def test_a_moved_file_is_resumed(self):
+        with _FlakyServer(failures=2) as srv, tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "out.mp4")
+            self.assertEqual(download_to_file(srv.url.replace("asset", "moved"), dest, sleep=lambda s: None), "video/mp4")
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), PAYLOAD)
+            self.assertEqual([bool(asked) for asked in srv.ranges], [False, True, True])
+
 
 class MediaRefSaveTest(unittest.TestCase):
     def test_engine_save_respects_injected_http(self):
@@ -222,7 +236,7 @@ class MediaRefSaveTest(unittest.TestCase):
         engine = Engine("test", "https://example.test", http=http)
         ref = engine._media_ref("https://cdn.example/x")
         with tempfile.TemporaryDirectory() as d, \
-                patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network")):
+                patch("nanoodle.transport._open_url", side_effect=AssertionError("unexpected network")):
             dest = ref.save(os.path.join(d, "result"))
             with open(dest, "rb") as f:
                 self.assertEqual(f.read(), b"custom")

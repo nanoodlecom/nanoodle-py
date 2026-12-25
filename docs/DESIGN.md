@@ -147,18 +147,20 @@ Every file in `src/nanoodle/`, by task:
 | `wired_media.py`, `wired_model.py`, `quiet_wires.py`, `missing_outputs.py` | What wires bring: which links may be opened, a model that comes by wire, wires that bring nothing |
 | `graph.py`, `share.py` | Step types and wires, load graphs and links |
 | `iodef.py`, `inputs.py`, `fields.py`, `unset.py` | Inputs, outputs, settings and how values are read |
-| `requirements.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
+| `public_link.py`, `web_address.py` | The `url` of an Image, Audio or Video input, addresses as a browser reads them, and which hosts are not public |
+| `requirements.py`, `known_picture.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
 | `video_reference.py`, `model3d_request.py` | What a video or 3D model takes besides its text, and which job it does |
 | `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
 | `transcript.py`, `job_files.py`, `model3d_result.py`, `result_files.py` | What comes back: lines, subtitles and speakers of a transcription, the outputs of a video or 3D job, and files that have to be opened to know what they are |
 | `transport.py`, `http_pool.py`, `content.py`, `billing.py`, `x402.py` | Requests, redirects, open connections, links to results, prices, payments |
 | `estimate.py`, `video_price.py`, `area_price.py`, `price_tables.py` | [Price forecast](ESTIMATE.md). The second one has the rates of edits, longer clips and references, the third the prices by megapixel |
-| `media.py`, `pictures.py`, `picture_size.py`, `source_shape.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
+| `media.py`, `pictures.py`, `mask.py`, `picture_size.py`, `source_shape.py`, `wav.py`, `mp4cat.py`, `local_media.py`, `audio_mix.py`, `video_trim.py` | Files, and local media steps with and without ffmpeg |
 | `render3d.py`, `mesh_file.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D. The second one tells the kinds of 3D files apart |
 | `chromium.py` | Opens one of our pages in a local Chromium, for Render 3D and the two rows below |
-| `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
+| `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
 | `vlettering.py` | Video lettering: passes pictures between the page and ffmpeg |
+| `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
 
 `page_assets/` and `render3d_assets/` are copies from nanoodle-js, where `conformance/sync.mjs` puts them here. Playwright is an optional extra, so it is imported only when a step needs a browser.

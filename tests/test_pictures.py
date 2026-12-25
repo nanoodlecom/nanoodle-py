@@ -12,7 +12,7 @@ from tests._util import tripwire_http
 
 from nanoodle import MediaRef, NanoodleError, RunError, Workflow
 from nanoodle.media import make_data_url
-from nanoodle.pictures import DepthShift, composite_images, resize_crop_image
+from nanoodle.pictures import DepthShift, composite_images, layer_place, resize_crop_image
 
 
 def data_url(image, kind="PNG", **options):
@@ -117,6 +117,16 @@ class CompositeTest(unittest.TestCase):
                 self.assertEqual(image.convert("RGBA").getpixel(red), (255, 0, 0, 255))
                 self.assertEqual(image.convert("RGBA").getpixel(blue), (0, 0, 255, 255))
 
+    def test_the_place_on_the_first_picture(self):
+        # canvas, picture, then scale, x and y, and the place they give
+        for canvas, size, place, expected in (((40, 20), (30, 30), (), (15, 5, 10, 10)),
+                                              ((40, 20), (30, 30), (2000, 100, 100), (-160, -180, 200, 200)),
+                                              ((40, 20), (30, 30), (-3, 0, 100), (0, 20 - 1, 1, 1)),
+                                              ((100, 45), (45, 45), (70, 0, 0), (0, 0, 31, 31)),   # 31.499…, not 31.5
+                                              ((10, 10), (10, 10), (100, 1e300, -1e300), (0, 0, 10, 10))):
+            with self.subTest(size=size, place=place):
+                self.assertEqual(layer_place(canvas, size, *place), expected)
+
     def test_gap_and_background(self):
         for background, colour in (("transparent", (0, 0, 0, 0)), ("dark", (24, 26, 32, 255)),
                                    ("light", (242, 243, 245, 255)), ("#102030", (16, 32, 48, 255))):
@@ -127,8 +137,9 @@ class CompositeTest(unittest.TestCase):
     def test_the_step_runs_in_port_order(self):
         red, blue = self.pictures()
         wf = graph({"image2": blue, "image": red}, {"id": "c", "type": "composite", "fields": {}})
-        self.assertEqual([(s.field, s.default) for s in wf.settings],
-                         [("layout", "over"), ("gap", "0"), ("background", "transparent")])
+        self.assertEqual([(s.field, s.default, s.when) for s in wf.settings],
+                         [("layout", "over", None), ("scale", "50", ("layout", "layer")), ("x", "50", ("layout", "layer")),
+                          ("y", "50", ("layout", "layer")), ("gap", "0", None), ("background", "transparent", None)])
         image = opened(wf.run().nodes["c"].out["image"].url).convert("RGB")
         self.assertEqual((image.getpixel((50, 25)), image.getpixel((50, 65))), ((255, 0, 0), (0, 0, 255)))
 
