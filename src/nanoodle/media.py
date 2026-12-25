@@ -10,7 +10,6 @@ from collections.abc import Callable
 from typing import Optional, Union
 
 from .errors import NanoodleError
-from .unset import js_trim
 
 # NanoGPT's edge (Vercel) rejects request bodies over ~4.5 MB; media rides inline
 # as base64 data: URLs (there is no upload endpoint), so guard locally with a
@@ -53,7 +52,8 @@ _MIME_EXT = {
     "model/gltf-binary": "glb", "model/gltf+json": "gltf",
     "model/ply": "ply", "application/ply": "ply", "application/x-ply": "ply",
     "model/fbx": "fbx", "model/obj": "obj", "model/stl": "stl", "model/vnd.usdz+zip": "usdz", "model/3mf": "3mf",
-    "text/plain": "txt", "application/pdf": "pdf", "text/markdown": "md", "text/csv": "csv", "application/json": "json", "text/html": "html",
+    "text/plain": "txt", "text/markdown": "md", "text/csv": "csv", "text/html": "html", "application/pdf": "pdf",
+    "application/json": "json",
 }
 
 
@@ -175,7 +175,7 @@ def ext_for_mime(mime):
 
 def is_media_link(value):
     """Whether text is a link to a file or the file itself."""
-    return re.match(r"(?:https?|data|blob):", js_trim(value), re.I) is not None
+    return re.match(r"(?:https?|data|blob):", value, re.I) is not None
 
 
 def is_data_url(url):

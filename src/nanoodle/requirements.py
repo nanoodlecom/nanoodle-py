@@ -341,7 +341,7 @@ def _check_limits(node, wired_fields):
 
 def _check_lyrics(node, wired_fields, extra):
     """Refuse a song without words for a model that needs some."""
-    model = str(node.fields.get("model") or "").strip()
+    model = model_of(node)
     if (node.type != "tts" and not wired_fields & {"model", "lyrics"} and AUDIO_LYRICS_MODEL_RE.search(model)
             and is_blank(extra.get("lyrics", node.fields.get("lyrics")))):
         raise NanoodleError("%s needs Lyrics — fill the Lyrics field of this step" % model, code="missing-input")
@@ -550,7 +550,7 @@ _DRAWS = {"resize": _ONE_PICTURE, "mask": _ONE_PICTURE, "qr": _ONE_PICTURE,
           "depthshift": re.compile(r"^(?:image|depth)$"), "decide": IMG_PORT_RE}
 # The picture ports of the other steps at the provider. They draw an SVG that they have as a file, and send a
 # link on.
-_SENDS = re.compile(r"^(?:image|img|ref)\d*$|^(?:endframe|keyframe|reference|(?:presenter|guest)_image)$")
+_SENDS = re.compile(r"^(?:image|img|ref)[0-9]*\Z|^(?:endframe|keyframe|reference|(?:presenter|guest)_image)\Z")
 # type -> the fields that can hold a picture instead of the port.
 _PICTURE_FIELDS = {"inpaint": ("image", "mask"), "model3d": ("image",)}
 

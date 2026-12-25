@@ -7,6 +7,7 @@ import unittest
 from nanoodle import NanoodleError, Workflow
 from nanoodle.graph import materialize, parse_graph_json, topo_order
 from nanoodle.inputs import setting_value
+from nanoodle.steps import port_number
 
 IMG = "data:image/png;base64,iVBORw0KGgo="
 
@@ -63,6 +64,15 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(len(wf.outputs), 0)
         with self.assertRaisesRegex(NanoodleError, r"First \(z\), Join \(b\)"):
             wf.run()
+
+    def test_a_numbered_port_has_the_digits_0_to_9(self):
+        for ntype, port in (("llm", "img"), ("edit", "image"), ("combine", "clip"), ("tvideo", "ref"), ("model3d", "image")):
+            for number, issues in (("2", 0), ("\u0663", 1), ("2\n", 1)):
+                with self.subTest(ntype=ntype, number=number):
+                    graph = materialize({"nodes": [{"id": "p", "type": "upload"}, {"id": "n", "type": ntype}],
+                                         "links": [{"from": {"node": "p", "port": "image"}, "to": {"node": "n", "port": port + number}}]})
+                    self.assertEqual(len(graph.warnings), issues)
+        self.assertGreater(port_number("image" + "9" * 5000), port_number("image3"))
 
     def test_fields_a_wire_can_set(self):
         for ntype, port in (("image", "negativePrompt"), ("edit", "aspect"), ("join", "timeoutMs")):

@@ -249,7 +249,7 @@ def stored_field(node, field):
     """What is stored below a wire, read as it is without the wire: with the default of an input when it is unset."""
     value = _read_field(node, field, True)
     default = next((row[4] for row in INPUT_SPECS.get(node.type, ()) if row[0] == field), None)
-    return default if is_blank(value) and not is_blank(default) else value
+    return default if value in (None, "") and not is_blank(default) else value
 
 
 def wired_field(node, field, value):

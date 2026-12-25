@@ -23,7 +23,7 @@ from .model_settings import video_settings
 from .models import MESH_MODE_MODELS
 from .requirements import lipsync_needs_portrait, portrait_room, sound_too_long
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, model_of, port_number, prompt_of, text_field
-from .unset import js_string, js_truthy
+from .unset import js_string, js_trim, js_truthy
 from .video_reference import (port_name, source_key, video_entry, video_filled, video_job_opts, video_wires,
                               wire_keys)
 
@@ -138,7 +138,7 @@ def run_tvideo(engine, node, inp, on_cost):
 
 
 def run_ivideo(engine, node, inp, on_cost):
-    prompt = text_field(node, "prompt").strip()
+    prompt = js_trim(text_field(node, "prompt"))
     entry, saved, own = _options(engine, node, inp)
     return _send(engine, node, on_cost, prompt, saved, own, _extra_wires(engine, node, inp, entry, saved),
                  [("imageDataUrl", as_url(inp["image"]), "source image")])
@@ -160,7 +160,7 @@ def _background(options, value):
 
 
 def run_vedit(engine, node, inp, on_cost):
-    prompt = text_field(node, "prompt").strip()
+    prompt = js_trim(text_field(node, "prompt"))
     entry, saved, own = _options(engine, node, inp)
     sent, pictures, params = {**own, **_source("video", inp["video"])}, [], entry.params
     # A listed model never gets what its row lacks, not even a copy that
@@ -245,7 +245,7 @@ def _trimmed_track(engine, url, seconds):
 def run_lipsync(engine, node, inp, on_cost):
     """Sound and portrait share one request. The portrait gives way. The sound is never cut to
     make it fit, because the video would end in the middle of a sentence and be paid for."""
-    prompt, sound = text_field(node, "prompt").strip(), as_url(inp["audio"])
+    prompt, sound = js_trim(text_field(node, "prompt")), as_url(inp["audio"])
     pictures = []
     if inp.get("image"):
         if lipsync_needs_portrait(model_of(node), engine.catalog):
@@ -299,9 +299,9 @@ def run_lipsync(engine, node, inp, on_cost):
 def run_model3d(engine, node, inp, on_cost):
     """Text, pictures or a 3D file to a 3D file, pictures of it or a report."""
     node.fields["model"] = model = model_of(node) or MODEL3D_IMAGE_DEFAULT
-    catalog, prompt = engine.catalog, text_field(node, "prompt").strip()
+    catalog, prompt = engine.catalog, js_trim(text_field(node, "prompt"))
     takes, (returns, picture) = model3d_input_mods(catalog, model), model3d_returns(catalog, model)
-    mesh = as_url(inp.get("model") or "").strip()
+    mesh = js_trim(as_url(inp.get("model") or ""))
     if mesh and takes["mesh"] is False:     # None: nobody knows, so the mesh goes out
         engine.input_dropped(node, "This model generates from scratch — the model wire stays, but this run ignores it.")
         mesh = ""
@@ -311,7 +311,7 @@ def run_model3d(engine, node, inp, on_cost):
     if inp.get("image") and not takes["image"]:
         engine.input_dropped(node, "This model takes a 3D file only — the image wire stays, but this run ignores it.")
     # The saved picture stands in for a wire that brought nothing, not for a blank one.
-    wired = {port_number(port): as_url(value).strip()
+    wired = {port_number(port): js_trim(as_url(value))
              for port, value in {"image": node.fields.get("image"), **inp}.items()
              if EDIT_IMG_RE.match(port) and not is_blank(as_url(value))}
     plan = plan_pictures(catalog, model, sorted(wired), bool(inp.get("model")), bool(inp.get("reference")))
@@ -335,7 +335,7 @@ def run_model3d(engine, node, inp, on_cost):
     sent = list(dict.fromkeys([*([plan.image] if plan.image else []), *(port for port, _side in plan.views)]))
     pictures = [(wired[port], "view image" if plan.views else "source image") for port in sent]
     if plan.reference:
-        pictures.append((as_url(inp["reference"]).strip(), "reference image"))
+        pictures.append((js_trim(as_url(inp["reference"])), "reference image"))
 
     def submit(urls):
         urls = dict(zip((*sent, "reference"), urls))

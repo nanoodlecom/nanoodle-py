@@ -59,7 +59,7 @@ class Workflow(object):
         place of the built-in transport. ``poll_intervals`` and ``timeouts`` are in seconds, by
         kind of job ("video", "model3d", "audio"); ``timeouts["submit"]`` limits one request that
         can bill. ``catalog``: NanoGPT's model lists by kind. A run asks for one only when a wire into a setting
-        cannot be read without it.
+        or a voice sample needs it.
         ``max_poll_failures``: failed status checks in a row before a job is given up on.
         """
         self.warnings: list[str] = []

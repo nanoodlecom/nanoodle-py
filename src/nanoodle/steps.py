@@ -31,8 +31,8 @@ def prompt_of(node, missing):
 
 def port_number(name):
     """image -> 1, image2 -> 2: the order of numbered ports."""
-    m = re.search(r"(\d+)$", name)
-    return int(m.group(1)) if m else 1
+    digits = name[len(name.rstrip("0123456789")):]
+    return int(digits[:4000] or 1)      # Python reads no whole number of more than 4300 digits
 
 
 def media_ports(inp, pattern):

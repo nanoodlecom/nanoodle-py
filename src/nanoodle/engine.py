@@ -279,6 +279,7 @@ class Engine(object):
         self.drawings = {}      # Texture maker recipe -> Future of its picture (page_drawing.py)
         # A step's id -> the wires that take its results, as [(port, port of the step it leads to, that step's type)].
         self.takers = lambda node_id: ()
+        self.foreign = ()       # the ids of the steps whose output a custom endpoint wrote, see WiredMedia
         # Which node the calling thread is executing, and that step's own time limit.
         self._tls = threading.local()
         # The model lists of Workflow(catalog=...), and those that this run had to ask for (model_lists.py).

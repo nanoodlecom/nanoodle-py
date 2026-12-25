@@ -140,9 +140,9 @@ def publish(engine, node, inp, out, files):
     """A finished step's media with every link made usable outside this run, each
     link once. The step has been paid for, so a failure names its job (result_files.py).
 
-    Media that only passes through was published by the step it came from. It is
-    left alone, because it may be another server's: such a link must never be
-    asked for with the key.
+    Media that only passes through was published by the step it came from, and what
+    a custom endpoint wrote is not NanoGPT's, also when an input step hands it on.
+    Both are left alone: such a link must never be asked for with the key.
 
     Only the step's own output decides whether it worked. A companion file or one of
     several pictures that cannot be fetched is left out, with a notice, and the first
@@ -150,7 +150,7 @@ def publish(engine, node, inp, out, files):
     fails only when nothing could be fetched. The whole link of what is lost is in the notice's
     or the error's ``url``, never in the words.
     """
-    if not isinstance(out, dict) or node.type == "endpoint":
+    if not isinstance(out, dict) or node.id in engine.foreign:
         return out
     arrived = set().union(*map(_links, inp.values()))
     lost = {}       # link -> error

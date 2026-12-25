@@ -236,6 +236,20 @@ class EndpointTest(unittest.TestCase):
         self.assertEqual(Run([chat, endpoint("b")], [("a.text", "b.image")], words=True).opened, [])
         self.assertEqual(Run([chat, RESIZE], [("a.text", "r.image")], words=True), ([CAMERA], [asked], None))
 
+    def test_the_key_never_opens_what_an_endpoint_wrote(self):
+        link = "https://nano-gpt.com/api/images/content?runId=abc"
+        for passed_on in ([], [upload("")]):
+            wires = [("a.text", "p.image"), ("p.image", "v.image")] if passed_on else [("a.text", "v.image")]
+            with self.subTest(passed_on=bool(passed_on)):
+                run = Run([endpoint("a", mode="chat"), *passed_on, LOOK], wires, link=link, words=True)
+                self.assertEqual((run.opened, run.asked, run.code), ([], [link], None))
+
+    def test_an_answer_with_words_or_spaces_before_the_link_is_no_link(self):
+        for said in (" https://pictures.example/pic.png", "Here: https://pictures.example/pic.png"):
+            with self.subTest(said=said):
+                run = Run([endpoint("a", mode="chat"), LOOK], [("a.text", "v.image")], link=said, words=True)
+                self.assertEqual((run.asked, run.code), ([], "invalid-input"))
+
     def test_a_decide_passes_a_link_on_as_it_came(self):
         decide = {"id": "d", "type": "decide", "fields": {"model": "m", "mode": "yesno", "question": "?", "branch": True}}
 

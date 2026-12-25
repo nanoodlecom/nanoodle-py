@@ -20,15 +20,15 @@ from .texture_recipe import texture_recipe
 from .unset import js_string, js_trim
 
 # Dynamic input-port families (SPEC-engine execution step 4).
-IMG_PORT_RE = re.compile(r"^img\d*$")        # llm vision slots, decide candidates
-EDIT_IMG_RE = re.compile(r"^image\d*$")      # edit multi-reference: image, image2, ...
-VID_PORT_RE = re.compile(r"^vid\d*$")        # combine clips
-CLIP_PORT_RE = re.compile(r"^clip\d*$")      # combine clips (spec alias)
-SOUND_PORT_RE = re.compile(r"^audio[0-9]*$")  # mixaudio sounds
-REF_PORT_RE = re.compile(r"^ref\d*$")        # reference pictures of the video steps
-REF_VIDEO_PORT_RE = re.compile(r"^refvideo\d*$")
-REF_AUDIO_PORT_RE = re.compile(r"^refaudio\d*$")
-VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)$")   # model3d: further views after image
+IMG_PORT_RE = re.compile(r"^img[0-9]*\Z")        # llm vision slots, decide candidates
+EDIT_IMG_RE = re.compile(r"^image[0-9]*\Z")      # edit multi-reference: image, image2, ...
+VID_PORT_RE = re.compile(r"^vid[0-9]*\Z")        # combine clips
+CLIP_PORT_RE = re.compile(r"^clip[0-9]*\Z")      # combine clips (spec alias)
+SOUND_PORT_RE = re.compile(r"^audio[0-9]*\Z")    # mixaudio sounds
+REF_PORT_RE = re.compile(r"^ref[0-9]*\Z")        # reference pictures of the video steps
+REF_VIDEO_PORT_RE = re.compile(r"^refvideo[0-9]*\Z")
+REF_AUDIO_PORT_RE = re.compile(r"^refaudio[0-9]*\Z")
+VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)\Z")   # model3d: further views after image
 MAX_FRAMES = 48
 _FRAME_PORT_INDEX = {"frame%d" % i: i for i in range(1, MAX_FRAMES + 1)}
 

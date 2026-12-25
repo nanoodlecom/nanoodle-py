@@ -13,7 +13,7 @@ from functools import partial
 from .errors import NanoodleError
 from .fields import is_true, is_word, number_of
 from .steps import as_dict
-from .unset import js_string
+from .unset import js_string, js_trim
 
 DECIDE_ENDPOINT = "/api/v1/decisions"
 DECIDE_DEFAULT_MODEL = "perplexity/pplx-decider-v1.2"
@@ -65,7 +65,7 @@ def decide_mode(f):
 
 
 def decide_lines(s):
-    return [x.strip() for x in str("" if s is None else s).split("\n") if x.strip()]
+    return list(filter(None, map(js_trim, str("" if s is None else s).split("\n"))))
 
 
 def decide_default_question(mode):
@@ -94,7 +94,7 @@ def decide_image_limits(di, known):
 def decide_question_for(mode, f, n_imgs):
     """The one typed question this node asks. Raises (before any request) on an unanswerable setup."""
     f = f or {}
-    q = str(f.get("question") or "").strip() or decide_default_question(mode)
+    q = js_trim(str(f.get("question") or "")) or decide_default_question(mode)
     if mode == "pick":
         if n_imgs < 2:
             raise NanoodleError("pick needs at least two images — wire 2 or more into the image ports",
@@ -113,7 +113,7 @@ def decide_question_for(mode, f, n_imgs):
         return {"type": "choice", "instructions": q, "criteria": {x: None for x in labels}}
     if mode == "score":
         raw = f.get("levels")
-        lv = decide_lines(raw if (raw is not None and str(raw).strip()) else DECIDE_SCALE_DEFAULT)
+        lv = decide_lines(raw if (raw is not None and js_trim(str(raw))) else DECIDE_SCALE_DEFAULT)
         if len(lv) < 2 or len(lv) > 10:
             raise NanoodleError("the scale needs 2 to 10 levels, worst first (one per line)",
                                 code="missing-input" if len(lv) < 2 else "invalid-setting")
@@ -256,11 +256,11 @@ def decide_run(f, model, text, imgs, lim, send, fit, together=_one_by_one):
     together(calls) makes independent calls and returns their results in order."""
     f = f or {}
     mode = decide_mode(f)
-    text = str("" if text is None else text).strip()
+    text = js_trim(str("" if text is None else text))
     imgs = [u for u in (imgs or []) if u]
     check_decide_images(len(imgs), lim)
     q = decide_question_for(mode, f, len(imgs))
-    if not text and not imgs and not str(f.get("question") or "").strip():
+    if not text and not imgs and not js_trim(str(f.get("question") or "")):
         raise NanoodleError("nothing to judge — wire text or an image into Decide", code="missing-input")
     sent = []
     if imgs:

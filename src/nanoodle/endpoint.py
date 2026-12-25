@@ -18,13 +18,18 @@ from .fields import indented_json, is_blank
 from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type, sniff_mime
 from .steps import api_message, as_dict, first_text
 from .transport import origin_of, same_origin
-from .unset import js_string, js_trim
+from .unset import _JS_SPACE, js_string, js_trim
 from .web_address import web_address
 
 ENDPOINT_DEF_URL = "http://127.0.0.1:8787/v1/chat/completions"
 ENDPOINT_MODES = ("chat", "image", "video", "audio", "json")
 _URL_SAFE = "%/?[]@!$&'()*+,;=:-._~|"
 _ENDPOINT_MEDIA_PORTS = ("image", "video", "audio")
+
+
+def _said(value):
+    """A setting or a wired value as a text, without the white space around it."""
+    return js_trim(js_string("" if value is None else value))
 
 
 def endpoint_mode(node):
@@ -52,9 +57,9 @@ def endpoint_url(url):
     Checking one reading of a URL and connecting by another would let an odd
     spelling reach a host the rules forbid.
     """
-    if not str(url or "").strip():
+    if not _said(url or ""):
         raise NanoodleError("URL required — set the custom endpoint URL", code="invalid-setting")
-    address = web_address(js_trim(js_string(url)))
+    address = web_address(_said(url))
     if address is None:
         raise _not_allowed("use http://localhost, 127.0.0.1, a LAN host, or https")
     if address.login:
@@ -80,9 +85,9 @@ def endpoint_url_ok(url):
 
 def endpoint_headers(auth):
     headers = {"Content-Type": "application/json"}
-    a = str(auth or "").strip()
+    a = _said(auth or "")
     if a:
-        headers["Authorization"] = a if re.search(r"\s", a) else "Bearer " + a
+        headers["Authorization"] = a if re.search("[%s]" % _JS_SPACE, a) else "Bearer " + a
     return headers
 
 
@@ -95,14 +100,14 @@ def _prompt(node, inp):
         v = inp.get("text")
     else:
         v = fields.get("prompt")
-    return str("" if v is None else v).strip()
+    return _said(v)
 
 
 def _is_path(s):
-    raw = str("" if s is None else s).strip()
+    raw = _said(s)
     if not raw or not raw.startswith("/") or len(raw) < 2:
         return False
-    if re.search(r"[\s\u00b7|\u2022]", raw):
+    if re.search("[%s\u00b7|\u2022]" % _JS_SPACE, raw):
         return False
     if re.match(r"^[a-z][a-z0-9+.-]*://", raw, re.I):
         return False
@@ -112,12 +117,22 @@ def _is_path(s):
 def _join_path(base, path):
     """A wired path on the authored host, as a browser reads it: dots are resolved, "#" is no
     fragment. One slash starts it: after two, a browser would read another host."""
-    path = "/" + str(path or "").strip().lstrip("/")
-    return urljoin(str(base or "").strip(), quote(path, safe=_URL_SAFE))
+    path = "/" + _said(path).lstrip("/")
+    return urljoin(_said(base), quote(path, safe=_URL_SAFE))
+
+
+def _without_note(text):
+    """Without a trailing note, as in "/post (default)". No single pattern for it: one takes ages on many spaces."""
+    text = js_trim(text)
+    if not text.endswith(")"):
+        return text
+    start = text.rfind(")", 0, -1) + 1
+    note = re.search(r"[%s]\(" % _JS_SPACE, text[start:])
+    return js_trim(text[:start + note.start()]) if note else text
 
 
 def _parse_route(s):
-    raw = str("" if s is None else s).strip()
+    raw = _said(s)
     out = {}
     if not raw:
         return out
@@ -131,12 +146,12 @@ def _parse_route(s):
             continue
         after = raw[len(prefix):]
         ch = after[:1]
-        if ch in ("\u00b7", "|", ":", "\u2022", "-") or (ch and ch.isspace()):
+        if ch and ch in "\u00b7|:\u2022-" + _JS_SPACE:
             mode = prefix
-            rest = re.sub(r"^[\s\u00b7|\u2022:\-]+", "", after)
+            rest = after.lstrip("\u00b7|:\u2022-" + _JS_SPACE)
             break
-    rest = re.sub(r"\s+\([^)]*\)\s*$", "", str(rest or "")).strip()
-    m = re.search(r"https?://[^\s)]+", rest, re.I)
+    rest = _without_note(rest)
+    m = re.search("https?://[^%s)]+" % _JS_SPACE, rest, re.I)
     url = m.group(0).rstrip(".,;") if m else ""
     if mode:
         out["mode"] = mode
@@ -162,13 +177,13 @@ def endpoint_resolve_target(node, inp):
     parsed_field = _parse_route(field_url)
     path = parsed_url.get("path") or parsed_mode.get("path")
     if path and not parsed_url.get("url"):
-        base = parsed_field.get("url") or str("" if field_url is None else field_url).strip()
+        base = parsed_field.get("url") or _said(field_url)
         if base and not _is_path(base):
             try:
                 parsed_url = {"mode": parsed_url.get("mode"), "url": _join_path(base, path)}
             except ValueError:
                 pass
-    url = parsed_url.get("url") or str("" if url_raw is None else url_raw).strip()
+    url = parsed_url.get("url") or _said(url_raw)
     if parsed_url.get("url") and parsed_url.get("mode"):
         mode = parsed_url["mode"]
     elif parsed_mode.get("url") and parsed_mode.get("mode"):
@@ -184,8 +199,7 @@ def endpoint_resolve_target(node, inp):
 
 def _model(node):
     fields = getattr(node, "fields", None) or {}
-    m = str(fields.get("model") or "").strip()
-    return m or "local"
+    return _said(fields.get("model") or "") or "local"
 
 
 def _media(v):
@@ -203,7 +217,7 @@ def endpoint_request_body(mode, node, inp, audio_input):
     if mode == "chat":
         prompt = _prompt(node, inp)
         messages = []
-        sys = str(fields.get("system") or "").strip()
+        sys = _said(fields.get("system") or "")
         if sys:
             messages.append({"role": "system", "content": sys})
         image = _media(inp.get("image"))
