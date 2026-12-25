@@ -662,14 +662,23 @@ class BrowserStartTest(unittest.TestCase):
         self.assertNotRegex(step.error, "sandbox on this computer")
 
 
+def programs(read):
+    """What ``read`` finds in /proc about each program that this one has started. One can end while it is looked at."""
+    found = {}
+    for pid in sorted(started_by(os.getpid())):
+        with contextlib.suppress(OSError):
+            found[pid] = read(Path("/proc/%d" % pid))
+    return found
+
+
 def helpers():
     """Playwright's helper programs, one for each browser."""
-    return [pid for pid in sorted(started_by(os.getpid())) if os.readlink("/proc/%d/exe" % pid).endswith("/node")]
+    return [pid for pid, name in programs(lambda folder: os.readlink(folder / "exe")).items() if name.endswith("/node")]
 
 
 def browsers():
     """The main program of each Chromium: first that of the loop page, then that of the plays."""
-    lines = {pid: Path("/proc/%d/cmdline" % pid).read_bytes() for pid in sorted(started_by(os.getpid()))}
+    lines = programs(lambda folder: (folder / "cmdline").read_bytes())
     return [pid for pid, line in lines.items() if b"--remote-debugging-p" in line and b"--type=" not in line]
 
 
