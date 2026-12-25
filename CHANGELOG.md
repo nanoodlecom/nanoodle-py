@@ -35,8 +35,12 @@
 - `catalog` takes a sixth list, `decision`. A Decide step reads its picture limits there first, then under `chat`, and the estimate finds its price there. A text-only model in that list is refused before anything is paid.
 
 ### Changed
+- **An Image step asks for as many pictures as its model always makes**, such as the four of Midjourney. It used to ask for one, and four were made and billed. This needs the model catalog.
+- When the provider refuses a request, the message gives its reason in full. It used to be the start of the JSON around it.
+- A saved file without any content is refused before anything is paid. It used to go out to the model.
+- A Choice whose options arrive by wire is listed as optional and without options, because they are not known yet. The options saved in it used to be listed, although they do not count.
 - **A download that starts at a public address no longer follows a redirect to your own computer or network.** It follows at most 20 redirects, and ends with the code `download`.
-- A file for an Audio or Video input that is too large for a request is refused before the run in every workflow with a paid step, unless it goes only to steps that make it smaller: Trim audio, Mix audio, Trim video, Extract audio and Video → frames. Only a file that went straight to a paid step was refused before. The message names the step that helps.
+- A file for an Audio or Video input that is too large for a request is refused before the run in every workflow with a paid step, unless it goes only to steps that do not send it as it is: Trim audio, Mix audio, Trim video, Extract audio, Video → frames and Video lettering. Only a file that went straight to a paid step was refused before. The message names the step that helps.
 - A local step that gets a web page, a message or nothing from the link of a picture, sound or video ends with `download` and the link. It used to say that the file could not be read.
 - **Everything that a step returned is saved, not only its main output.** A run used to pay for four variations and keep one. The other pictures, the matte, cutout and maps that come with a video or 3D model, the layout and preview of `slice-3d`, the picture and scores of `decide` and the layer notes of `edit` are now in `extraOutputs`, and with `--save-step` in `stepFiles`. One that cannot be saved fails the run with `output-save-failed` and its link.
 - **The type of a hosted file is known once it was read.** `MediaRef.mime` of a 3D result is `None` until `bytes()` or `save()`. It used to be `model/gltf-binary` whatever the file was. `suggested_extension()` goes by the ending of the link until then.
@@ -65,6 +69,8 @@
 - A wired number of pictures outside 1 to 48 is refused by `vframes` with `invalid-setting`, like a saved one. It used to be moved into those limits.
 
 ### Fixed
+- **A playlist in place of a video, sound or picture is refused with `media-failed`.** ffmpeg opened the addresses that a DASH list named, also on the local network.
+- `trim` and `extractaudio` leave the samples of a 16-bit WAV as they are. Each pass used to make them a trace quieter.
 - **A picture that is made much smaller keeps its thin lines, and a cut-out gets no dark line at its edge.** Every pixel now counts in `resize`, `composite` and `inpaint`, and colors count by their opacity there and in `decide`. The pixels of such a picture differ from those of 0.10.
 - **`vframes`, `combine` and `soundtrack` read uneven clips, screen and browser recordings, and clips that do not state their length.** They used to fail, drop or repeat pictures, or take an earlier picture than the last. Counting back from the end takes the picture that is on screen at that time.
 - `vframes` and `combine` show clips with wide or narrow pixels, such as DV, in their real shape.
