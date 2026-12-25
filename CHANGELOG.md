@@ -129,6 +129,7 @@
 - Ctrl-C at the end of one of the run's short waits could end, rarely, with a traceback in place of the report.
 - `render3d` left a folder named `org.chromium.Chromium.*` in the temporary folder when full Chromium was stopped with Ctrl-C.
 - `render3d` could leave folders named `playwright-artifacts-*` and `playwright_chromiumdev_profile-*` when a time limit came while Chromium started. The program now waits up to five seconds for a stopped Chromium before it exits.
+- `depthshift` reads a coloured depth map exactly. Its brightness was rounded, so parts of a picture moved up to two pixels too far or not far enough.
 - A link with port 0 is asked for at that port. It went to the usual port of its server.
 - The command line tells a remark about a step once, and with `--json` only in the report. A warning of Python came on top of it.
 - A Choice without options stops the run before anything is paid, also with `onError` set to `skip`.
