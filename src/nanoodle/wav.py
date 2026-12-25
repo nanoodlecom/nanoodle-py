@@ -25,7 +25,7 @@ def sound_for(takers):
     rate with up to two channels."""
     if {"transcribe", "llm", "lipsync"} & set(takers):
         return SPEECH_RATE
-    return "fit" if set(takers) - {"trim", "soundtrack"} else "full"
+    return "fit" if set(takers) - {"trim", "soundtrack", "vlettering"} else "full"
 
 
 def piece(start, length, duration, default=None):

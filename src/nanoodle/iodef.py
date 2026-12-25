@@ -78,6 +78,7 @@ INPUT_SPECS = {
     "tts":     [("prompt", "Text to speak",     "textarea", False, None)],
     "endpoint": [("prompt", "Prompt",           "textarea", False, None)],
     "lettering": [("text",  "Words",            "textarea", False, None)],
+    "vlettering": [("text", "Words",            "textarea", False, None)],
 }
 
 # SETTING_SPECS (play.html 3234-3310) — per-node knobs that are not IO shape:
@@ -85,6 +86,7 @@ INPUT_SPECS = {
 _OPEN = {"open": True}
 _ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4"]
 _SIZES = ["1024x1024", "1024x1536", "1536x1024", "auto"]   # play.html SIZES verbatim
+_FONTS = ["rounded", "varsity", "slab", "serif", "script", "western", "blackletter", "retro"]
 _FILM = [("fps", "Frames per second", "select", "", None), ("num_samples", "Samples", "number", None, None)]
 SETTING_SPECS = {
     "llm": [("model", "Model", "model", None, None),
@@ -209,11 +211,25 @@ SETTING_SPECS = {
     "composite": [("layout", "Layout", "select", "over", ["over", "row", "grid"]),
                   ("gap", "Gap (px)", "number", "0", None),
                   ("background", "Background", "select", "transparent", ["transparent", "dark", "light"])],
-    "lettering": [("font", "Font", "select", "rounded",
-                   ["rounded", "varsity", "slab", "serif", "script", "western", "blackletter", "retro"]),
+    "lettering": [("font", "Font", "select", "rounded", _FONTS),
                   ("finish", "Finish", "select", "patch", ["patch", "thread", "inlay"]),
                   ("color", "Letter color (when no material is wired)", "color", "#efe6d2", None),
                   ("backgroundColor", "Background color (when no background is wired)", "color", "#27456b", None)],
+    # People may write a finish as they read it, such as "Candy cane". Others are refused before the run (vlettering.py).
+    "vlettering": [("finish", "Finish", "select", "patch",
+                    ["patch", "thread", "inlay", "neon", "marquee", "lightpen", "fireflies", "fire", "fireworks",
+                     "stardust", "aurora", "cloud", "snow", "koi", "petals", "train", "candycane", "swings", "tiles",
+                     "chrome", "gold", "glitch"], _OPEN),
+                   ("font", "Font", "select", "", _FONTS),
+                   ("place", "Place", "select", "middle", ["top", "middle", "bottom"]),
+                   ("ending", "At the end", "select", "leave", ["leave", "stay", "loop"]),
+                   ("size", "Letter size", "select", "medium", ["large", "medium", "small"]),
+                   ("start", "Start", "select", "arrive", ["arrive", "there"]),
+                   ("aspect", "Shape", "select", "", ["16:9", "9:16", "1:1", "4:5"]),
+                   ("duration", "Length (s, when no video is wired)", "number", None, None),
+                   ("color", "Letter color (cloth finishes, when no material is wired)", "color", "#efe6d2", None),
+                   ("backgroundColor", "Background color (when no video or background is wired)", "color", "#101522",
+                    None)],
     "depthshift": [("shiftX", "Horizontal shift (px at nearest depth)", "number", "24", None),
                    ("shiftY", "Vertical shift (px at nearest depth)", "number", "0", None),
                    ("frames", "Frames (one seamless loop)", "number", "24", None),

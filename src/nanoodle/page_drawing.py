@@ -13,7 +13,7 @@ from .local_media import work_folder
 from .media import make_data_url, media_bytes, sniff_mime
 from .unset import js_string, js_trim
 
-_ASSETS = Path(__file__).with_name("page_assets")
+ASSETS = Path(__file__).with_name("page_assets")
 _MAX_PICTURE_BYTES = 64 * 1024 * 1024
 
 NO_WORDS = "Type some words first."
@@ -42,26 +42,42 @@ def check_words(text):
 
 
 @contextlib.contextmanager
-def _drawing_page(step, files, temp, **limits):
+def drawing_page(step, files, temp, **limits):
     """The page as a function: run(job, given) is what that job makes."""
     def run(job, given):
-        page.evaluate("""([job, given]) => {
-            window.answer = null;
-            window.__nanoodle.run(job, given).then(answer => { window.answer = answer; });
-        }""", [job, given])
-        answer = page.wait_for("window.answer")
+        answer = page.ask("([job, given]) => { window.__nanoodle.run(job, given).then(answered); }", [job, given])
         if answer.get("error"):
-            raise NanoodleError(answer["error"], code=_CODES.get(answer["error"], "media-failed"))
+            raise NanoodleError(answer["error"], code=answer.get("code") or _CODES.get(answer["error"], "media-failed"))
         return answer["value"]
 
-    with open_page(step, _ASSETS, "page.html", files, temp, **limits) as page:
+    with open_page(step, ASSETS, "page.html", files, temp, **limits) as page:
         yield run
 
 
 def _draw(step, job, given, files, temp, **limits):
     """The page's picture as a data URL."""
-    with _drawing_page(step, files, temp, **limits) as run:
+    with drawing_page(step, files, temp, **limits) as run:
         return run(job, given)
+
+
+def two_minutes(step, cancel_check=None):
+    """(check, deadline) for a drawing that is not a step of its own."""
+    deadline = time.monotonic() + LIMIT_S
+
+    def check():
+        if cancel_check:
+            cancel_check()
+        if time.monotonic() >= deadline:
+            raise NanoodleError("%s exceeded the two-minute limit" % step, code="timeout")
+    return check, deadline
+
+
+def read_picture(name, url, fetcher):
+    """(bytes, type) of what is wired to the port ``name``."""
+    data = media_bytes(url, fetcher)
+    if len(data) > _MAX_PICTURE_BYTES:
+        raise NanoodleError("the %s picture is too large (over 64 MiB)" % name, code="media-failed")
+    return data, sniff_mime(data)
 
 
 def draw_lettering(fields, pictures, *, fetcher, **limits):
@@ -74,11 +90,9 @@ def draw_lettering(fields, pictures, *, fetcher, **limits):
         for name, url in pictures.items():
             if not url:
                 continue
-            data = media_bytes(url, fetcher)
-            if len(data) > _MAX_PICTURE_BYTES:
-                raise NanoodleError("the %s picture is too large (over 64 MiB)" % name, code="media-failed")
+            data, mime = read_picture(name, url, fetcher)
             # Chromium looks at the bytes of every picture but an SVG, which it knows by its name.
-            files[name] = Path(temp) / (name + ".svg" if sniff_mime(data) == "image/svg+xml" else name)
+            files[name] = Path(temp) / (name + ".svg" if mime == "image/svg+xml" else name)
             files[name].write_bytes(data)
         return _draw("Lettering", "lettering", given, files, temp, **limits)
 
@@ -99,16 +113,9 @@ def draw_svg(data, mime, plan, *, cancel_check=None, deadline=None):
     ``plan(width, height)`` gets the size a browser gives the SVG, and answers with a resize_plan: the
     size of the picture, and where on it the SVG goes.
     """
-    limit = time.monotonic() + LIMIT_S
-
-    def check():
-        if cancel_check:
-            cancel_check()
-        if time.monotonic() >= limit:
-            raise NanoodleError("SVG drawing exceeded the two-minute limit", code="timeout")
-
+    check, limit = two_minutes("SVG drawing", cancel_check)
     svg = make_data_url(data, "image/svg+xml")
-    with work_folder() as temp, _drawing_page(
+    with work_folder() as temp, drawing_page(
             "SVG drawing", {}, temp, cancel_check=check,
             deadline=limit if deadline is None else min(limit, deadline)) as run:
         p = plan(*run("svgSize", {"svg": svg}))

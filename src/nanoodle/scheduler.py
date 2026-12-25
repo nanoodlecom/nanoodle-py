@@ -183,10 +183,11 @@ class _Step(object):
 
 
 class GraphRun(object):
-    """One execution of a prepared graph (see preflight.prepare). Use run() once."""
+    """One execution of a prepared graph (see preflight.prepare). Use run() once. ``timeout`` is for messages,
+    and ``deadline`` is when it is over."""
 
     def __init__(self, graph, order, wires, make_engine, *, catalog=None, prompt_caps=None,
-                 on_progress=None, timeout=None, cancel=None, max_concurrency=DEFAULT_MAX_CONCURRENCY):
+                 on_progress=None, timeout=None, deadline=None, cancel=None, max_concurrency=DEFAULT_MAX_CONCURRENCY):
         self.graph = graph
         self.order = order
         self.wires = wires
@@ -195,7 +196,7 @@ class GraphRun(object):
         self.on_progress = on_progress
         self.cancel = cancel
         self.max_concurrency = max_concurrency
-        self.deadline = None if timeout is None else time.monotonic() + timeout
+        self.deadline = deadline
 
         self.engine = make_engine(self._worker_progress)
         self.engine.catalog = catalog

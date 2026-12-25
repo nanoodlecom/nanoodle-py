@@ -39,7 +39,7 @@ node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle" --filter sm
 node conformance/sync.mjs --check                     # are the shared copies unchanged
 ```
 
-To test Render 3D, Lettering and Texture maker recipes, install the extra `render3d`, set `NANOODLE_CHROME` to a Chrome or Chromium, and set `NANOODLE_TEST_RENDER3D=1`. Without that last variable the unit tests that need a browser are skipped. The cases of the kit for these steps are skipped when it finds no browser, and fail when the extra is missing.
+To test Render 3D, Lettering, Video lettering and Texture maker recipes, install the extra `render3d`, set `NANOODLE_CHROME` to a Chrome or Chromium, and set `NANOODLE_TEST_RENDER3D=1`. Without that last variable the unit tests that need a browser are skipped. The cases of the kit for these steps are skipped when it finds no browser, and fail when the extra is missing.
 
 Free commands to try a change by hand (save [greeting.json](https://nanoodle.com/guide/greeting.json) first):
 
