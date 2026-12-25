@@ -163,7 +163,7 @@ Every file in `src/nanoodle/`, by task:
 
 ## Game, Draw 2D and Build 3D
 
-These steps are a loop: a chat model writes a page, Chromium plays it, the model repairs it. Python does not translate that loop. `page_assets/makers/page.html` has the code of nanoodle-js, and `makers.py` runs it in a Chromium of its own and answers its questions: files, stills of a video, chat requests, and plays in a second Chromium. The [protocol](../src/nanoodle/page_assets/makers/README.md) says what is asked and what must be refused.
+These steps are a loop: a chat model writes a page, Chromium plays it, the model repairs it. Python does not translate that loop. `page_assets/makers/page.html` has the code of nanoodle-js, and `makers.py` runs it in a Chromium of its own and answers its questions: files, stills of a video, chat requests, and plays in a second Chromium. The [protocol](https://github.com/nanoodlecom/nanoodle-py/blob/main/src/nanoodle/page_assets/makers/README.md) says what is asked and what must be refused.
 
 - The page reads what models write, so it is not trusted. Check every message, and add no question that gives it more than the step needs.
 - `sealed_browser.py` starts both browsers. The sandbox is on, each request but the one for the page is refused, and each play gets a fresh profile. Playwright turns the sandbox off unless it is told otherwise.

@@ -387,6 +387,20 @@ def streamed(text, thought="", size=50, tail=b"data: [DONE]\n\n"):
     return HttpResponse(200, {"content-type": "text/event-stream"}, b": hold on\n\n" + b"".join(body) + tail)
 
 
+class EstimateTest(unittest.TestCase):
+    """What docs/ESTIMATE.md says, at 1 USD a million tokens in and 10 out."""
+
+    def test_the_price_is_always_a_guess(self):
+        catalogs = {"chat": [{"id": "some/model", "pricing": {"prompt": 1, "completion": 10, "unit": "per_million_tokens"}}]}
+        for usd, step in ((0.477, graph()), (0.352, graph(rounds=0)), (0.125, graph(wired={"game": GOOD})),
+                          (0.125, graph(game=GOOD)), (0.1085, graph("draw2d")), (0.0715, graph("draw2d", rounds="0")),
+                          (0.037, graph("draw2d", {"drawing": PNG})), (0.5835, graph("build3d", reasoningEffort="high"))):
+            found = Workflow(step).estimate(catalogs)
+            self.assertAlmostEqual(found.usd, usd)
+            self.assertEqual((found.guessed, found.exact), (1, False))
+            self.assertEqual(Workflow(step).estimate(catalogs, strict=True).unpriced, 1)
+
+
 class ProgressLineTest(unittest.TestCase):
     def test_one_line_now_and_then_says_how_far_a_program_is(self):
         def event(**info):

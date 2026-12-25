@@ -1043,7 +1043,8 @@ class StrictFreeFormTest(unittest.TestCase):
 
     def test_every_billable_type_is_listed(self):
         from nanoodle.estimate import PRICE_KIND
-        self.assertEqual(sorted(PRICE_KIND), sorted(EVERY_MODELS))
+        from nanoodle.graph import MAKER_TYPES      # always a guess, see test_makers
+        self.assertEqual(sorted(PRICE_KIND), sorted([*EVERY_MODELS, *MAKER_TYPES]))
 
     def test_strict_mode_prices_no_step_that_sends_free_form_settings_whatever_the_keys_and_the_node_type(self):
         # Not empty: a dict with a key (one holding None too), a list with an item,
