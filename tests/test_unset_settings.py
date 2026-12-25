@@ -14,7 +14,6 @@ import unittest
 
 from tests import fixture
 from nanoodle import estimate_graph_cost
-from nanoodle.cleanvoice import clean_voice_est_seconds
 from nanoodle.engine import Engine
 from nanoodle.errors import NanoodleError
 from nanoodle.estimate import node_unit_usd
@@ -66,6 +65,9 @@ EXTRA = {
          "pricing": {"per_second": 0.1}},
         {"id": "test/flat-no-length-param", "supported_parameters": {"parameters": {}},
          "pricing": {"per_video": 0.3}},
+        {"id": "test/resolution-no-default",
+         "supported_parameters": {"parameters": {"resolution": {"type": "select", "options": ["720p", "1080p"]}}},
+         "pricing": {"per_second": 0.1}},
         # Lengths spelt as text by the catalog itself (Luma Ray 3.2 and Veo 2 list "5s").
         {"id": "test/spelt-lengths",
          "supported_parameters": {"parameters": {"duration": {"type": "select", "default": "5s",
@@ -167,7 +169,8 @@ class UnsetSettingsTest(unittest.TestCase):
                         (123456789012345678901, "123456789012345680000"), (10 ** 400, "Infinity"),
                         ([2 ** 53 + 1], "9007199254740992"), (-7, "-7"), (10 ** 20, "100000000000000000000")):
             self.assertEqual(js_string(v), text, repr(v)[:30])
-        p = priced({"id": "v", "type": "tvideo", "fields": {"model": "kling-4.0", "prompt": "x", "resolution": 2 ** 53 + 1}})
+        image = {"image": [{"id": "m", "pricing": {"per_image": {"1k": 0.02, "2k": 0.06}}}]}
+        p = priced({"id": "i", "type": "image", "fields": {"model": "m", "prompt": "x", "size": 2 ** 53 + 1}}, image)
         self.assertIn('the catalog lists no price for "9007199254740992"', p["loose"]["guesses"])
 
     def test_empty_video_duration_resolution_and_aspect(self):
@@ -270,7 +273,7 @@ class UnsetSettingsTest(unittest.TestCase):
         # guess, never the catalog's price, and unpriced in strict mode. (Where
         # the node's own length or the parameter's default goes out, it replaces
         # the modelOpts copy, so that copy does not matter.)
-        listed = {"id": "v", "type": "tvideo", "fields": {"model": "kling-4.0", "prompt": "x"}}
+        listed = {"id": "v", "type": "tvideo", "fields": {"model": "test/resolution-no-default", "prompt": "x"}}
         for node, key in ((base, "seconds"), (listed, "resolution")):
             for v in ([0], ["0"], ["20"], [], {}, {"value": 5}, True):
                 p = priced(with_opts(node, **{key: v}))
@@ -329,14 +332,15 @@ class UnsetSettingsTest(unittest.TestCase):
                                                                 "duration": "9" * 400}})
             self.assertIsNone(huge["strict"]["usd"], ntype + " 400 digits")
             self.assertTrue(any(reason in g for g in huge["loose"]["guesses"]), ntype + " 400 digits")
-            # The catalog's own spelling of a length is the catalog's price; one it does not list is a guess.
+            # The catalog's own spelling of a length is the catalog's price; one it does not list goes out as the default.
             for v, usd in (("5s", 0.5), ("10s", 1)):
                 p = priced({"id": "v", "type": ntype, "fields": {"model": "test/spelt-lengths", "prompt": "a fox",
                                                                  "duration": v}})
                 self.assertEqual(p["strict"]["basis"], "catalog", "%s spelt %s" % (ntype, v))
                 self.assertTrue(close(p["strict"]["usd"], usd), "%s spelt %s: %r" % (ntype, v, p["strict"]["usd"]))
-            self.assertIsNone(priced({"id": "v", "type": ntype, "fields": {"model": "test/spelt-lengths", "prompt": "a fox",
-                                                                           "duration": "7s"}})["strict"]["usd"])
+            seven = priced({"id": "v", "type": ntype, "fields": {"model": "test/spelt-lengths", "prompt": "a fox",
+                                                                 "duration": "7s"}})
+            self.assertTrue(close(seven["strict"]["usd"], 0.5), ntype + " spelt 7s goes out as 5s")
         # A modelOpts copy goes out as written too.
         base = {"id": "v", "type": "tvideo", "fields": {"model": "test/seconds-no-default", "prompt": "x"}}
         opts = priced(with_opts(base, seconds="8s"))
@@ -350,7 +354,7 @@ class UnsetSettingsTest(unittest.TestCase):
         for v in ("-5", -5, "-0.5"):
             node = {"id": "a", "type": "music", "fields": {"model": "test/music-per-second", "prompt": "x", "duration": v}}
             self.assertEqual(sent_body(node)["duration"], 5, label(v))
-            self.assertIsNone(priced(node)["strict"]["usd"], label(v))
+            self.assertTrue(close(priced(node)["strict"]["usd"], 0.05), label(v))
 
     def test_unsent_source_length_is_no_hint_for_the_step_it_feeds(self):
         # An Avatar step's length follows its audio source, and a video edit billed by
@@ -382,14 +386,21 @@ class UnsetSettingsTest(unittest.TestCase):
         # A length that is sent still is the hint.
         self.assertNotEqual(lines(avatar("30")), lines(avatar(_ABSENT)))
         self.assertNotEqual(lines(edit("10"), cat2), lines(edit(_ABSENT), cat2))
-        # Clean voice quotes its source's length knob, else 30 s.
+        # Clean voice is priced by its source's length knob, else 30 s.
+        clean = {"audio": [{"id": "test/clean", "pricing": {"per_second": 0.002}}]}
+
+        def cleaned(v):
+            graph = {"nodes": [{"id": "s", "type": "aupload", "fields": {"duration": v}},
+                               {"id": "n", "type": "cleanvoice", "fields": {"model": "test/clean"}}],
+                     "links": [{"id": "k", "from": {"node": "s", "port": "audio"}, "to": {"node": "n", "port": "audio"}}]}
+            return estimate_graph_cost(graph, clean).usd
         for v in (["20"], [20], True, {"value": 20}, 0, "0"):
-            self.assertEqual(clean_voice_est_seconds({"duration": v}), 30, label(v))
-        self.assertEqual(clean_voice_est_seconds({"duration": "20"}), 20)
+            self.assertAlmostEqual(cleaned(v), 0.06, msg=label(v))
+        self.assertAlmostEqual(cleaned("20"), 0.04)
         # The knob's leading number, as the JavaScript estimate reads it.
         for v, secs in (("720p", 720), ("1_000", 1), (" 12.5s", 12.5), ("\uff15", 30), ("\u0665", 30),
-                        ("0x10", 30), ("-5", 30), ("Infinity", 30), (45, 45)):
-            self.assertEqual(clean_voice_est_seconds({"duration": v}), secs, repr(v))
+                        ("0x10", 30), ("-5", 30), (45, 45)):
+            self.assertAlmostEqual(cleaned(v), secs * 0.002, msg=repr(v))
 
     def test_empty_image_size_or_variation_count(self):
         checked = 0

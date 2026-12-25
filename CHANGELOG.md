@@ -18,6 +18,12 @@
 
 ### Fixed
 - **Mirelo SFX makes the number of samples that is saved in the step.** Music and video steps used to make, and bill, two. The file type goes out under the name the model knows, and sound effect models no longer get lyrics or `instrumental`.
+- **The estimate of a video step follows its `fps` and `num_samples`.** A 60 fps upscale was priced at half its cost.
+- **The estimate no longer gives a fixed price for an avatar or a video edit whose length nobody states.** It took the default length of the list, often 5 seconds or 1, also with `strict`. A length saved in the step before counts as known only when that step makes a clip of it. A video edit whose size follows the source clip is a guess too, and so is a model that bills references by tokens.
+- Transcribe and Clean voice are priced by the length of the recording when the step before has a `duration`. Without one the price is a guess, and with `strict` it is `unpriced`. It was always one minute or 30 seconds.
+- The estimate uses the rate for a reference video in a video edit (SkyReels V4, PixVerse V6, MiniMax H3 Max). It was priced at about half.
+- A picture, clip or voice that goes to a video model with only a minimum in the list, such as Grok Imagine Video 1.5 Lite, makes its price a guess, because it can cost extra.
+- Meshy T3 Preview estimates use the catalog entry for the selected textures, rigging and animation.
 - `yes`, `on`, `no` and `off`, and a choice in another case such as `END`, now work in every step when they are saved or arrive by wire. Only `settings` and `--set` read them. A blank one is the default.
 - `modelOpts` and `loras` take a wire: the text is read as JSON. It used to be ignored. Text that does not fit ends the step before its request.
 - A wired end frame wins over a `last_image` left in `modelOpts`.

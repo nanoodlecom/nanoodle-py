@@ -799,10 +799,10 @@ class EstimateFollowsSentTest(unittest.TestCase):
         short = priced(replaced, cats({"min_duration": 5, "max_duration": 300}))
         self.assertIsNone(short["strict"]["usd"])
         self.near(short["loose"]["usd"], 0.5)
-        # A transcript's input is measured by the provider: one minute, as before.
+        # A transcript's input is measured by the provider: one minute, as a guess.
         stt = priced({"id": "t", "type": "transcribe", "fields": {"model": "x/min"}}, cats(_ABSENT))
-        self.assertEqual(stt["strict"]["basis"], "catalog")
-        self.near(stt["strict"]["usd"], 0.1)
+        self.assertIsNone(stt["strict"]["usd"])
+        self.near(stt["loose"]["usd"], 0.1)
 
     def test_a_remix_steps_length_check_does_not_count_the_models_per_second_rate_as_priced(self):
         entry = {"id": "x/gen", "supported_parameters": {"min_duration": 5, "max_duration": 300},
@@ -826,6 +826,114 @@ class EstimateFollowsSentTest(unittest.TestCase):
         own = priced(node("remix", duration="30"), {"audio": [dict(entry, pricing={"per_second": 0.01})]})
         self.assertEqual(own["strict"]["basis"], "catalog")
         self.near(own["strict"]["usd"], 0.3)
+
+    def test_the_number_of_samples_a_music_step_holds_is_sent_and_priced(self):
+        row = next(m for m in FIXTURE["audio"] if m["id"] == "mirelo-ai/sfx2.0")
+        cats, per_second = {"audio": [row]}, row["pricing"]["per_second"]
+
+        def node(**fields):
+            return {"id": "a", "type": "music", "fields": dict({"model": row["id"], "prompt": "rain", "duration": "10"}, **fields)}
+        # Stored as text or as a number, the default, out of range (held to it), and replaced by extraJson.
+        for fields, sent, billed in (({"num_samples": "1"}, 1, 1), ({"num_samples": 4}, 4, 4), ({"num_samples": "2"}, None, 2),
+                                     ({}, None, 2), ({"num_samples": "9"}, 4, 4),
+                                     ({"num_samples": "1", "extraJson": '{"num_samples":3}'}, 3, 3)):
+            line = priced(node(**fields), cats)
+            self.assertEqual(sent_body(node(**fields), cats).get("num_samples"), sent, fields)
+            self.near(line["loose"]["usd"], per_second * 10 * billed, fields)
+            if "extraJson" not in fields:
+                self.near(line["strict"]["usd"], per_second * 10 * billed, fields)
+        # A key that orders songs is never sent, whatever the catalog calls it, so it is not priced either.
+        songs = {"audio": [{"id": "x/songs", "supported_parameters": {}, "pricing": {
+            "per_generation": 0.1, "multiplier_parameter": "number_of_songs", "multiplier_default": 1, "multiplier_max": 4}}]}
+        song = {"id": "a", "type": "music", "fields": {"model": "x/songs", "prompt": "x", "number_of_songs": 4}}
+        self.assertNotIn("number_of_songs", sent_body(song, songs))
+        self.near(priced(song, songs)["strict"]["usd"], 0.1)
+
+    def test_a_length_outside_the_catalogs_range_is_priced_as_the_length_the_run_sends(self):
+        cats = {"audio": [{"id": "x/ranged", "supported_parameters": {"min_duration": 5, "max_duration": 60},
+                           "pricing": {"per_second": 0.01}}],
+                "video": [{"id": "v/avatar", "supported_parameters": {"parameters": {}}, "pricing": {"per_second": 0.1}},
+                          {"id": "v/clip", "supported_parameters": {"parameters": {"duration": {
+                              "default": "5", "options": [{"value": "5"}, {"value": "10"}]}}}, "pricing": {"per_second": 0.1}},
+                          {"id": "v/edit", "supported_parameters": {"parameters": {}}, "pricing": {
+                              "unit": "input_video_second", "per_second_by_output_resolution": {"720p": 0.1},
+                              "default_resolution": "720p"}}]}
+        for ntype in ("music", "remix"):
+            for asked, sent in (("500", 60), (2, 5), ("-3", 5), ("7.5", 7.5)):
+                node = {"id": "a", "type": ntype, "fields": {"model": "x/ranged", "prompt": "x", "duration": asked}}
+                body = sent_body(node, cats, {"audio": WAV_DATA_URL} if ntype == "remix" else {})
+                self.assertEqual(body["duration"], sent, "%s %s" % (ntype, asked))
+                self.near(priced(node, cats)["strict"]["usd"], sent * 0.01, "%s %s" % (ntype, asked))
+        # The step after it gets a clip of that length.
+        for ntype, model, port, source, ask_and_made in (
+                ("lipsync", "v/avatar", "audio", ("music", "x/ranged"), (("2", 5), ("20", 20), ("500", 60))),
+                # The same for a video whose length the model does not offer: it makes the default one.
+                ("vedit", "v/edit", "video", ("tvideo", "v/clip"), (("7", 5), ("10", 10)))):
+            step = {"id": "l", "type": ntype, "fields": {"model": model, "prompt": "x"}}
+            link = [{"from": {"node": "a", "port": port}, "to": {"node": "l", "port": port}}]
+            for asked, made in ask_and_made:
+                before = {"id": "a", "type": source[0], "fields": {"model": source[1], "prompt": "x", "duration": asked}}
+                self.near(priced(step, cats, link, [before])["strict"]["usd"], made * 0.1, "%s after %s" % (ntype, asked))
+
+    def test_a_saved_length_that_the_step_before_may_not_make_is_no_certain_length(self):
+        # nanoodle-js prices these from the saved length, in strict mode too.
+        listed = {"parameters": {"duration": {"default": "5", "options": [{"value": "5"}, {"value": "10"}]}}}
+        cats = {"audio": [{"id": "a/flat", "supported_parameters": {}, "pricing": {"per_generation": 0.05}},
+                          {"id": "a/ranged", "supported_parameters": {"min_duration": 5, "max_duration": 60},
+                           "pricing": {"per_second": 0.01}},
+                          {"id": "a/clean", "pricing": {"per_second": 0.1}}],
+                "video": [{"id": "v/plain", "supported_parameters": {"parameters": {}}, "pricing": {"per_second": 0.1}},
+                          {"id": "v/listed", "supported_parameters": listed, "pricing": {"per_second": 0.1}},
+                          {"id": "v/source", "supported_parameters": {"parameters": {}}, "pricing": {
+                              "unit": "input_video_second", "per_second_by_output_resolution": {"720p": 0.1},
+                              "default_resolution": "720p"}}]}
+        text = {"id": "t", "type": "text", "fields": {"text": "30"}}
+
+        def after(step, port, source, wired=None):
+            links = [{"from": {"node": "s", "port": port}, "to": {"node": "n", "port": port}}]
+            if wired:
+                links.append({"from": {"node": "t", "port": "text"}, "to": {"node": "s", "port": wired}})
+            ntype, model = step
+            return priced({"id": "n", "type": ntype, "fields": {"model": model, "prompt": "x"}}, cats, links,
+                          [dict(source, id="s"), text])
+
+        def step(ntype, model=None, **fields):
+            return {"type": ntype, "fields": dict({"model": model, "duration": "5"}, **fields)}
+        avatar, edit, by_source = ("lipsync", "v/plain"), ("vedit", "v/plain"), ("vedit", "v/source")
+        for args in (
+                (avatar, "audio", step("music", "a/flat")),                     # the model takes no length
+                (avatar, "audio", step("music", "a/ranged"), "duration"),       # a wire replaces it
+                (avatar, "audio", step("music", "a/ranged", extraJson='{"duration":60}')),
+                (avatar, "audio", step("music", "a/unlisted")),
+                (edit, "video", step("tvideo", "v/plain")),                     # may be ignored
+                (edit, "video", step("tvideo", "v/listed", modelOpts={"seconds": 60})),
+                (edit, "video", step("lipsync", "v/listed")),                   # may follow its voice
+                (edit, "video", step("render3d"), "duration"),
+                (by_source, "video", step("render3d"), "duration"),
+                (("cleanvoice", "a/clean"), "audio", step("music", "a/flat"))):
+            line = after(*args)
+            self.near(line["loose"]["usd"], 0.5, args)
+            self.assertIn("which is not known", " ".join(line["loose"]["guesses"]), args)
+            self.assertIsNone(line["strict"]["usd"], args)
+        for args in ((avatar, "audio", step("music", "a/ranged")), (edit, "video", step("tvideo", "v/listed", modelOpts={"generate_audio": True})),
+                     (edit, "video", step("render3d")), (by_source, "video", step("vupload"))):
+            self.near(after(*args)["strict"]["usd"], 0.5, args)
+        # The sound goes out where both are wired, so the length of the clip says nothing.
+        both = [{"from": {"node": s, "port": p}, "to": {"node": "n", "port": p}} for s, p in (("a", "audio"), ("v", "video"))]
+        clean = {"id": "n", "type": "cleanvoice", "fields": {"model": "a/clean"}}
+        line = priced(clean, cats, both, [{"id": "a", "type": "aupload", "fields": {}},
+                                          {"id": "v", "type": "vupload", "fields": {"duration": 5}}])
+        self.assertIsNone(line["strict"]["usd"])
+
+    def test_the_estimate_reads_any_stored_value(self):
+        cats = {"audio": [{"id": "x", "supported_parameters": {"min_duration": 5, "max_duration": 60},
+                           "pricing": {"per_second": 0.01}}]}
+        for ntype in ("music", "tts", "remix"):
+            for value in ({"toString": 1}, [], [1], None, True, float("nan")):
+                fields = dict.fromkeys(("lyrics", "duration", "num_samples", "language", "voice", "speed", "response_format",
+                                        "instrumental", "seed"), value)
+                step = {"id": "a", "type": ntype, "fields": dict(fields, model="x", prompt="p")}
+                self.assertEqual(len(estimate_graph_cost({"nodes": [step], "links": [["b", "a"], None]}, cats).items), 1)
 
     def test_text_keys_a_music_model_never_receives_are_not_priced_as_its_text(self):
         def chars(model):
@@ -859,7 +967,7 @@ EVERY_CATS = {
     "image": [{"id": "i/one", "supported_parameters": {"max_output_images": 1, "max_input_images": 1},
                "pricing": {"per_image": {"1024x1024": 0.04}}}],
     "video": [{"id": "v/clip", "supported_parameters": {"parameters": {}}, "pricing": {"per_video": 0.5}}],
-    "audio": [{"id": "x/gen", "pricing": {"per_generation": 0.07}}, {"id": "x/stt", "pricing": {"per_minute": 0.1}}],
+    "audio": [{"id": "x/gen", "pricing": {"per_generation": 0.07}}, {"id": "x/stt", "pricing": {"per_generation": 0.1}}],
     "model3d": [{"id": "m/one", "pricing": {"per_run": 0.2}}],
 }
 EVERY_MODELS = {
@@ -951,11 +1059,11 @@ class StrictFreeFormTest(unittest.TestCase):
                                                       "resolution": {"default": "720p", "options": ["480p", "720p", "1080p"]},
                                                       "aspect_ratio": {"default": "16:9"}}}}
         interview = next(m for m in FIXTURE["video"] if m["id"] == "copycat/interview")
-        sources = [{"id": "sa", "type": "aupload", "fields": {"audio": WAV_DATA_URL, "duration": 12}},
+        sources = [{"id": "sa", "type": "aupload", "fields": {"audio": WAV_DATA_URL, "duration": 16}},
                    {"id": "sp", "type": "upload", "fields": {"image": PNG_DATA_URL}}]
         wires = [{"from": {"node": "sa", "port": "audio"}, "to": {"node": "n", "port": "audio"}},
                  {"from": {"node": "sp", "port": "image"}, "to": {"node": "n", "port": "image"}}]
-        for entry, usd in ((v2, 1.2), (interview, 1.9)):
+        for entry, usd in ((v2, 1.6), (interview, 2.3)):
             def avatar(opts=_ABSENT):
                 fields = {"model": entry["id"], "prompt": "talk"}
                 if opts is not _ABSENT:
