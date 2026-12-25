@@ -6,9 +6,14 @@ and the names, so the tables can be compared line by line.
 
 import re
 
+from .unset import js_trim
+
 # Chat models without sampling or thinking controls: temperature and
 # reasoning_effort are left out rather than sent and refused.
 FIXED_SAMPLING_MODELS = frozenset(("google/gemini-4-carbon",))
+
+# Decision models that NanoGPT took away -> the one that took over.
+RETIRED_DECIDE_MODELS = {"perplexity/pplx-decider-v1.1-27b": "perplexity/pplx-decider-v1.2"}
 
 # Image models that take their shape as aspect_ratio beside a size in
 # megapixels: id -> the shape sent when the step has none.
@@ -17,6 +22,11 @@ ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
 # ---- images ----
 # Models whose pictures are always SVG.
 SVG_MODELS = frozenset(("ideogram/vector", "recraft-ai/recraft-vectorize/image-to-vector"))
+
+# ---- 3D models ----
+# 3D models that take a mesh and also build from scratch. A wired mesh goes with
+# input_mode "mesh", and only that mode needs one.
+MESH_MODE_MODELS = frozenset(("hyper3d/lowpoly",))
 
 # ---- LoRA ----
 # Model ids by the parameters they take their LoRAs in. The first row whose
@@ -63,6 +73,12 @@ AUDIO_PROMPT_MODEL_RE = re.compile(
     re.I | re.ASCII)
 # ... and Yue2 takes it as style, beside lyrics.
 AUDIO_STYLE_MODEL_RE = re.compile(r"yue2-3b/(?:text|music)-to-music$", re.I | re.ASCII)
+
+
+def current_model(ntype, model):
+    """The id that a step sends, trimmed. A Decide step's retired model is its successor."""
+    model = js_trim(model)
+    return RETIRED_DECIDE_MODELS.get(model, model) if ntype in ("decide", "decide-branch") else model
 
 
 def audio_dropped_keys(model):

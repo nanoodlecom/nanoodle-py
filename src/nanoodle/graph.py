@@ -11,8 +11,9 @@ import re
 from .branches import PORTS as BRANCH_PORTS, potentially_skipped_nodes
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of
+from .models import RETIRED_DECIDE_MODELS, current_model
 from .texture_recipe import texture_recipe
-from .unset import js_string
+from .unset import js_string, js_trim
 
 # Dynamic input-port families (SPEC-engine execution step 4).
 IMG_PORT_RE = re.compile(r"^img\d*$")        # llm vision slots, decide candidates
@@ -54,7 +55,7 @@ NODE_TYPES = {
     "mupload":    {"title": "3D input",         "outputs": [("model", "model3d")]},
     "choice":     {"title": "Choice",           "outputs": [("text", "text")]},
     "join":       {"title": "Join",             "outputs": [("text", "text")], "static": ["a", "b"]},
-    "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio"],
+    "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video"],
                    "dynamic": [IMG_PORT_RE], "network": True},
     "image":      {"title": "Image",            "outputs": [("image", "image")],
                    "extra_source_ports": ("images",), "network": True},
@@ -302,7 +303,8 @@ def output_ports(ntype, ports):
 
 
 def _wire_path(link):
-    return "wire %s.%s → %s.%s" % (link.from_node, link.from_port, link.to_node, link.to_port)
+    source, target = ("(missing)" if node is None else node for node in (link.from_node, link.to_node))
+    return "wire %s.%s → %s.%s" % (source, link.from_port, target, link.to_port)
 
 
 def is_input_port(node, port):
@@ -330,17 +332,13 @@ def wire_problem(graph, link):
     source, target = graph.node(link.from_node), graph.node(link.to_node)
     wire = _wire_path(link)
     if source is None:
-        return "missing-wire-node", '%s references missing source node "%s"' % (wire, link.from_node)
+        return "missing-wire-node", '%s references missing source node "%s"' % (wire, link.from_node or "")
     if target is None:
-        return "missing-wire-node", '%s references missing target node "%s"' % (wire, link.to_node)
+        return "missing-wire-node", '%s references missing target node "%s"' % (wire, link.to_node or "")
     if source.type in NODE_TYPES and not _is_source_port(source, link.from_port):
         return "invalid-source-port", ('%s uses undeclared source port "%s" on %s'
                                        % (wire, link.from_port, display_name(source)))
     port = link.to_port
-    if target.type == "llm" and port == "video":
-        return "unsupported-target-port", (
-            '%s uses %s input "%s", which the Python SDK cannot send. '
-            'Run the graph in the browser or remove the wire.' % (wire, display_name(target), port))
     if port == "onError" or (target.type == "decide" and port == "branch"):
         return "unsupported-target-port", (
             '%s feeds "%s" of %s, which decides how the graph runs and cannot come from a wire.'
@@ -531,6 +529,8 @@ def materialize(data, warnings=None):
         fields = dict(fields or {})
         if raw.get("type") == "decide-branch":
             fields["branch"] = True
+        if ntype == "decide" and js_trim(js_string(fields.get("model"))) in RETIRED_DECIDE_MODELS:
+            fields["model"] = current_model(ntype, js_string(fields["model"]))
         if ntype in NODE_TYPES:
             _scrub_media_placeholders(nid, fields, warnings, ntype)
         recipe = texture_recipe(fields.get("texture")) if ntype == "upload" and not fields.get("image") else None

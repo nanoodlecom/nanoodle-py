@@ -29,7 +29,10 @@ def render_plan(fields):
         scene[key] = max(16, round_half_up(_number(fields, key, default)))
         if scene[key] > 2048:
             raise NanoodleError("Render 3D needs dimensions from 16 to 2048 pixels", code="invalid-setting")
-    scene["background"] = fields.get("background") or "dark"
+    video = fields.get("mode") == "video"
+    background = fields.get("background") or "dark"
+    # A video has no transparency. Left clear, the soft edge of the model would come out jagged.
+    scene["background"] = "#000000" if video and background == "transparent" else background
     axis = str(fields.get("clipAxis") or "none").strip()
     if axis not in ("", "none", "x", "y", "z"):
         raise NanoodleError("Render 3D slices along x, y or z, or none — got %s" % axis, code="invalid-setting")
@@ -39,7 +42,7 @@ def render_plan(fields):
         if fields.get(key) is not None and str(fields[key]).strip():
             value = str(fields[key]).strip()
             scene[key] = int(value) if re.fullmatch(r"-?\d{1,9}", value) else value
-    if fields.get("mode") != "video":
+    if not video:
         return scene, 0, 0, 1
     fps, duration = round_half_up(_number(fields, "fps", 24)), _number(fields, "duration", 2)
     if not 1 <= fps <= 60 or not .1 <= duration <= 10 or fps * duration < 1:

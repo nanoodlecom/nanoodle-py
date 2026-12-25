@@ -8,7 +8,6 @@ fetched: endpoint choice is by node TYPE only.
 import atexit
 import contextlib
 import json
-import os
 import re
 import sys
 import threading
@@ -22,7 +21,7 @@ from .audio_nodes import AUDIO_ENDPOINT, is_json_type
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
-from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MODEL_FILE_MIMES, MediaRef, as_url, is_media_link
+from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, is_media_link
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
 from .steps import WAITING, as_dict, job_status, media_ports, port_number, text_field
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, default_http,
@@ -1203,23 +1202,12 @@ def _run_extractaudio(engine, node, inp, on_cost):
         as_url(inp["video"]), node.fields.get("start"), node.fields.get("length"), **engine._local_opts()))}
 
 
-def _run_mupload(engine, node, inp, on_cost):
-    v = node.fields.get("model")
-    if not v:   # skipped optional input
-        return {"model": ""}
-    ref = v if isinstance(v, MediaRef) else engine._media_ref(as_url(v))
-    if not ref.mime:
-        path = urllib.parse.urlsplit(ref.url).path
-        ref.mime = MODEL_FILE_MIMES.get(os.path.splitext(path)[1].lower(), "model/gltf-binary")
-    return {"model": ref}
-
-
 def _run_endpoint(engine, node, inp, on_cost):
     from . import endpoint as ep
     target = ep.endpoint_resolve_target(node, inp)
     url = ep.endpoint_url(target["url"])
     engine.check_cancel()
-    body = ep.endpoint_request_body(target["mode"], node, inp, partial(chat_nodes.audio_input, engine))
+    body = ep.endpoint_request_body(target["mode"], node, inp, partial(chat_nodes.endpoint_audio, engine))
     headers = ep.endpoint_headers(node.fields.get("auth"))
     try:
         resp = send(engine.http, "POST", url, headers, json_text(body),
@@ -1245,7 +1233,7 @@ _EXECUTORS = {
     "upload": _run_upload("image"),
     "aupload": _run_upload("audio"),
     "vupload": _run_upload("video"),
-    "mupload": _run_mupload,
+    "mupload": _run_upload("model"),
     "choice": _run_choice,
     "join": _run_join,
     "slice-3d": _run_sprite,

@@ -10,6 +10,9 @@ from .fields import choice_options, chosen_option
 from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, display_name, frame_count, locked_node, optional_node,
                     topo_order, wired_frames_floor)
 
+# What a custom endpoint can work with in place of a prompt, when a wire brings it.
+ENDPOINT_INPUTS = ("text", "image", "audio", "video")
+
 
 @dataclass
 class InputSpec:
@@ -271,8 +274,8 @@ def derive_inputs(graph, catalog=None, unlisted=None):
         for (field, label, kind, optional, spec_def) in INPUT_SPECS.get(node.type, []):
             if fed(field):
                 continue  # a wire feeds this field — hide the control
-            # A wired text port is the prompt. The textarea stays optional.
-            if node.type == "endpoint" and field == "prompt" and fed("text"):
+            # A wired text is the prompt, and with a wired picture, sound or clip none is needed.
+            if node.type == "endpoint" and field == "prompt" and any(map(fed, ENDPOINT_INPUTS)):
                 optional = True
             out.append(InputSpec("", node.id, field, kind, label,
                                  optional=optional or author_optional,

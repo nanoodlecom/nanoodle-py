@@ -719,6 +719,20 @@ class RunCliTest(MockedTest):
         self.assertIn("cost:", err)
         self.assertIn("LLM", err)   # progress lines on stderr
 
+    def test_plain_run_prints_the_results_beside_the_main_one(self):
+        self._script_ok()
+        self.mock.script("POST", "/v1/images/generations", {"status": 200, "json": {
+            "data": [{"b64_json": PNG_B64, "layer": {"x": 1}}, {"b64_json": "/9j/xxxx"}]}})
+        graph = {"nodes": [{"id": "u", "type": "upload", "fields": {"image": "data:image/png;base64," + PNG_B64}},
+                           {"id": "e", "type": "edit", "name": "Look", "fields": {"model": "m", "prompt": "p"}}],
+                 "links": [{"from": {"node": "u", "port": "image"}, "to": {"node": "e", "port": "image"}}]}
+        Path("g.json").write_text(json.dumps(graph))
+        code, out, err = run_cli(["run", "g.json", "--api-key", "k", "--base-url", self.mock.base_url, "--out", "o"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), ["Look: %s" % os.path.join("o", "Look.png"),
+                                            "e.image2: %s" % os.path.join("o", "Look_image2.jpg"),
+                                            'e.layers: [{"x":1},null]'])
+
     def test_plain_run_prints_balance_when_api_reports_it(self):
         # image_response with balance → remaining_balance on result → stderr cost line
         self.mock.script("POST", "/api/v1/chat/completions",

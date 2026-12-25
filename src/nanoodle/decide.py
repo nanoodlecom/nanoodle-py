@@ -109,7 +109,7 @@ def decide_question_for(mode, f, n_imgs):
         if len(labels) < 2:
             raise NanoodleError("add at least two labels to choose from (one per line)", code="missing-input")
         if len(labels) > 255:
-            raise NanoodleError("too many labels — 255 at most", code="invalid-input")
+            raise NanoodleError("too many labels — 255 at most", code="invalid-setting")
         return {"type": "choice", "instructions": q, "criteria": {x: None for x in labels}}
     if mode == "score":
         raw = f.get("levels")
@@ -170,6 +170,7 @@ def decide_outputs(mode, ans, q, imgs, usage, model):
          "cost": cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
          "rows": []}
     probs = as_dict(ans.get("probabilities"))
+    stated = {"confidence": ans["confidence"]} if "confidence" in ans else {}
     first = imgs[0] if imgs else ""
     if mode == "pick":
         k = str(ans.get("choice") or "")
@@ -178,13 +179,13 @@ def decide_outputs(mode, ans, q, imgs, usage, model):
         except ValueError:
             idx = 1
         d["pick"] = idx
-        d["confidence"] = ans.get("confidence")
+        d.update(stated)
         d["rows"] = [{"label": "image %d" % (i + 1), "p": _num(probs.get(key)), "win": key == k}
                      for i, key in enumerate(q["criteria"])]
         return {"text": "image %d" % idx, "image": imgs[idx - 1] if 0 < idx <= len(imgs) else "",
                 "decision": d}
     if mode == "choose":
-        d["confidence"] = ans.get("confidence")
+        d.update(stated)
         d["rows"] = [{"label": key, "p": _num(probs.get(key)), "win": key == ans.get("choice")}
                      for key in q["criteria"]]
         return {"text": str(ans.get("choice") or ""), "image": first, "decision": d}
@@ -192,7 +193,7 @@ def decide_outputs(mode, ans, q, imgs, usage, model):
         sc = _num(ans.get("score")) + 1  # 1 = the first (worst) level
         d["score"] = sc
         d["levels"] = len(q["criteria"])
-        d["confidence"] = ans.get("confidence")
+        d.update(stated)
         top = 0
         for i in range(len(q["criteria"])):
             if _num(probs.get(str(i))) > _num(probs.get(str(top))):

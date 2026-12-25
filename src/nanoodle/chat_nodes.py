@@ -7,36 +7,50 @@ from .decide import DECIDE_ENDPOINT, DecideGateClosed, decide_image_limits, deci
 from .errors import NanoodleError
 from .fields import is_true, number_of
 from .graph import IMG_PORT_RE
-from .media import MEDIA_INLINE_MAX, MediaRef, as_url, is_data_url, make_data_url
+from .media import MediaRef, as_url, check_inline_clip, clip_type, is_data_url, make_data_url, sound_format
 from .models import FIXED_SAMPLING_MODELS
 from .steps import as_dict, media_ports, model_of, prompt_of, text_field
 from .unset import js_trim
 
 CHAT_ENDPOINT = "/api/v1/chat/completions"
-_AUDIO_FORMATS = {"mpeg": "mp3", "x-wav": "wav", "wave": "wav"}
 
 
-def _audio_part(url):
-    """Inline audio as an input_audio part: bare base64 and a format, never a link,
-    which the model would read as garbage audio in a paid request."""
-    if not is_data_url(url):
-        raise NanoodleError("audio input must be a data: or http(s) URL", code="invalid-input")
-    if len(url) > MEDIA_INLINE_MAX:
-        raise NanoodleError("audio clip is too large to inline (~4 MB send limit) — use a shorter clip",
-                            code="body-too-large")
-    head, _, data = url.partition(",")
-    subtype = re.match(r"data:[^;/]*/([^;]+)", head, re.I)
-    fmt = subtype[1].lower() if subtype else "wav"
-    return {"type": "input_audio", "input_audio": {"data": data, "format": _AUDIO_FORMATS.get(fmt, fmt)}}
-
-
-def audio_input(engine, source):
-    """The input_audio part for a sound; a hosted one is read, without credentials."""
+def _inlined(engine, source):
+    """A sound or clip as a data: URL. A hosted one is read, without credentials."""
     url = as_url(source)
-    if not is_data_url(url):
-        mime, data = engine.read_media(url)
-        url = make_data_url(data, mime)
-    return _audio_part(url)
+    if is_data_url(url):
+        return url
+    mime, data = engine.read_media(url)
+    return make_data_url(data, mime)
+
+
+def _audio_part(url, fmt):
+    """Bare base64 and a format, never a link, which the model would read as garbage audio in a paid request."""
+    return {"type": "input_audio", "input_audio": {"data": url.partition(",")[2], "format": fmt}}
+
+
+def _audio_input(engine, source):
+    url = _inlined(engine, source)
+    check_inline_clip(url, "audio")
+    return _audio_part(url, sound_format(url))
+
+
+def endpoint_audio(engine, source):
+    """The same part for a custom endpoint, whose limits only its owner knows."""
+    url = _inlined(engine, source)
+    return _audio_part(url, sound_format(url) or "wav")
+
+
+def _video_input(engine, source):
+    """The provider opens an https link itself. Any other clip goes inline, under its real type."""
+    url = as_url(source)
+    if not re.match("https:", url, re.I):
+        url = _inlined(engine, source)
+        check_inline_clip(url, "video")
+        mime = clip_type(url)
+        if url[5:5 + len(mime)].lower() != mime:
+            url = "data:%s;base64,%s" % (mime, url.partition(",")[2])
+    return {"type": "video_url", "video_url": {"url": url}}
 
 
 def _image_part(url):
@@ -80,7 +94,9 @@ def run_llm(engine, node, inp, on_cost):
     prompt = prompt_of(node, "no prompt")
     parts = [_image_part(engine.fit_image(node, url)) for url in media_ports(inp, IMG_PORT_RE)]
     if inp.get("audio"):
-        parts.append(audio_input(engine, inp["audio"]))
+        parts.append(_audio_input(engine, inp["audio"]))
+    if inp.get("video"):
+        parts.append(_video_input(engine, inp["video"]))
     system = js_trim(text_field(node, "system"))
     messages = [{"role": "system", "content": system}] if system else []
     messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})
@@ -106,10 +122,11 @@ def run_vision(engine, node, inp, on_cost):
 
 
 def decide_limits(catalog, model_id):
-    """What the catalog says about a decision model's images. A row without
-    decision_input (the short model list) says nothing, which is not "text only"."""
-    row = as_dict(as_dict(catalog_item(catalog, "chat", model_id)).get("decision_input"))
-    return decide_image_limits(row, bool(row))
+    """What the catalog says about a decision model's images, under decision or else under chat. A row
+    without decision_input (the short model list) says nothing, which is not "text only"."""
+    rows = [as_dict(catalog_item(catalog, kind, model_id)).get("decision_input") for kind in ("decision", "chat")]
+    stated = next((row for row in rows if isinstance(row, dict)), None)
+    return decide_image_limits(stated, stated is not None)
 
 
 def run_decide(engine, node, inp, on_cost):

@@ -127,7 +127,8 @@ class CatalogTest(JobTest):
                 ("vedit", [("vupload", "https://host/in.mp4", "video"), ("upload", photo, "keyframe")],
                  {"video": [{"id": "m"}]}, "keyframes"),
                 ("model3d", [("upload", photo, "image"), ("upload", photo, "image2")], None, "images"),
-                ("model3d", [("upload", photo, "image"), ("mupload", mesh, "model")], None, "model_url")):
+                ("model3d", [("upload", photo, "image"), ("mupload", mesh, "model")],
+                 {"model3d": [{"id": "m", "modalities": ["image"]}]}, "model_url")):
             with self.subTest(type=node_type, gone=gone):
                 self.finishes({"kind": "3d", "video": {"url": "https://cdn/x"}} if node_type == "model3d" else None)
                 result = self.step({"id": "v", "type": node_type, "fields": {"model": "m", "prompt": "p"}},

@@ -127,6 +127,28 @@ class OtherEstimateTest(unittest.TestCase):
         self.assertGreater(pick.usd, 0)
         self.assertAlmostEqual(pick.usd, yes.usd * 2)
 
+    def test_a_decide_model_is_found_under_decision_and_a_retired_one_as_its_successor(self):
+        catalogs = {"decision": [{"id": "perplexity/pplx-decider-v1.2", "pricing": {"prompt": 0.04, "completion": 0}}],
+                    "chat": [{"id": "perplexity/pplx-decider-v1.2", "pricing": {"prompt": 5, "completion": 0}}]}
+        for ntype in ("decide", "decide-branch"):
+            est = estimate_graph_cost({"nodes": [
+                {"id": "d", "type": ntype, "fields": {"model": "perplexity/pplx-decider-v1.1-27b", "mode": "yesno"}},
+            ]}, catalogs)
+            self.assertEqual([(i["model"], i["kind"], i["basis"]) for i in est.items],
+                             [("perplexity/pplx-decider-v1.2", "decision", "catalog")])
+            self.assertTrue(0 < est.usd < 0.001, est.usd)
+
+    def test_a_sound_or_a_clip_wired_into_an_llm_is_a_guess(self):
+        catalogs = {"chat": [{"id": "m", "pricing": {"prompt": 1, "completion": 1, "video": 5}}]}
+        for port, unpriced in (("audio", 1), ("video", 1), ("prompt", 0)):
+            graph = {"nodes": [{"id": "f", "type": "text", "fields": {}},
+                               {"id": "n", "type": "llm", "fields": {"model": "m", "prompt": "p"}}],
+                     "links": [{"from": {"node": "f", "port": "text"}, "to": {"node": "n", "port": port}}]}
+            self.assertEqual(estimate_graph_cost(graph, catalogs, strict=True).unpriced, unpriced, port)
+            if unpriced:
+                self.assertIn("a sound or a clip is billed by its length, which is not known",
+                              estimate_graph_cost(graph, catalogs).items[0]["guesses"])
+
     def test_image_is_exact_and_bool_is_not_a_price(self):
         catalogs = {"image": [{"id": "img", "pricing": {"per_image": {"1024x1024": 0.04}},
                                "supported_parameters": {"max_output_images": 4}}]}

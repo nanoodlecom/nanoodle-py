@@ -77,7 +77,7 @@ Hello — reader!
 | --- | --- | --- |
 | `api_key` | the variable `NANOGPT_API_KEY` | Provider key. `""` means no key, and the variable is not read. `None` reads it. |
 | `base_url` | `https://nano-gpt.com` | Provider address. The library does not read `NANOGPT_BASE_URL`; the command line does. |
-| `catalog` | none | `{"chat", "image", "video", "audio", "model3d"}`, lists of [models](SPEC-engine.md#catalogs). Never downloaded for you. |
+| `catalog` | none | `{"chat", "image", "video", "audio", "model3d", "decision"}`, lists of [models](SPEC-engine.md#catalogs). Never downloaded for you. |
 | `payment` | none | Function that gets an invoice, for [paying per run](https://github.com/nanoodlecom/nanoodle-py#no-account-at-all-pay-per-run-in-nano-x402). |
 | `timeouts` | `submit` 1800, `http` 120, `video` none, `audio` 300, `model3d` 1500 | Seconds. `submit` is for one request that can bill, `http` for a status check or download, the others for a whole job. `None` is no limit. `http` without `submit` covers both. |
 | `poll_intervals` | `video` and `model3d` 5, `audio` and `x402` 3 | Seconds between status checks. |

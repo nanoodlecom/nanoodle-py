@@ -15,7 +15,7 @@ from .fields import is_blank, timeout_ms
 from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, optional_node, topo_order,
                     unconditional_competing_input_issues, wire_problem)
 from .inputs import input_value, setting_value, tidy_fields
-from .iodef import INPUT_SPECS, InputResolver, SettingResolver
+from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .media import as_url, is_svg_url
 from .models import SVG_MODELS
 from .requirements import UPLOAD_FIELDS, check_step, check_tool, needed_tools
@@ -142,7 +142,7 @@ def _check_locked_inputs(node, wired):
         return
     for field, label, _kind, optional, _default in INPUT_SPECS.get(node.type, ()):
         if not optional and field not in wired and is_blank(node.fields.get(field)) and not (
-                node.type == "endpoint" and "text" in wired):
+                node.type == "endpoint" and not wired.isdisjoint(ENDPOINT_INPUTS)):
             raise NanoodleError("%s is empty" % label, code="missing-input")
 
 

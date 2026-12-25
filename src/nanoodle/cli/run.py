@@ -151,9 +151,9 @@ def _text_report(wf, result, saved):
         else:
             lines.append("%s: (no result)" % key)
     for node_id, ports in saved.extras.items():
-        for port, (_value, path) in ports.items():
-            if path:
-                lines.append("%s.%s: %s" % (node_id, port, path))
+        for port, (value, path) in ports.items():
+            shown = _shown_media(value, path) if isinstance(value, MediaRef) else value
+            lines.append("%s.%s: %s" % (node_id, port, shown))
     for node_id, ports in saved.step_files.items():
         for port, path in ports.items():
             if path:
@@ -248,7 +248,7 @@ def run_command(args):
             return 130 if stopped else 1
 
         saved = ResultSaver(wf, result, args.out or None, interrupts.seconds_left)
-        if default_out and args.out and any(isinstance(value, MediaRef) for value in result.outputs.values()):
+        if default_out and args.out and saved.files:
             say("saving media under ./%s (choose another folder with --out DIR)" % args.out)
         _save(saved, steps, interrupts)
         if interrupts.source and (failure is None or failure.code == "cancelled"):

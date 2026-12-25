@@ -14,6 +14,7 @@ from .fields import (color_of, is_blank, is_scalar, kind_name, number_of, shown,
                      wired_text)
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import MEDIA_INLINE_MAX, MediaRef, is_media_link, make_data_url, media_from_file
+from .models import current_model
 from .unset import js_string, js_trim
 
 MEDIA_KINDS = ("image", "audio", "video", "model3d")
@@ -174,7 +175,7 @@ def tidy_fields(node, wires):
                 node.fields[field] = None
                 continue
             text = text_of(value, "node %s: %s" % (node.id, field))
-            node.fields[field] = js_trim(text) if kind == "model" else text
+            node.fields[field] = current_model(node.type, text) if kind == "model" else text
         elif kind in _READERS:
             node.fields[field] = _READERS[kind][0](value)
 
@@ -200,7 +201,9 @@ def wired_field(node, field, value):
         if value is None:
             raise NanoodleError("%s expects %s, got %s" % (field, what, shown(text)), code="invalid-setting")
         return value
-    return js_trim(text) if kind in ("model", *MEDIA_KINDS) and text else text
+    if kind == "model" and text:
+        return current_model(node.type, text)
+    return js_trim(text) if kind in MEDIA_KINDS and text else text
 
 
 def wired_input(node, port, value):

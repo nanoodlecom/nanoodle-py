@@ -455,13 +455,16 @@ class EstimateFollowsSentTest(unittest.TestCase):
         wired = priced(n, three, [{"from": {"node": "u", "port": "image"}, "to": {"node": "n", "port": "image"}}], [src])
         self.assertIsNone(wired["strict"]["usd"])
         self.assertEqual(wired["loose"]["basis"], "guess")
-        # A wired mesh replaces a saved model_url only on a model that takes a mesh.
+        # A wired mesh replaces a saved model_url, except on a model that is known to take none.
         mesh_by = {"text:standard": 0.3, "image:standard": 0.6}
         cats = {"model3d": [
             {"id": "m/gen", "modalities": ["image", "text"],
              "pricing": {"per_run": 0.6, "per_run_by_variant": mesh_by, "default_variant": "image:standard"}},
             {"id": "m/rig", "modalities": ["3d"],
              "pricing": {"per_run": 0.6, "per_run_by_variant": mesh_by, "default_variant": "image:standard"}},
+            {"id": "m/unsaid",
+             "pricing": {"per_run": 0.6, "per_run_by_variant": mesh_by, "default_variant": "image:standard"}},
+            {"id": "m/flat", "pricing": {"per_run": 0.6}},
         ]}
         mesh = {"id": "u", "type": "mupload", "fields": {}}
         mesh_link = [{"from": {"node": "u", "port": "model"}, "to": {"node": "n", "port": "model"}}]
@@ -475,6 +478,15 @@ class EstimateFollowsSentTest(unittest.TestCase):
         self.assertEqual(priced(m3("m/gen"), cats, mesh_link, [mesh])["loose"]["basis"], "guess")
         self.assertEqual(sent_body(m3("m/rig"), cats, {"model": wired_mesh})["model_url"], wired_mesh)
         self.loose_only(priced(m3("m/rig"), cats, mesh_link, [mesh]), 0.3)
+
+        # Without a word about meshes in the catalog it goes out too. Its price is
+        # known only when every input costs the same.
+        def bare(model):
+            return {"id": "n", "type": "model3d", "fields": {"model": model, "prompt": "a chair"}}
+        self.assertEqual(sent_body(bare("m/unsaid"), cats, {"model": wired_mesh})["model_url"], wired_mesh)
+        self.assertIsNone(priced(bare("m/unsaid"), cats, mesh_link, [mesh])["strict"]["usd"])
+        self.near(priced(bare("m/unsaid"), cats)["strict"]["usd"], 0.3)
+        self.near(priced(bare("m/flat"), cats, mesh_link, [mesh])["strict"]["usd"], 0.6)
 
     def test_a_wire_into_a_priced_setting_replaces_the_saved_value_at_run_time(self):
         video = {"video": [{"id": "v/secs", "supported_parameters": {"parameters": {"duration": {"type": "integer"}}},
@@ -862,7 +874,8 @@ EVERY_CATS = {
     "model3d": [{"id": "m/one", "pricing": {"per_run": 0.2}}],
 }
 EVERY_MODELS = {
-    "llm": "c/chat", "vision": "c/chat", "decide": "c/chat", "image": "i/one", "edit": "i/one", "inpaint": "i/one",
+    "llm": "c/chat", "vision": "c/chat", "decide": "c/chat", "decide-branch": "c/chat",
+    "image": "i/one", "edit": "i/one", "inpaint": "i/one",
     "tvideo": "v/clip", "ivideo": "v/clip", "vedit": "v/clip", "lipsync": "v/clip", "music": "x/gen", "remix": "x/gen",
     "tts": "x/gen", "transcribe": "x/stt", "cleanvoice": "x/gen", "model3d": "m/one",
 }
@@ -901,7 +914,7 @@ class StrictFreeFormTest(unittest.TestCase):
                     self.assertEqual(p["loose"]["basis"], bare["loose"]["basis"], what)
                     self.near(p["loose"]["usd"], bare["loose"]["usd"], what)
                     checked += 1
-        self.assertEqual(checked, 16 * (2 * len(not_empty) + 2))
+        self.assertEqual(checked, len(EVERY_MODELS) * (2 * len(not_empty) + 2))
 
     def test_an_empty_model_opts_or_extra_json_leaves_the_strict_price_standing_on_every_node_type(self):
         # Empty: None, False, "", a dict with no key or a list with no item; extraJson text that is blank or {} too.
@@ -919,7 +932,7 @@ class StrictFreeFormTest(unittest.TestCase):
                     self.assertEqual(p["strict"]["basis"], "catalog", "%s: %s" % (what, "; ".join(p["strict"]["guesses"])))
                     self.near(p["strict"]["usd"], bare["strict"]["usd"], what)
                     checked += 1
-        self.assertEqual(checked, 16 * 13)
+        self.assertEqual(checked, len(EVERY_MODELS) * 13)
 
     def test_strict_mode_leaves_unpriced_a_video_step_whose_model_opts_empties_its_own_lora(self):
         # MiniMax H3 with a LoRA row: an empty lora_url_1 in modelOpts goes out as written.

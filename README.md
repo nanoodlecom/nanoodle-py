@@ -115,7 +115,7 @@ nanoodle-py run poster.noodle-graph.json --input "Idea=A ramen shop on a rainy n
 | `--input KEY=VALUE` | Set an input. `KEY=@FILE` reads a file. |
 | `--set KEY=VALUE` | Change a setting, such as `n3.model=flux-pro`. |
 | `--out DIR` | Where files go. Default `./noodle-out`. Nothing is ever overwritten. |
-| `--save-step ID` | Also keep the result of a step in the middle. |
+| `--save-step ID` | Also keep the results of a step in the middle. |
 | `--json` | Print one JSON report. Without `--out` it saves no outputs and gives each file in `url`. |
 | `--env-file FILE` | Read `NANOGPT_API_KEY` from a `.env` file. |
 | `--timeout-ms N` | Stop after this many milliseconds. `--timeout` is in seconds. |
@@ -164,7 +164,7 @@ nanoodle-py run film.json --catalog video-models.json --out ./film
 ```
 
 In code, pass `catalog={"video": models["data"]}` to `Workflow.load`, where `models` is
-the parsed file. Lists for chat, image, audio and 3D models
+the parsed file. Lists for chat, image, audio, 3D and decision models
 [work too](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#catalogs).
 
 ### Load an editor link
@@ -196,7 +196,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 |---|---|
 | local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, lettering, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
-| NanoGPT | llm (incl. vision + audio input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
+| NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
 
 **composite** (several pictures into one) and **depthshift** (a picture with a depth map
 into a moving video) are local too. They need no key.
