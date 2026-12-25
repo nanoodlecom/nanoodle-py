@@ -263,7 +263,8 @@ def temp_in(folder):
     """The environment for a Chromium that keeps its temporary files in ``folder``. Chrome makes a folder for its
     lock among them and leaves it there when it is killed, so it goes with ``folder``. With a longer path Chrome
     does not start: a socket's has 107 characters at most on Linux and 103 on macOS."""
-    return {"TMPDIR": folder} if len(folder + "/org.chromium.Chromium.XXXXXX/SingletonSocket") <= 103 else {}
+    longest = 103 if sys.platform == "darwin" else 107
+    return {"TMPDIR": folder} if len(folder + "/org.chromium.Chromium.XXXXXX/SingletonSocket") <= longest else {}
 
 
 @contextlib.contextmanager

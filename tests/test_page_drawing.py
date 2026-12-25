@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nanoodle import NanoodleError, RunError, Workflow
-from nanoodle.chromium import main_process, open_page
+from nanoodle.chromium import main_process, open_page, temp_in
 from nanoodle.engine import Engine
 from nanoodle.media import make_data_url
 from nanoodle.page_drawing import ASSETS, NO_WORDS, TOO_MANY_LETTERS, check_words, draw_texture
@@ -203,6 +204,25 @@ class EqualRecipesTest(unittest.TestCase):
             waiting.join(10)
         self.assertEqual(answers, {"first": "stopped", "waiting": "picture"})
         self.assertEqual(drawn.call_count, 2)
+
+
+@unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name == "posix", "sockets with a path")
+class LockFolderTest(unittest.TestCase):
+    def test_chromium_keeps_its_lock_in_the_folder_of_the_step_when_the_path_of_a_socket_can_be_that_long(self):
+        def fits(folder):
+            lock = Path(folder, "org.chromium.Chromium.XXXXXX")
+            lock.mkdir(parents=True)
+            with socket.socket(socket.AF_UNIX) as end:
+                try:
+                    end.bind(str(lock / "SingletonSocket"))
+                except OSError:
+                    return False
+            return True
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            for length in range(50, 70):
+                folder = root + "/" + "x" * (length - len(root) - 1)
+                with self.subTest(length):
+                    self.assertEqual(temp_in(folder), {"TMPDIR": folder} if fits(folder) else {})
 
 
 class ExitTest(unittest.TestCase):
