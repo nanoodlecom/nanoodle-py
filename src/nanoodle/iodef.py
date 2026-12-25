@@ -691,9 +691,9 @@ class InputResolver(object):
                  for n in self._graph.nodes.values() if locked_node(n)}
         if not nodes:
             return None
-        unlocked = Graph(nodes, [l for l in self._graph.links if l.to_node in nodes], [])
+        unlocked, unlisted = Graph(nodes, [l for l in self._graph.links if l.to_node in nodes], []), []
         try:
-            return InputResolver(derive_inputs(unlocked), unlocked).resolve(key)
+            return InputResolver(derive_inputs(unlocked, unlisted=unlisted), unlocked, unlisted).resolve(key)
         except NanoodleError:
             return None
 

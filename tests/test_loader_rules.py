@@ -100,6 +100,13 @@ class InterfaceTest(unittest.TestCase):
             wf.run(settings={"l.temperature": 1})
         self.assertEqual(ctx.exception.code, "locked")
 
+    def test_the_picture_of_a_locked_3d_step_is_locked_although_it_is_not_listed(self):
+        wf = Workflow.from_dict({"nodes": [
+            {"id": "m", "type": "model3d", "fields": {"model": "tripo", "prompt": "p", "locked": True}}]}, api_key="k")
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run({"m.image": "https://example.com/a.png"})
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("locked", "m"))
+
 
 if __name__ == "__main__":
     unittest.main()
