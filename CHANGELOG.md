@@ -56,7 +56,8 @@
 - An optional Text step that is left empty no longer blanks the field it is wired to.
 - **When a wire names another model for an LLM, Image, Edit or Inpaint step, settings that this model does not have are left out.** Its size and aspect are held to the lists of the new model, and an effort that it does not list is left to it.
 - **A link to your own computer or network is opened for a step at NanoGPT, which gets the file itself**, when you put it into an input step, or when it comes from a custom endpoint that is on your computer or network too. When the file cannot be read, the step stops before it is paid for. Such a link from any other custom endpoint is never opened: a graph from a stranger could otherwise read a camera or a server on your network.
-- A graph in which two wires always compete for one input is refused before anything is paid.
+- A graph in which two wires always compete for one input is refused before anything is paid, also when a branching Decide is one of them and no answer leaves a single wire.
+- A list that is saved as the picked option of a Choice stops the run before anything is paid.
 - Speech sends its `language` without a catalog too, to the model families that are known to take one. The `ar` that the editor used to fill in for HeyGen still stays out unless somebody picked it. `auto` goes out to a model that lists it and has another default.
 - **With a catalog, a LoRA goes only to a video model that lists one**, and a `reasoningEffort` only to a model that reasons, as in the editor.
 - **A song model that needs lyrics and has none stops the run before it starts**: Mureka Generate Song and Yue2, in Music and Remix. The provider used to refuse the request, after the steps before it were paid.
@@ -73,6 +74,7 @@
 - A wired number of pictures outside 1 to 48 is refused by `vframes` with `invalid-setting`, like a saved one. It used to be moved into those limits.
 
 ### Fixed
+- **A link to a file of your NanoGPT account that a custom endpoint returns is never opened with your key**, also when it goes through an Image, Audio, Video or 3D input. 0.10.1 opened it there.
 - **A playlist (HLS, DASH or ffconcat) in place of a video, sound or picture is refused with `media-failed`** before ffmpeg sees it, in every local media step. ffmpeg opens the files and addresses that such a list names, also on the local network. A file that calls itself AviSynth is no longer handed to ffmpeg under that name, because it is a script.
 - `trim` and `extractaudio` leave the samples of a 16-bit WAV as they are. Each pass used to make them a trace quieter.
 - **A picture that is made much smaller keeps its thin lines, and a cut-out gets no dark line at its edge.** Every pixel now counts in `resize`, `composite` and `inpaint`, and colors count by their opacity there and in `decide`. The pixels of such a picture differ from those of 0.10.
@@ -100,6 +102,7 @@
 - **The estimate of a video step follows its `num_samples`**, and the `fps` that goes out for a blank one.
 - Reference pictures of a video are made smaller when the request would be too large. The step was refused before.
 - **3D files whose link does not say what they are, such as NanoGPT's own links, reach the right output.** Before, a depth map or a mesh could be left out without a word.
+- **A 3D file from your computer works with the Meshy models.** They refused it, because the request named its type.
 - A file of a 3D model that cannot be downloaded no longer costs you the others. A step that needs it stops before it is paid for.
 - Signed links to finished files are used as they are, without your key, and without a download when it is known what they are.
 - `render3d` and `slice-3d` say what kind of file they were given and which kinds they open, and say when the file behind a link cannot be read.
@@ -110,8 +113,13 @@
 - `edit` and `inpaint` run without a prompt on models that take none, such as background removers.
 - Google and Bria virtual try-on and Bria product holding are refused before payment when one of their two pictures is missing.
 - When a custom endpoint returns another kind of result than a step is wired to, the step no longer runs, and is not paid for, on its saved prompt.
-- A data URL written by hand may hold a bare percent sign, such as `width="50%"` in an SVG.
+- A data URL written by hand may hold a bare percent sign, such as `width="50%"` in an SVG, and its base64 may leave out the `=` at the end.
+- `settings={"n3.duration": 5}` sends the same as `"5"`, for a setting with a list of choices such as `duration` or `size`. The number itself used to go out.
+- White space around texts, names and keys is what nanoodle-js takes for it. An invisible byte-order mark counts, some rare control characters do not.
+- A setting that holds only spaces, below a wire that brings nothing, is read as without that wire.
+- A number that is saved as the model of a 3D step no longer breaks `wf.inputs`.
 - **The estimate no longer gives a fixed price for an avatar or a video edit whose length nobody states.** It took the default length of the list, often 5 seconds or 1, also with `strict`. A video edit is a guess too when its size follows the source clip, the model does not list the length of the clip, the clip and the sound for its lips differ in length, or it is billed by the frame. So is a model that bills references by tokens.
+- The estimate counts the characters of a text as nanoodle-js does. An emoji counts as two.
 - Transcribe and Clean voice are priced by the length of the recording when the step before has a `duration`. Without one the price is a guess, and with `strict` it is `unpriced`. It was always one minute or 30 seconds.
 - **With `strict` the estimate trusts the length of the step before only when that step surely makes it**: an upload, a `render3d`, or a step that sends the length to a model that takes one. It used to call a price certain that followed a length nobody sent, a wired one, or the one saved in an avatar.
 - Clean voice with a sound and a clip wired is priced by the sound, which is what it sends.

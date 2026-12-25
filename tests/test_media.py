@@ -134,6 +134,8 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual((mime, data), ("audio/wav", b"\x01\x02"))
         mime, data = parse_data_url("data:text/plain,hello%20world")
         self.assertEqual((mime, data), ("text/plain", b"hello world"))
+        self.assertEqual([parse_data_url("data:text/plain;base64," + text)[1] for text in ("aGk", "aGk=", "aGk==")],
+                         [b"hi"] * 3, "the padding may be left out")
 
     def test_parse_data_url_errors(self):
         with self.assertRaises(NanoodleError):

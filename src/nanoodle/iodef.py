@@ -9,9 +9,9 @@ from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
 from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
-                    topo_order, wired_frames_floor)
+                    own_name, topo_order, wired_frames_floor)
 from .steps import sound_ports
-from .unset import js_string, js_trim
+from .unset import folded, js_string, js_trim
 
 # What a custom endpoint can work with in place of a prompt, when a wire brings it.
 ENDPOINT_INPUTS = ("text", "image", "audio", "video")
@@ -319,7 +319,7 @@ def derive_inputs(graph, catalog=None, unlisted=None):
         if locked_node(node):
             continue
         fed = lambda port: wires.fed(node.id, port)  # noqa: E731
-        name = (str(node.name).strip() or None) if node.name else None
+        name = own_name(node)
         author_optional = optional_node(node)
         if node.type == "inpaint":
             if not fed("prompt"):
@@ -431,7 +431,7 @@ def _assign_input_keys(inputs, links):
 
 
 def _reserve_key(reserved, key, owner):
-    key = _norm(key)
+    key = folded(key)
     # If multiple canonical addresses fold to the same key, no friendly
     # alias should claim it. The exact canonical spellings remain useful.
     reserved[key] = owner if reserved.get(key, owner) == owner else None
@@ -462,10 +462,10 @@ def _key_allocator(reserved):
         def candidate(n):
             return base if n == 1 else f"{base} {n}"
         # Names that normalize alike for every suffix share one memo.
-        family = (_norm(base), _norm(candidate(2)))
+        family = (folded(base), folded(candidate(2)))
         suffix = next_suffix.get(family, 1)
         while True:
-            norm = _norm(candidate(suffix))
+            norm = folded(candidate(suffix))
             if norm not in used and norm not in reserved:
                 break
             suffix += 1
@@ -483,10 +483,10 @@ def _key_allocator(reserved):
                 if (len(tail) <= len(str(suffix)) and re.fullmatch(r"[1-9][0-9]*", tail)
                         and int(tail) >= 2):
                     n = int(tail)
-            if n is not None and n < suffix and _norm(candidate(n)) == key:
+            if n is not None and n < suffix and folded(candidate(n)) == key:
                 suffix = n
         key = candidate(suffix)
-        used.add(_norm(key))
+        used.add(folded(key))
         return key
 
     return allocate
@@ -534,7 +534,7 @@ def derive_settings(graph):
     out = []
     wires = WireIndex(graph.links)
     for node in graph.nodes.values():
-        name = (str(node.name).strip() or None) if node.name else None
+        name = own_name(node)
         locked = locked_node(node)
         rows = list(SETTING_SPECS.get(node.type, ()))
         if node.type == "mixaudio":
@@ -563,10 +563,6 @@ def derive_settings(graph):
     return out
 
 
-def _norm(s):
-    return str(s).strip().lower()
-
-
 def _ambiguous(what, key, addresses):
     return NanoodleError("%s name %r is ambiguous — use one of: %s" % (what, key, ", ".join(addresses)),
                          code="ambiguous-name")
@@ -576,7 +572,7 @@ def _index(items, *keys):
     """Normalized key -> the items it names, each once, in item order."""
     out = {}
     for item in items:
-        for name in {_norm(k(item)) for k in keys}:
+        for name in {folded(k(item)) for k in keys}:
             out.setdefault(name, []).append(item)
     return out
 
@@ -597,10 +593,10 @@ def _by_address(specs, links):
     """Normalized "nodeId.field" -> {node id: spec or _Wired}."""
     out = {}
     for s in specs:
-        out.setdefault(_norm(f"{s.node_id}.{s.field}"), {})[s.node_id] = s
+        out.setdefault(folded(f"{s.node_id}.{s.field}"), {})[s.node_id] = s
     for l in links:
         if l.to_node is not None:
-            out.setdefault(_norm(f"{l.to_node}.{l.to_port}"), {})[l.to_node] = _Wired(l.to_node, l.to_port)
+            out.setdefault(folded(f"{l.to_node}.{l.to_port}"), {})[l.to_node] = _Wired(l.to_node, l.to_port)
     return out
 
 
@@ -638,8 +634,8 @@ class InputResolver(object):
                         for specs in (inputs, unlisted) for attr in ("label", "field")]
 
     def resolve(self, key):
-        spelling = str(key).strip()
-        k = _norm(key)
+        spelling = js_trim(str(key))
+        k = folded(key)
         if not k:
             raise NanoodleError("empty input name", code="unknown-input")
         # 1. assigned key (unique modulo case; suffixed keys like "Text 2" live here)
@@ -715,16 +711,16 @@ class SettingResolver(object):
         self._settings = settings
         self._graph = graph
         self._addresses = _by_address(settings, graph.links)
-        nodes = {nid: _norm(display_name(n)) for nid, n in graph.nodes.items()}
+        nodes = {nid: folded(display_name(n)) for nid, n in graph.nodes.items()}
         self._friendly = {}
         for s in settings:
-            self._friendly.setdefault((nodes[s.node_id], _norm(s.field)), []).append(s)
-        self._friendly_wired = {(nodes[l.to_node], _norm(l.to_port)): _Wired(l.to_node, l.to_port)
+            self._friendly.setdefault((nodes[s.node_id], folded(s.field)), []).append(s)
+        self._friendly_wired = {(nodes[l.to_node], folded(l.to_port)): _Wired(l.to_node, l.to_port)
                                 for l in graph.links if l.to_node in nodes}
         self._labels = _index(settings, lambda s: s.field, lambda s: s.label)
 
     def resolve(self, key):
-        spelling = str(key).strip()
+        spelling = js_trim(str(key))
         k = spelling.lower()
         if k in self._addresses:
             # A wired address still owns its key, even though it isn't advertised.

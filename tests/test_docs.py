@@ -257,8 +257,9 @@ class StepTypesTest(DocsTest):
                 self.assertEqual(node["runs"], "network" if rule.get("network") else
                                  {"comment": "never", "endpoint": "endpoint"}.get(kind, "local"))
                 self.assertEqual(set(node["inputPorts"]) - set(node["unsupportedInputPorts"]), ports)
-                self.assertEqual({p.replace(r"\d", "[0-9]") for p in node["inputPortFamilies"]},
-                                 {p.pattern.replace(r"\d", "[0-9]") for p in rule.get("dynamic", ())})
+                # In Python \d takes digits of every script, and $ a line break behind the port.
+                self.assertEqual({p.replace(r"\d", "[0-9]").replace("$", r"\Z") for p in node["inputPortFamilies"]},
+                                 {p.pattern for p in rule.get("dynamic", ())})
                 self.assertEqual([(o["name"], o["type"]) for o in node["outputs"]], rule["outputs"])
                 self.assertEqual(set(node["extraOutputPorts"]), set(rule.get("extra_source_ports", ())))
                 self.assertEqual(set(node["wireableFields"]) - {"timeoutMs"}, fields)

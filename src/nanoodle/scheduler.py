@@ -28,6 +28,7 @@ from .prompt_caps import learn_prompt_cap, with_fitted_prompt
 from .quiet_wires import without_quiet_wires
 from .result import NodeRun, RunResult, main_port
 from .steps import model_of
+from .unset import folded
 from .wired_media import WiredMedia
 from .wired_model import fit_wired_model
 
@@ -695,7 +696,7 @@ class GraphRun(object):
                     main_port(self.graph.node(spec.node_id), run.out or {}))
             elif run.gated_by:      # a gate said no: not a failure, just no value
                 gate = self._name(run.gated_by)
-                gated_outputs[spec.key.strip().lower()] = gated_outputs[spec.node_id.strip().lower()] = gate
+                gated_outputs[folded(spec.key)] = gated_outputs[folded(spec.node_id)] = gate
             elif run.skip_reason == "error":
                 skipped.append(spec)
             elif run.skip_reason != "branch":

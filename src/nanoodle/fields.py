@@ -11,7 +11,7 @@ import re
 
 from .errors import NanoodleError
 from .media import MediaRef
-from .unset import js_number, js_string, js_trim
+from .unset import js_number, js_string, js_trim, js_truthy
 
 # The longest timer a JavaScript run accepts, kept so one graph works in both.
 MAX_TIMEOUT_MS = 2147483647
@@ -169,7 +169,7 @@ def number_within(fields, key, default, low, high, integer=False):
 
 def choice_options(value):
     """The options of a Choice step: its non-empty lines, trimmed."""
-    lines = js_string(value).split("\n") if value is not None and is_scalar(value) else ()
+    lines = js_string(value).split("\n") if js_truthy(value) and is_scalar(value) else ()
     return [line for line in map(js_trim, lines) if line]
 
 

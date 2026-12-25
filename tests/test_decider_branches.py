@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from nanoodle import RunError
+from nanoodle import NanoodleError, RunError
 from tests._util import MockedTest
 from tests.harness import chat_response
 from tests.test_decide import decision
@@ -65,6 +65,20 @@ class BranchTest(MockedTest):
         self.assertAlmostEqual(result.cost_usd, 0.001)
         self.assertEqual(len(self.mock.requests_to("/api/v1/decisions")), 2)
         self.assertEqual(self.mock.requests_to("/api/v1/chat/completions"), [])
+
+    def test_a_join_that_no_answer_mends_is_refused_before_the_decide_is_paid(self):
+        wf = self.wf_dict({"nodes": [
+            {"id": "route", "type": "decide-branch", "fields": {"model": "m", "question": "Use yes?"}},
+            {"id": "text", "type": "text", "fields": {"text": "a prompt"}},
+            {"id": "sink", "type": "llm", "fields": {"model": "m"}},
+        ], "links": [
+            {"from": {"node": "route", "port": "yes"}, "to": {"node": "sink", "port": "prompt"}},
+            {"from": {"node": "text", "port": "text"}, "to": {"node": "sink", "port": "prompt"}},
+        ]})
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run()
+        self.assertEqual(ctx.exception.code, "competing-input-wires")
+        self.assertEqual(self.mock.requests, [])
 
     def test_conditional_graph_and_retry(self):
         graph = json.loads(FIXTURE.read_text())

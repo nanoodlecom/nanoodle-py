@@ -58,6 +58,7 @@ from .model_settings import audio_settings, image_settings, video_settings
 from .models import SONG_COUNT_RE, audio_dropped_keys, current_model
 from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _probed, _quietly, _tier_entry,
                            _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
+from .prompt_caps import utf16_len
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
@@ -234,7 +235,7 @@ def _text_len(v):
     """``(v || "").length``: the length of text or a list; None for a value that has none."""
     if not _truthy(v):
         return 0
-    return len(v) if isinstance(v, (str, list)) else None
+    return utf16_len(v) if isinstance(v, str) else len(v) if isinstance(v, list) else None
 
 
 def _opts(fields):
@@ -245,8 +246,8 @@ def _fields(node):
     if node is None:
         return {}
     if isinstance(node, dict):
-        return node.get("fields") or {}
-    return getattr(node, "fields", None) or {}
+        return _dict(node.get("fields"))
+    return _dict(getattr(node, "fields", None))
 
 
 def _ntype(node):
@@ -273,10 +274,7 @@ def _nodes(graph):
 def _links(graph):
     if graph is None:
         return []
-    if isinstance(graph, Graph):
-        links = graph.valid_links()
-    else:
-        links = graph.get("links") if isinstance(graph, dict) else getattr(graph, "links", None)
+    links = graph.get("links") if isinstance(graph, dict) else getattr(graph, "links", None)
     out = []
     for link in links or []:
         if isinstance(link, dict):

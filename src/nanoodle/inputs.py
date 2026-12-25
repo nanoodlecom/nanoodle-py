@@ -12,6 +12,7 @@ import re
 from .errors import NanoodleError
 from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
                      strict_json, text_of, timeout_ms, wired_text)
+from .graph import is_field_wire
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import MEDIA_INLINE_MAX, MediaRef, kind_of_file, make_data_url, media_from_file, request_too_large
 from .models import current_model
@@ -154,8 +155,10 @@ def setting_value(spec, value, stored):
 
     if isinstance(value, (dict, list, tuple, set, bytes, bytearray, MediaRef)):
         raise refuse("expects a single value — got %s", kind_name(value))
-    if is_blank(value) or value == stored:
+    if is_blank(value):
         return value
+    if js_trim(js_string(value)) == js_trim(js_string("" if stored is None else stored)):
+        return js_string(value)
     if spec.kind == "boolean":
         word = known_word(BOOLEAN_WORDS, value)
         if word in ("true", "false"):
@@ -192,6 +195,7 @@ def tidy_fields(node, wires):
     object where text belongs is refused, or counts as not set under a wire. The stored
     value is what is left when such a wire brings nothing.
     """
+    wired = {link.to_port for link in wires.inbound(node.id) if is_field_wire(node, link)}
     for field, value in list(node.fields.items()):
         kind, words = _FIELD_KINDS.get((node.type, field)), _FIELD_WORDS.get((node.type, field))
         if value is None or kind is None:
@@ -199,7 +203,7 @@ def tidy_fields(node, wires):
         if words:
             node.fields[field] = known_word(words, value)
         elif kind in _TEXT_KINDS:
-            if not is_scalar(value) and wires.fed(node.id, field):
+            if not is_scalar(value) and field in wired:
                 node.fields[field] = None
                 continue
             text = text_of(value, "node %s: %s" % (node.id, field))

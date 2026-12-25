@@ -138,6 +138,18 @@ class OtherEstimateTest(unittest.TestCase):
                              [("perplexity/pplx-decider-v1.2", "decision", "catalog")])
             self.assertTrue(0 < est.usd < 0.001, est.usd)
 
+    def test_fields_that_are_no_object_hold_nothing(self):
+        nodes = [{"id": "a", "type": ntype, "fields": fields} for ntype in ("text", "llm") for fields in ("x", 7, ["model"], None)]
+        for node in nodes:
+            with self.subTest(node=node):
+                self.assertEqual(estimate_graph_cost({"nodes": [node]}, {"chat": []}).usd, 0)
+
+    def test_text_has_the_length_that_the_provider_counts(self):
+        catalogs = {"chat": [{"id": "m", "pricing": {"prompt": 1, "completion": 0}}]}
+        emoji, letters = (estimate_graph_cost({"nodes": [
+            {"id": "n", "type": "llm", "fields": {"model": "m", "prompt": text * 4000}}]}, catalogs) for text in ("\U0001f600", "ab"))
+        self.assertAlmostEqual(emoji.usd, letters.usd)
+
     def test_a_sound_or_a_clip_wired_into_an_llm_is_a_guess(self):
         catalogs = {"chat": [{"id": "m", "pricing": {"prompt": 1, "completion": 1, "video": 5}}]}
         for port, unpriced in (("audio", 1), ("video", 1), ("prompt", 0)):

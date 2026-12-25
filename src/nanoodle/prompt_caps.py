@@ -38,6 +38,8 @@ import re
 from collections.abc import Mapping
 from typing import Any, Optional
 
+from .unset import js_trim
+
 # Character caps by model id. Mirrors nanoodle-js PROMPT_CAPS verbatim.
 PROMPT_CAPS = {
     "generated": "2026-07-26",
@@ -168,23 +170,6 @@ def prompt_cap(node: Any, catalog: Optional[Mapping[str, list]] = None, learned:
 
 _HIGH, _LOW = 0xD800, 0xDC00
 
-# JavaScript String#trim removes WhiteSpace + LineTerminator. That set is NOT Python's
-# str.strip() default: Python also strips U+001C..U+001F and U+0085, and does not strip
-# U+FEFF. Spell it out so a trimmed prompt is byte-identical in both languages.
-_JS_WS = (
-    "\t\n\v\f\r "                 # TAB LF VT FF CR SP
-    "\u00a0\u1680"                       # NBSP, OGHAM SPACE MARK
-    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
-    "\u2028\u2029"                       # LINE / PARAGRAPH SEPARATOR
-    "\u202f\u205f\u3000"                 # NARROW NBSP, MEDIUM MATH SPACE, IDEOGRAPHIC SP
-    "\ufeff"                             # ZWNBSP - JS trims it, Python str.strip() does not
-)
-
-
-def _js_trim(s):
-    """s.trim() as JavaScript defines it."""
-    return s.strip(_JS_WS)
-
 
 def utf16_len(s):
     """Length in UTF-16 code units — what nanoodle-js and the API route count."""
@@ -247,9 +232,9 @@ def fit_prompt_text(s: Optional[str], cap: int) -> str:
     floor = int(cap * 0.7)
     sent = max(head.rfind(". "), head.rfind("! "), head.rfind("? "), head.rfind("\n"))
     if sent >= floor:
-        return _from_units(_js_trim(head[:sent + 1]))
+        return _from_units(js_trim(head[:sent + 1]))
     word = head.rfind(" ")
-    return _from_units(_js_trim(head[:word] if word >= floor else head))
+    return _from_units(js_trim(head[:word] if word >= floor else head))
 
 
 def with_fitted_prompt(node, fields, catalog=None, learned=None):

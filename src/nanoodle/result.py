@@ -4,6 +4,7 @@ from typing import Any, Optional
 
 from .endpoint import endpoint_out_port
 from .errors import GatedOutputError
+from .unset import folded
 
 
 def main_port(node, out):
@@ -101,9 +102,9 @@ class RunResult(object):
     def __getitem__(self, key: str) -> Any:
         if key in self.outputs:
             return self.outputs[key]
-        normalized = str(key).strip().lower()
+        normalized = folded(key)
         for k in self.outputs:
-            if str(k).strip().lower() == normalized:
+            if folded(k) == normalized:
                 return self.outputs[k]
         gate = self._gated_outputs.get(normalized)
         if gate is not None:

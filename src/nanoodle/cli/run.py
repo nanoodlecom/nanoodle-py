@@ -8,6 +8,7 @@ import warnings
 from .. import MediaRef, NanoodleError, RunError
 from ..fields import round_half_up
 from ..graph import output_ports
+from ..unset import folded
 from .load import load_workflow
 from .report import cli_message, print_json, put, refused_report, run_report, say
 from .save import DEFAULT_OUT, ResultSaver, check_out_dir, select_steps
@@ -165,8 +166,8 @@ def _text_report(wf, result, saved):
                     lines.append("%s_frame%d: %s" % (key, number, path))
         elif value is not None:
             lines.append("%s:\n%s" % (key, value))
-        elif key.strip().lower() in result._gated_outputs:
-            lines.append("%s: (skipped — the gate %r answered no)" % (key, result._gated_outputs[key.strip().lower()]))
+        elif folded(key) in result._gated_outputs:
+            lines.append("%s: (skipped — the gate %r answered no)" % (key, result._gated_outputs[folded(key)]))
         else:
             lines.append("%s: (no result)" % key)
     for node_id, ports in saved.extras.items():
