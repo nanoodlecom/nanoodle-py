@@ -558,7 +558,7 @@ class ClosedPageTest(unittest.TestCase):
             time.sleep(3)
             files.extend(path.name for path in Path(folder).rglob("*") if path.is_file() and path.stat().st_size == 3_000_000)
             return ""
-        with tempfile.TemporaryDirectory(prefix="nn-", dir="/tmp") as folder, patch.dict(os.environ, TMPDIR=folder):
+        with tempfile.TemporaryDirectory(prefix="nn-", dir="/tmp") as folder, patch("tempfile.tempdir", folder):
             step = Played(loop, look)
         self.assertIn("asked", step.error)
         self.assertEqual((len(step.chats), files), (1, []))

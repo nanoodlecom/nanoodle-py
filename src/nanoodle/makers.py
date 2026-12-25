@@ -423,15 +423,13 @@ class _Step(object):
                 % (json.dumps(_GAME), json.dumps(method), json.dumps(args)))
         async with self.slots:
             profile = None
-
-            async def play():
-                while (found := await evaluate(call)) == "loading":
-                    await asyncio.sleep(0.02)
-                return found
             try:
-                profile = await asyncio.wait_for(browser.new_profile(), _PLAY_S)
-                evaluate = await asyncio.wait_for(browser.open(profile, _GAME, page), _PLAY_S)
-                return await asyncio.wait_for(play(), _PLAY_S)
+                async with asyncio.timeout(_PLAY_S):
+                    profile = await browser.new_profile()
+                    evaluate = await browser.open(profile, _GAME, page)
+                    while (found := await evaluate(call)) == "loading":
+                        await asyncio.sleep(0.02)
+                    return found
             except TimeoutError:
                 raise PageError("the page stopped answering (an endless loop?)") from None
             finally:

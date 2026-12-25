@@ -50,7 +50,8 @@ class SealedBrowser(object):
         loop = asyncio.get_running_loop()
 
         async def start_helper(*command, env=None, **options):
-            # It makes the profiles in its temporary folder, and leaves them there when it is killed.
+            # Playwright has no option for this. The profiles are made in the temporary folder of its helper program, and
+            # stay there when that is killed.
             env = {**(env or os.environ), "TMPDIR": self._folder}
             self._helper, protocol = await type(loop).subprocess_exec(loop, *command, env=env, **options)
             return self._helper, protocol
