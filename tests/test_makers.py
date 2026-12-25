@@ -166,6 +166,8 @@ class LoopPageTest(unittest.TestCase):
                 "usual": [60, 240], "checks": 3, "picture": "https://example.com/a.png"}
         step = Played(asking(OPEN, CHAT, {"type": "picture", "port": "image", "id": 3}, {"type": "live", "info": info},
                              {"type": "live", "info": {"picture": PNG, "label": "won"}},
+                             {"type": "live", "info": {"stage": "look", "usual": ["a", "b"]}},
+                             {"type": "live", "info": {"stage": "look", "usual": [60], "round": [1]}},
                              {"type": "progress", "message": "playing it…"}),
                       down, wired={"image": "https://example.com/private.png?sig=1"}, rounds="2",
                       modelOpts={"secret": "s"}, reasoningEffort="high")
@@ -175,7 +177,8 @@ class LoopPageTest(unittest.TestCase):
         self.assertEqual([json.loads(text) for text in answers],
                          [{"value": None}, {"error": {"code": "network"}}, {"value": [PNG]}])
         self.assertEqual(step.heard("node-live"), [
-            {"stage": "write", "code": "a", "usual": [60, 240], "checks": 3}, {"picture": PNG, "label": "won"}])
+            {"stage": "write", "code": "a", "usual": [60, 240], "checks": 3}, {"picture": PNG, "label": "won"},
+            {"stage": "look"}, {"stage": "look"}])
         self.assertEqual(step.heard("node-note"), [{"message": "playing it…"}])
 
     def test_a_mark_becomes_the_words_of_the_error(self):
@@ -259,6 +262,11 @@ class LoopPageTest(unittest.TestCase):
         floods = """<!doctype html><script>window.__makers = { start() {}, next: async () =>
             JSON.stringify(Array(30000).fill({ type: "progress", message: "a" })) };</script>"""
         self.assertRegex(Played(floods).error, "too much")
+        for name, news in {"nothing, for ever": "[]", "half a list": "[", "lists in lists": "[" * 99_999, "no JSON": "[NaN]",
+                           "a long number": "[%s]" % ("1" * 5000), "no list": '{"type":"end"}'}.items():
+            with self.subTest(name):
+                page = never.replace("new Promise(() => {})", "Promise.resolve(%s)" % json.dumps(news))
+                self.assertRegex(Played(page).error, "^the loop page asked for what it may not have: something unknown")
         throws = "<!doctype html><script>window.__makers = { start() { throw new Error('no'); } };</script>"
         self.assertRegex(Played(throws).error, "^the loop page failed: Error: no")
 
@@ -427,7 +435,7 @@ class ChatStreamTest(unittest.TestCase):
         return (*stream.answer(broken), heard)
 
     def test_pieces_may_be_cut_anywhere(self):
-        data = streamed("Größe 😀 ok", thought="hm", size=3).body.replace(b"\\u", b"\\u")
+        data = streamed("Größe 😀 ok", thought="hm", size=3).body
         data += b'data: {"choices":[{"delta":{"content":"' + "é".encode() + b'"}}]}\r\n\r\n'
         for size in (1, 7, len(data)):
             answer, error, heard = self.read(data, size)
@@ -528,6 +536,24 @@ class ClosedPageTest(unittest.TestCase):
         self.assertEqual(json.loads(works), {"value": "7"})
         self.assertEqual(self.seen, [])
 
+    def test_a_download_does_not_reach_the_disk(self):
+        page = """<!doctype html><a download="a.bin">a</a><script>window.__kit = { async info() {
+            const a = document.querySelector("a"); a.href = URL.createObjectURL(new Blob([new Uint8Array(3e6)])); a.click();
+            await new Promise((r) => setTimeout(r, 4000)); return "asked"; } };</script>"""
+        encoded = make_data_url(page.encode(), "text/html").partition(",")[2]
+        loop = asking(OPEN, [play(page={"text": 0, "length": len(encoded)}), CHAT]).replace(
+            "data:text/html;base64,PGI+", encoded, 1)
+        files = []
+
+        def look(_body):        # while the page is open, because its files go with it
+            time.sleep(3)
+            files.extend(path.name for path in Path(folder).rglob("*") if path.is_file() and path.stat().st_size == 3_000_000)
+            return ""
+        with tempfile.TemporaryDirectory(prefix="nn-", dir="/tmp") as folder, patch.dict(os.environ, TMPDIR=folder):
+            step = Played(loop, look)
+        self.assertIn("asked", step.error)
+        self.assertEqual((len(step.chats), files), (1, []))
+
 
 @needs_browser
 class BrowserStartTest(unittest.TestCase):
@@ -589,7 +615,7 @@ class StoppedStepTest(unittest.TestCase):
                 time.sleep(0.02)
         watching = threading.Thread(target=watch)
         watching.start()
-        with patch("tempfile.tempdir", self.temp):
+        with patch("tempfile.tempdir", self.temp), patch.dict(os.environ, TMPDIR=self.temp):
             step = Played(page, answer, cancel=None if limit else cancel, limits=(60.0, 120.0), rounds="0",
                           **({"timeoutMs": limit} if limit else {}))
         ended = time.monotonic()
@@ -632,6 +658,21 @@ class StoppedStepTest(unittest.TestCase):
             with self.subTest(name):
                 asked.clear()
                 self.assertLess(self.stopped(page, answer, when, limit), 3.5)
+
+    def test_a_game_that_ends_playwright_ends_only_its_own_plays(self):
+        """An answer of 300 MB does that. Here somebody kills Playwright's helper program for the plays."""
+        def answer(_body):
+            helpers = [pid for pid in started_by(os.getpid()) if os.readlink("/proc/%d/exe" % pid).endswith("/node")]
+            timer = threading.Timer(1, os.kill, (max(helpers), signal.SIGKILL))
+            self.addCleanup(timer.join)
+            timer.start()
+            return fenced(ENDLESS)
+        with patch("tempfile.tempdir", self.temp), patch.dict(os.environ, TMPDIR=self.temp):
+            step = Played(chat=answer, rounds="0")
+        self.assertRegex(step.out["report"], "^not finished[^$]*error: game: Chromium disconnected")
+        self.assertIn("while (scene", step.out["game"].bytes().decode())
+        self.assertEqual((step.run.cost_usd, len(step.chats)), (0.5, 1))
+        self.assertEqual(os.listdir(self.temp), [])
 
     def test_from_a_terminal_while_an_answer_comes_in(self):
         """Ctrl-C goes to every program that the command started. SIGTERM goes to the command only."""

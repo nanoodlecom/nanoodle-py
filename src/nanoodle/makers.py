@@ -9,6 +9,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import math
 import os
 import re
 import threading
@@ -17,10 +18,10 @@ from pathlib import Path
 
 from .catalog import chat_model_can
 from .chat_nodes import ask_maker
-from .chromium import _INSTALL, on_own_thread
+from .chromium import on_own_thread
 from .engine import NodeCancelled
 from .errors import NanoodleError
-from .fields import is_blank, number_of
+from .fields import is_blank, number_of, strict_json
 from .graph import NODE_TYPES
 from .inline_images import fit_picture, tell_fitted
 from .local_media import browser_in_use, video_stills, work_folder
@@ -32,8 +33,9 @@ from .unset import js_string, js_trim
 _PAGE = Path(__file__).parent / "page_assets" / "makers" / "page.html"
 _LOOP, _GAME = "http://makers.invalid/", "http://game.invalid/"
 # Characters of an answer in one message, and the most that is taken as one text. More than FILES_MAX in a played page
-# does not reach Chromium, which gets it in base64 and in one message.
-_PIECE, _MOST_TEXT, _FILES_MAX = 1_000_000, 512 * 1024 * 1024, 78_000_000
+# does not reach Chromium, which gets it in base64 and in one message. Playwright takes long over pages with more than
+# FILES_LARGE, a second for 10 MB and up to a minute for 70 MB, and all other plays wait behind one.
+_PIECE, _MOST_TEXT, _FILES_MAX, _FILES_LARGE = 1_000_000, 512 * 1024 * 1024, 78_000_000, 8_000_000
 _MOST_MESSAGES = 100_000
 _HEAR_EVERY_S = 0.2
 # Seconds the loop page may compute at a time, and seconds for one play.
@@ -47,8 +49,9 @@ _OUTPUTS = {"game": ("game", "image", "map", "cast", "report"), "draw2d": ("imag
             "build3d": ("model", "image", "sheet", "report")}
 _WORDS = ("report", "layout")       # the outputs that are text
 _FILE_TYPES = {"game": "text/html", "model": "model/gltf-binary"}
-_LIVE = {"stage": str, "usual": list, "round": (int, float), "rounds": (int, float), "passed": (int, float),
-         "checks": (int, float), "thinking": (int, float), "lines": (int, float), "code": str, "picture": str, "label": str}
+# What a live remark may hold: texts, numbers, and the two numbers of "usual".
+_LIVE_TEXTS, _LIVE_NUMBERS = ("stage", "code", "picture", "label"), (
+    "round", "rounds", "passed", "checks", "thinking", "lines")
 
 
 class _LoopError(NanoodleError):
@@ -63,6 +66,10 @@ def _whole(value):
     return type(value) is int and abs(value) < 2 ** 53
 
 
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def _only(value, keys):
     return isinstance(value, dict) and all(key in keys for key in value)
 
@@ -70,6 +77,17 @@ def _only(value, keys):
 def _picked_effort(value):
     effort = "" if value is None or isinstance(value, (dict, list)) else js_string(value)
     return "" if effort == "default" else effort
+
+
+def _messages(text):
+    """What next() answers: a list with one message at least, because it waits for that."""
+    try:
+        news = strict_json(text)
+    except (TypeError, ValueError, RecursionError):     # no text, no JSON, lists in lists without an end
+        news = None
+    if not news or not isinstance(news, list) or not all(isinstance(message, dict) for message in news):
+        _refuse("something unknown")
+    return news
 
 
 def _chat_limit(job):
@@ -154,23 +172,17 @@ class _Step(object):
         self.kind = self.job["type"]
         self.effort = _picked_effort(self.job["effort"])
         self.given, self.failures, self.pages = set(), {}, {}
-        self.tasks, self.launches = set(), []
+        self.tasks, self.browsers = set(), []
         self.plays = None           # the browser that plays, once it is asked for
         self.chats, self.chatting, self.working = 0, False, 0
         self.questions = {"file": self._file, "picture": self._file, "stills": self._stills, "open": self._open,
                           "play": self._play, "chat": self._chat}
 
     async def run(self):
-        from playwright.async_api import async_playwright
-        self.broken = asyncio.get_running_loop().create_future()    # why the step cannot go on
-        # Pages go out one by one. Playwright takes long over a large one, and all else waits behind it.
-        self.sending = asyncio.Lock()
-        self.slots = asyncio.Semaphore(max(2, min(4, (os.cpu_count() or 1) - 1)))
-        manager = async_playwright()
-        try:
-            self.playwright = await manager.start()
-        except Exception as error:   # noqa: BLE001 - its helper program is broken, or Ctrl-C ended that too
-            raise NanoodleError("Playwright did not start. " + _INSTALL, code="missing-tool") from error
+        loop = asyncio.get_running_loop()
+        # An error is raised where it is waited for. asyncio would print it when nobody waits any more.
+        loop.set_exception_handler(lambda _loop, _context: None)
+        self.broken = loop.create_future()      # why the step cannot go on
         try:
             self._begin(self._watch())
             browser = await self._launch()
@@ -180,20 +192,9 @@ class _Step(object):
         except PageError as error:
             raise _LoopError("the loop page failed: " + str(error)[:400]) from error
         finally:
-            await self._end()
-            await self.playwright.stop()
-
-    async def _end(self):
-        """Both browsers are gone after this, whatever they were doing."""
-        for task in self.tasks:
-            task.cancel()
-        self.broken.cancel() or self.broken.exception()     # nobody asks for it any more
-        if self.launches:       # one that is under way is done in a moment, and leaves no files then
-            await asyncio.wait(self.launches, timeout=1)
-        # Together, because Playwright may be busy with a large page, and only the killing does not wait for it.
-        await asyncio.gather(*(launch.result().close() for launch in self.launches
-                               if launch.done() and not launch.cancelled() and not launch.exception()),
-                             return_exceptions=True)
+            for task in self.tasks:
+                task.cancel()
+            await asyncio.gather(*(browser.close() for browser in self.browsers), return_exceptions=True)
 
     # ---- tasks --------------------------------------------------------------
 
@@ -216,8 +217,6 @@ class _Step(object):
     async def _first(self, work, limit=None):
         """What ``work`` returns, or the error that ends the step meanwhile. TimeoutError after ``limit`` seconds."""
         task = asyncio.ensure_future(work)
-        # Its error is no news once nobody waits for it. asyncio would print it.
-        task.add_done_callback(lambda task: task.cancelled() or task.exception())
         await asyncio.wait({task, self.broken}, timeout=limit, return_when=asyncio.FIRST_COMPLETED)
         if self.broken.done():
             task.cancel()
@@ -250,10 +249,11 @@ class _Step(object):
         threading.Thread(target=run, daemon=True).start()
         return await made
 
-    def _launch(self, three=False):
-        launch = asyncio.ensure_future(SealedBrowser.start(self.playwright, self.host.step, self.folder, three))
-        self.launches.append(launch)
-        return self._first(asyncio.shield(launch))
+    async def _launch(self, three=False):
+        browser = SealedBrowser(self.host.step, self.folder, three)
+        self.browsers.append(browser)
+        await self._first(asyncio.shield(browser.started))
+        return browser
 
     # ---- the loop page ------------------------------------------------------
 
@@ -265,7 +265,7 @@ class _Step(object):
             try:
                 return await self._first(call, _COMPUTE_S)
             except TimeoutError:
-                if not (waits and self.working or self.sending.locked()):
+                if not (waits and self.working):
                     call.cancel()
                     raise _LoopError("the loop page stopped answering") from None
 
@@ -299,10 +299,7 @@ class _Step(object):
         await self._call("__makers.start(%s)" % json.dumps(self.job))
         count = 0
         while True:
-            news = await self._call("__makers.next()", waits=True)
-            news = json.loads(news) if isinstance(news, str) else None
-            if not isinstance(news, list) or not all(isinstance(message, dict) for message in news):
-                _refuse("something unknown")
+            news = _messages(await self._call("__makers.next()", waits=True))
             count += len(news)
             if count > _MOST_MESSAGES:
                 _refuse("too much")
@@ -321,10 +318,14 @@ class _Step(object):
     def _live(self, info):
         if not isinstance(info, dict):
             _refuse("a remark of another shape")
-        self.engine.note_live(self.host.node, {
-            key: value for key, value in info.items()
-            if key in _LIVE and isinstance(value, _LIVE[key]) and not isinstance(value, bool)
-            and (key != "picture" or value.startswith("data:image/"))})
+
+        def good(key, value):
+            if key in _LIVE_TEXTS:
+                return isinstance(value, str) and (key != "picture" or value.startswith("data:image/"))
+            if key == "usual":
+                return isinstance(value, list) and len(value) == 2 and all(map(_number, value))
+            return key in _LIVE_NUMBERS and _number(value)
+        self.engine.note_live(self.host.node, {key: value for key, value in info.items() if good(key, value)})
 
     async def _handle(self, message):
         kind, number = message.get("type"), message.get("id")
@@ -409,6 +410,7 @@ class _Step(object):
             raise NanoodleError("%s: the wired files are too large to be tried out in a page (%d MB, 55 MB fit). Use a "
                                 "shorter sound, as MP3, or smaller files" % (self.host.step, -(-size * 3 // 4 // 2 ** 20)),
                                 code="body-too-large")
+        self.slots = asyncio.Semaphore(1 if size > _FILES_LARGE else max(2, min(4, (os.cpu_count() or 1) - 1)))
         return await self._launch(three)
 
     async def _play(self, message):
@@ -419,20 +421,21 @@ class _Step(object):
         call = ("window.__kit && location.href === %s ? Promise.resolve(__kit[%s](...%s)).then(JSON.stringify) : 'loading'"
                 % (json.dumps(_GAME), json.dumps(method), json.dumps(args)))
         async with self.slots:
-            profile = await browser.new_profile()
+            profile = None
 
             async def play():
                 while (found := await evaluate(call)) == "loading":
                     await asyncio.sleep(0.02)
                 return found
             try:
-                async with self.sending:
-                    evaluate = await asyncio.wait_for(browser.open(profile, _GAME, html), _PLAY_S)
+                profile = await asyncio.wait_for(browser.new_profile(), _PLAY_S)
+                evaluate = await asyncio.wait_for(browser.open(profile, _GAME, html), _PLAY_S)
                 return await asyncio.wait_for(play(), _PLAY_S)
             except TimeoutError:
                 raise PageError("the page stopped answering (an endless loop?)") from None
             finally:
-                self._begin(self._forget(profile))
+                if profile:
+                    self._begin(self._forget(profile))
 
     @staticmethod
     async def _forget(profile):

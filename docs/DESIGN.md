@@ -166,9 +166,10 @@ Every file in `src/nanoodle/`, by task:
 These steps are a loop: a chat model writes a page, Chromium plays it, the model repairs it. Python does not translate that loop. `page_assets/makers/page.html` has the code of nanoodle-js, and `makers.py` runs it in a Chromium of its own and answers its questions: files, stills of a video, chat requests, and plays in a second Chromium. The [protocol](https://github.com/nanoodlecom/nanoodle-py/blob/main/src/nanoodle/page_assets/makers/README.md) says what is asked and what must be refused.
 
 - The page reads what models write, so it is not trusted. Check every message, and add no question that gives it more than the step needs.
-- `sealed_browser.py` starts both browsers. The sandbox is on, each request but the one for the page is refused, and each play gets a fresh profile. Playwright turns the sandbox off unless it is told otherwise.
+- `sealed_browser.py` starts both browsers. The sandbox is on, each request but the one for the page is refused, and each play gets a fresh profile. Playwright turns the sandbox off unless it is told otherwise, and keeps downloads.
+- Each browser has a Playwright of its own. A game can send so much that Playwright's helper program ends. That ends the plays only, and the game that was paid for stays.
 - Each of these steps has one asyncio loop on a thread of its own. Requests and files go through `engine` on other threads, so a step limit, Ctrl-C and SIGTERM end both browsers also while a page hangs.
-- Playwright takes long over a large page, about a second for 10 MB and half a minute for 70 MB. Pages go out one by one for that reason.
+- Playwright takes long over a large page, about a second for 10 MB and up to a minute for 70 MB, and other plays wait behind it. With large files the step plays one page at a time for that reason.
 - `chat_stream.py` puts a streamed answer together. When the stream breaks, what came so far is kept and paid for, and nothing is sent again.
 
 ## Money and keys in the code

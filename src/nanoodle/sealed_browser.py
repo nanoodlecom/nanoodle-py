@@ -8,8 +8,10 @@ or never stops computing.
 
 import asyncio
 import contextlib
+import inspect
 import os
 import re
+import shutil
 import sys
 
 from .chromium import _INSTALL, _browser, end_at_once, main_process, temp_in
@@ -32,22 +34,33 @@ class PageError(Exception):
 
 
 class SealedBrowser(object):
-    def __init__(self, step, browser, pid, fonts):
-        self._step, self._browser, self._pid, self._fonts = step, browser, pid, fonts
+    """It has a Playwright of its own. A page can send so much that Playwright's helper program ends, and a page with
+    large files keeps that busy for long. The other browser of the step does not notice either."""
 
-    @classmethod
-    async def start(cls, playwright, step, folder, three=False):
+    def __init__(self, step, folder, three=False):
         """``step`` is what messages call the step, and ``folder`` is there for the browser's temporary files.
-        ``three``: its pages draw in 3D, which Chromium then does on the processor."""
-        from playwright.async_api import Error
-        path = _browser(playwright)
+        ``three``: its pages draw in 3D, which Chromium then does on the processor. Wait for ``started`` first."""
+        self._step = step
+        self._playwright = self._browser = self._pid = self._folder = self._fonts = None
+        self.started = asyncio.ensure_future(self._start(folder, three))
+
+    async def _start(self, folder, three):
+        from playwright.async_api import Error, async_playwright
+        try:
+            self._playwright = await async_playwright().start()
+        except Exception as error:   # noqa: BLE001 - its helper program is broken, or Ctrl-C ended that too
+            raise NanoodleError("Playwright did not start. " + _INSTALL, code="missing-tool") from error
+        path = _browser(self._playwright)
         sandbox = os.environ.get("NANOODLE_CHROME_NO_SANDBOX") != "1"
         env = {name: value for name, value in os.environ.items() if not _SECRET.search(name)}
+        launch = self._playwright.chromium.launch
+        # Else Playwright makes a folder of its own, which can stay when its helper program ends early.
+        ours = {"artifacts_dir": folder} if "artifacts_dir" in inspect.signature(launch).parameters else {}
         try:
-            browser = await playwright.chromium.launch(
+            self._browser = await launch(
                 executable_path=path, chromium_sandbox=sandbox, timeout=START_S * 1000, env={**env, **temp_in(folder)},
                 # Ctrl-C goes to every program of a terminal. The step ends its browsers itself, in order.
-                handle_sigint=False, ignore_default_args=list(_NOT_PLAYWRIGHTS),
+                handle_sigint=False, ignore_default_args=list(_NOT_PLAYWRIGHTS), **ours,
                 args=[*_FLAGS, *(("--use-angle=swiftshader", "--enable-unsafe-swiftshader") if three
                                  else ("--disable-gpu",))])
         except Error as error:
@@ -55,15 +68,21 @@ class SealedBrowser(object):
             said = "\n".join(line for line in str(error).splitlines() if "<launching>" not in line)
             if sandbox and re.search("sandbox", said, re.I):
                 raise NanoodleError(
-                    step + ": Chromium could not start its sandbox on this computer. The page is code that a model wrote, "
-                    "so it is not run without one. Allow unprivileged user namespaces, or set NANOODLE_CHROME_NO_SANDBOX=1 "
-                    "if this already runs in a container of its own.", code="missing-tool") from error
-            raise NanoodleError("%s: Chromium did not start. %s" % (step, _INSTALL), code="missing-tool") from error
-        found = await (await browser.new_browser_cdp_session()).send("SystemInfo.getProcessInfo")
+                    self._step + ": Chromium could not start its sandbox on this computer. The page is code that a model "
+                    "wrote, so it is not run without one. Allow unprivileged user namespaces, or set "
+                    "NANOODLE_CHROME_NO_SANDBOX=1 if this already runs in a container of its own.",
+                    code="missing-tool") from error
+            raise NanoodleError("%s: Chromium did not start. %s" % (self._step, _INSTALL), code="missing-tool") from error
+        with self._errors():
+            session = await self._browser.new_browser_cdp_session()
+            self._pid = main_process(await session.send("SystemInfo.getProcessInfo"))
+            command = (await session.send("SystemInfo.getInfo"))["commandLine"]
+        # The same goes for the profile, which nobody can choose. close() removes it.
+        found = re.search(r"--user-data-dir=(.+?dev_profile-\w+)", command)
+        self._folder = found and found[1]
         # Playwright gives the headless shell the fonts of a full Chrome. A page is drawn with the shell's own instead.
-        shell = "headless" in os.path.basename(path)
-        return cls(step, browser, main_process(found), {"fixed": "Menlo" if sys.platform == "darwin" else "Courier New",
-                                                  "cursive": "Script"} if shell else None)
+        if "headless" in os.path.basename(path):
+            self._fonts = {"fixed": "Menlo" if sys.platform == "darwin" else "Courier New", "cursive": "Script"}
 
     @contextlib.contextmanager
     def _errors(self):
@@ -73,11 +92,12 @@ class SealedBrowser(object):
             yield
         except Error as error:
             said = re.sub(r"(?s)^.*Protocol error \([\w.]+\): ", "", str(error))
-            raise PageError(said if self._browser.is_connected() else self._step + ": Chromium disconnected") from error
+            # A page cannot close itself, so either Chromium has gone or Playwright's helper program.
+            raise PageError(self._step + ": Chromium disconnected" if "browser has been closed" in said else said) from error
 
     async def new_profile(self):
         with self._errors():
-            return await self._browser.new_context(**_WINDOW)
+            return await self._browser.new_context(accept_downloads=False, **_WINDOW)
 
     async def open(self, profile, address, html, once=False):
         """The function ``evaluate(expression, **options)`` of a new page in ``profile``, which gets ``html`` as the
@@ -112,5 +132,14 @@ class SealedBrowser(object):
         return evaluate
 
     async def close(self):
-        end_at_once(self._browser, self._pid)
-        await self._browser.close()
+        """It is gone after this, whatever it was doing."""
+        # A start that is under way is done in a moment, and leaves no files then.
+        await asyncio.wait({self.started}, timeout=1)
+        with contextlib.suppress(Exception):     # Playwright's helper program may have ended already
+            if self._browser:
+                end_at_once(self._browser, self._pid)
+                await self._browser.close()
+        if self._playwright:
+            await self._playwright.stop()
+        if self._folder:
+            shutil.rmtree(self._folder, ignore_errors=True)
