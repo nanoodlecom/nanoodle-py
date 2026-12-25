@@ -719,6 +719,16 @@ class RunCliTest(MockedTest):
         self.assertIn("cost:", err)
         self.assertIn("LLM", err)   # progress lines on stderr
 
+    def test_a_setting_that_was_left_out_is_told_once_and_only_in_the_report_with_json(self):
+        Path("g.json").write_text(json.dumps({"nodes": [
+            {"id": "i", "type": "image", "fields": {"model": "m", "prompt": "p", "steps": 4}}], "links": []}))
+        for flags in ([], ["--json"]):
+            self._script_ok()
+            code, out, err = run_cli(["run", "g.json", "--api-key", "k", "--base-url", self.mock.base_url, *flags])
+            self.assertEqual(code, 0, err)
+            self.assertEqual((err.count("was not sent"), out.count("was not sent")), (0, 1) if flags else (1, 0))
+        self.assertEqual(err, "")
+
     def test_plain_run_prints_the_results_beside_the_main_one(self):
         self._script_ok()
         self.mock.script("POST", "/v1/images/generations", {"status": 200, "json": {

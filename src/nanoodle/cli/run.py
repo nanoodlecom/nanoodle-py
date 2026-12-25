@@ -3,6 +3,7 @@
 import signal
 import threading
 import time
+import warnings
 
 from .. import MediaRef, NanoodleError, RunError
 from ..fields import round_half_up
@@ -218,9 +219,11 @@ def _execute(args, wf, inputs, settings, interrupts):
     progress = _Progress(quiet=args.json)
     interrupts.phase = interrupts.RUN
     try:
-        return wf.run(inputs, settings, timeout=args.timeout, on_progress=progress,
-                      cancel=interrupts.stop_run, max_concurrency=args.max_concurrency,
-                      timeout_ms=args.timeout_ms), None
+        with warnings.catch_warnings():     # those are for programs: here a line or the report says the same
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return wf.run(inputs, settings, timeout=args.timeout, on_progress=progress,
+                          cancel=interrupts.stop_run, max_concurrency=args.max_concurrency,
+                          timeout_ms=args.timeout_ms), None
     except RunError as error:
         return error.result, error
     except KeyboardInterrupt as error:      # a second Ctrl-C did not wait for the steps to stop
