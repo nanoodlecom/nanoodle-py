@@ -44,7 +44,11 @@ from .pictures import DepthShift, resize_crop_image, resize_plan   # noqa: F401 
 # EXIT_CHILD_GRACE seconds of reaping in total) so it can never re-create the
 # process hang this release removes.
 EXIT_CHILD_GRACE = 2.0
+# A browser is waited for instead: Playwright closes it and removes its files within a
+# moment, and the program crashes when it exits while a thread is inside Playwright.
+EXIT_BROWSER_GRACE = 5.0
 
+_BROWSERS = set()
 _CHILDREN = {}
 _CHILDREN_LOCK = threading.Lock()
 _FOLDERS = set()
@@ -60,8 +64,20 @@ def _forget_child(p):
         _CHILDREN.pop(id(p), None)
 
 
+@contextlib.contextmanager
+def browser_in_use():
+    """While this lasts, a program that exits waits for it."""
+    closed = threading.Event()
+    _BROWSERS.add(closed)
+    try:
+        yield
+    finally:
+        _BROWSERS.discard(closed)
+        closed.set()
+
+
 def _kill_children_at_exit(timeout=EXIT_CHILD_GRACE):
-    """Kill every ffmpeg/ffprobe child still running, reap it, and remove what it left on disk.
+    """Kill every ffmpeg/ffprobe child still running, reap it, wait for browsers, and remove what is left on disk.
 
     Returns the number of children it had to kill (0 on a clean exit, which is
     every exit where no worker was abandoned mid-render).
@@ -83,6 +99,9 @@ def _kill_children_at_exit(timeout=EXIT_CHILD_GRACE):
             p.wait(timeout=left)
         except Exception:
             pass
+    end = time.monotonic() + EXIT_BROWSER_GRACE
+    for closed in list(_BROWSERS):
+        closed.wait(max(0, end - time.monotonic()))
     for folder in list(_FOLDERS):
         shutil.rmtree(folder, ignore_errors=True)
     return len(live)

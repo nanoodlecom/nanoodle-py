@@ -239,7 +239,8 @@ def run_command(args):
             result, failure = _execute(args, wf, inputs, settings, interrupts)
         except (NanoodleError, KeyboardInterrupt) as caught:
             # Refused before any step ran: there is no RunResult.
-            stopped = isinstance(caught, KeyboardInterrupt)
+            # Ctrl-C also ends the programs that a check has started, which then looks like a missing one.
+            stopped = isinstance(caught, KeyboardInterrupt) or interrupts.source is not None
             error = interrupts.error() if stopped else caught
             if args.json and not getattr(caught, "started", False):     # it would say that nothing was billed
                 print_json(refused_report(error, wf))

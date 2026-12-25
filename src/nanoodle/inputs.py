@@ -10,7 +10,7 @@ import os
 import re
 
 from .errors import NanoodleError
-from .fields import (is_blank, is_scalar, kind_name, number_of, shown, text_of, timeout_ms,
+from .fields import (color_of, is_blank, is_scalar, kind_name, number_of, shown, text_of, timeout_ms,
                      wired_text)
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import MEDIA_INLINE_MAX, MediaRef, is_media_link, make_data_url, media_from_file
@@ -33,6 +33,8 @@ def _field_kinds():
 
 _FIELD_KINDS = _field_kinds()
 _TEXT_KINDS = ("text", "textarea", "model")
+# How each kind that not every text can be is read (None: it can't), and what messages call it.
+_READERS = {"number": (number_of, "a number"), "color": (color_of, "a color such as #efe6d2")}
 # Text arrives here and at every port called "text"; every other input port takes media.
 _TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode")}
 # These fields take an object or a list from a wire as it is. An effort that is one counts as none.
@@ -132,10 +134,11 @@ def setting_value(spec, value, stored):
         if word in _TRUE_WORDS + _FALSE_WORDS:
             return "true" if word in _TRUE_WORDS else "false"
         raise refuse("is a switch — use true or false, got %r", value)
-    if spec.kind == "number":
-        number = number_of(value)
+    if spec.kind in _READERS:
+        read, what = _READERS[spec.kind]
+        number = read(value)
         if number is None:
-            raise refuse("expects a number — got %r", value)
+            raise refuse("expects %s — got %r", what, value)
         if spec.min is not None and number < spec.min:
             raise refuse("must be at least %s — got %r", js_string(spec.min), value)
         if spec.max is not None and number > spec.max:
@@ -158,7 +161,7 @@ def tidy_fields(node, wires):
     """Read the stored fields the way every runner should see them.
 
     Text is text in JavaScript's spelling, a model id is trimmed, and a number
-    is a number; one that cannot be read counts as not set, so the step's default
+    or color is one; one that cannot be read counts as not set, so the step's default
     applies. A list or object where text belongs is refused, or counts as not set
     under a wire. The stored value is what is left when such a wire brings nothing.
     """
@@ -172,8 +175,8 @@ def tidy_fields(node, wires):
                 continue
             text = text_of(value, "node %s: %s" % (node.id, field))
             node.fields[field] = js_trim(text) if kind == "model" else text
-        elif kind == "number":
-            node.fields[field] = number_of(value)
+        elif kind in _READERS:
+            node.fields[field] = _READERS[kind][0](value)
 
 
 def defaults_of(node, fields):
@@ -183,7 +186,7 @@ def defaults_of(node, fields):
 
 
 def wired_field(node, field, value):
-    """The value a wire puts into ``field``. A number that cannot be read is an error here:
+    """The value a wire puts into ``field``. A number or color that cannot be read is an error here:
     the sender meant something, and the default would be a different paid request."""
     if field == "timeoutMs":
         return timeout_ms(wired_text(value), "node %s timeoutMs" % node.id)
@@ -191,12 +194,13 @@ def wired_field(node, field, value):
         return value
     text = wired_text(value)
     kind = _FIELD_KINDS.get((node.type, field))
-    if kind == "number" and not is_blank(text):
-        number = number_of(text)
-        if number is None:
-            raise NanoodleError("%s expects a number, got %s" % (field, shown(text)), code="invalid-setting")
-        return number
-    return js_trim(text) if kind == "model" and text else text
+    if kind in _READERS and not is_blank(text):
+        read, what = _READERS[kind]
+        value = read(text)
+        if value is None:
+            raise NanoodleError("%s expects %s, got %s" % (field, what, shown(text)), code="invalid-setting")
+        return value
+    return js_trim(text) if kind in ("model", *MEDIA_KINDS) and text else text
 
 
 def wired_input(node, port, value):
@@ -204,12 +208,10 @@ def wired_input(node, port, value):
     picture of it and a custom endpoint gets it as it is; any other step takes the first one."""
     if port == "text" or port in _TEXT_PORTS.get(node.type, ()):
         return wired_text(value)
-    several = [v for v in value if not is_blank(v)] if isinstance(value, list) else [value]
+    several = [v for v in (value if isinstance(value, list) else [value]) if not is_blank(v)]
     for v in several:
         if isinstance(v, MediaRef):     # a file step hands on whatever its own wire brought
             v = v.url
-        if is_blank(v):
-            continue
         # A path is a link on the provider's site; the step reads it, or refuses it, itself.
         if not isinstance(v, str) or not (is_media_link(v) or js_trim(v).startswith("/")):
             raise NanoodleError("the %s input takes media — the wire brings %s" % (

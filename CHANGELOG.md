@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.11.0 (2026-12-25)
+
+### New
+- **The Lettering step runs.** `lettering` cuts words from cloth or from a wired picture and sews them onto cloth or another picture. It is free and local, and needs the extra `render3d` and Chromium like `render3d`. Its pictures are the editor's, because the editor's own module draws them.
+- **An image input can hold a Texture maker recipe in place of a picture.** Such a graph used to end with `missing-input`, for example one from a share link, which carries only the recipe. Now the step draws the picture when it runs. That is free, needs Chromium, and happens once for equal recipes in one run. A saved picture, `inputs` and a wire win over the recipe. `wf.inputs` and `inspect` show the recipe as the input's default, which is then a dict.
+- Settings have a new kind, `color`: six hexadecimal digits, with or without `#`.
+
+### Changed
+- A missing Chromium is reported in the same words for every step that needs it. A `render3d` that takes too long still ends with the code `timeout`. Its message is now "Render 3D exceeded the two-minute limit", and the download of the model counts too.
+
+### Fixed
+- `render3d` failed when `run()` was called on a thread with a running asyncio loop, as in a notebook.
+- Ctrl-C while the check before a run looked for Chromium ended with a traceback from Playwright. The report says `cancelled` now.
+- `render3d` left a folder named `org.chromium.Chromium.*` in the temporary folder when full Chromium was stopped with Ctrl-C.
+- `render3d` could leave folders named `playwright-artifacts-*` and `playwright_chromiumdev_profile-*` when a time limit came while Chromium started. The program now waits up to five seconds for a stopped Chromium before it exits.
+- A file step whose wire brings only blank text counts as empty. It fails with `missing-input`, or hands on nothing when it is optional. It used to end with `output-save-failed`.
+
 ## 0.10.0 (2026-12-22)
 
 The Python, JavaScript and Rust executors now follow one contract for requests, results, error codes and the command line.

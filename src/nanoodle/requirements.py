@@ -184,6 +184,11 @@ def _check_render3d(fields):
     render_plan(fields)
 
 
+def _check_lettering(fields):
+    from .page_drawing import check_words
+    check_words(fields.get("text"))
+
+
 def _check_slices(fields):
     from .sprite_geometry import slice_settings
     slice_settings(fields)
@@ -200,6 +205,7 @@ _LOCAL_CHECKS = {
     "vframes": ({"stride", "startSec", "endSec"}, _check_vframes),
     "depthshift": ({"shiftX", "shiftY"}, _check_depthshift),
     "render3d": ({"mode", "width", "height", "clipAxis", "fps", "duration"}, _check_render3d),
+    "lettering": ({"text"}, _check_lettering),
     "slice-3d": ({"preset", "resolution", "slices", "palette", "frames"}, _check_slices),
     "sprite-stack-render": ({"yaw", "pitch", "scale", "spacing", "turntable", "fps", "duration",
                              "yawStart", "yawEnd"}, _check_sprite_view),
@@ -331,8 +337,8 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None):
 
 
 H264, CHROMIUM = "h264", "chromium"
-_FFMPEG_TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "vframes": ("ffmpeg", "ffprobe"),
-                 "depthshift": ("ffmpeg", H264)}
+_TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "vframes": ("ffmpeg", "ffprobe"),
+          "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,)}
 
 
 def needed_tools(node, ports=(), wired_fields=()):
@@ -344,15 +350,17 @@ def needed_tools(node, ports=(), wired_fields=()):
     if node.type == "render3d":
         video = "mode" not in wired_fields and fields.get("mode") == "video"
         return ("ffmpeg", H264, CHROMIUM) if video else (CHROMIUM,)
+    if node.type == "upload":       # a Texture maker recipe has to be drawn
+        return (CHROMIUM,) if "image" not in wired_fields and isinstance(fields.get("image"), dict) else ()
     if node.type == "decide":       # pictures are made smaller for the decision model
         return ("ffmpeg", "ffprobe") if any(IMG_PORT_RE.match(port) for port in ports) else ()
-    return _FFMPEG_TOOLS.get(node.type, ())
+    return _TOOLS.get(node.type, ())
 
 
 def check_tool(tool):
     """Raise when a program is not installed, or cannot do what is asked of it."""
     if tool == CHROMIUM:
-        from .render3d import require_browser   # inspection never imports Playwright
+        from .chromium import require_browser   # inspection never imports Playwright
         require_browser()
         return
     from .local_media import h264_args, require_tool    # only local steps load the ffmpeg code

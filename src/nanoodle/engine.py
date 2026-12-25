@@ -49,6 +49,8 @@ SUBMIT_TIMEOUT_S = 1800.0
 MAX_POLL_FAILURES = 60
 # Waits before the second and third try of something that is only read.
 _READ_RETRY_DELAYS_S = (0.25, 1.0)
+# For one step that draws in a local Chromium.
+_CHROMIUM_LIMIT_S = 120.0
 
 _FUNDS_RE = re.compile(r"insufficient|balance|funds|not enough|payment required", re.I)
 _FUNDS_ON_5XX_RE = re.compile(r"(?:insufficient|not enough) (?:funds|balance|credits?)|payment required", re.I)
@@ -265,6 +267,7 @@ class Engine(object):
         self._bills = []        # a _Bill per request that can bill
         # What steps left out of their requests (RunResult.notices).
         self.notices = []
+        self.drawings = {}      # Texture maker recipe -> Future of its picture (page_drawing.py)
         # Which node the calling thread is executing, and that step's own time limit.
         self._tls = threading.local()
         # opt-in raw model catalogs (Workflow(catalog=...)) — data only, never fetched.
@@ -284,13 +287,16 @@ class Engine(object):
 
         Everything that waits asks _deadline_now(), so the nearer of the run's
         and the step's deadline always applies. The scheduler gives up on the
-        step by itself, so this only has to stop the thread soon after.
+        step by itself, so this only has to stop the thread soon after. A step
+        can set itself a nearer limit inside.
         """
-        self._tls.limit = (deadline, error) if deadline is not None else None
+        outer = self._step_limit_now()
+        if deadline is not None and (outer is None or deadline < outer[0]):
+            self._tls.limit = (deadline, error)
         try:
             yield
         finally:
-            self._tls.limit = None
+            self._tls.limit = outer
 
     def _step_limit_now(self):
         return getattr(self._tls, "limit", None)
@@ -509,6 +515,13 @@ class Engine(object):
             "cancel_check": self.check_cancel,
             "deadline": self._deadline_now(),
         }
+
+    @contextlib.contextmanager
+    def chromium_opts(self, step):
+        """_local_opts for a step that draws in Chromium. All its work, downloads too, must fit into two minutes."""
+        error = NodeCancelled("%s exceeded the two-minute limit" % step, code="timeout")
+        with self.step_limit(time.monotonic() + _CHROMIUM_LIMIT_S, error):
+            yield self._local_opts()
 
     # ---- transport helpers -------------------------------------------------
 
@@ -1086,6 +1099,9 @@ def _run_upload(field):
             # skipped optional input: yield an empty value and let the run continue.
             # Consumers drop empty media (_collect_ports filters falsy values).
             return {field: ""}
+        if isinstance(v, dict):     # a Texture maker recipe, see graph.materialize
+            from .page_drawing import draw_texture
+            return {field: engine._media_ref(draw_texture(engine, v))}
         url = as_url(v)
         # Resolve only the public input files shipped with the article examples.
         if re.fullmatch(r"examples/field-notes/media/\d{2}-[a-z0-9-]+\.(?:wav|mp3|mp4|jpg|png|webp)", url):
@@ -1107,8 +1123,16 @@ def _run_join(engine, node, inp, on_cost):
 
 def _run_render3d(engine, node, inp, on_cost):
     from .render3d import render
-    port, data = render(inp["model"], node.fields, **engine._local_opts())
+    with engine.chromium_opts("Render 3D") as opts:
+        port, data = render(inp["model"], node.fields, **opts)
     return {port: engine._media_ref(data)}
+
+
+def _run_lettering(engine, node, inp, on_cost):
+    from .page_drawing import draw_lettering
+    pictures = {port: inp.get(port) for port in ("material", "background")}
+    with engine.chromium_opts("Lettering") as opts:
+        return {"image": engine._media_ref(draw_lettering(node.fields, pictures, **opts))}
 
 
 def _run_sprite(engine, node, inp, on_cost):
@@ -1228,6 +1252,7 @@ _EXECUTORS = {
     "slice-3d": _run_sprite,
     "sprite-stack-render": _run_sprite,
     "render3d": _run_render3d,
+    "lettering": _run_lettering,
     "resize": _run_resize,
     "composite": _run_composite,
     "depthshift": _run_depthshift,

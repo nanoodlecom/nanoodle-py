@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from nanoodle import NanoodleError, Workflow, media_from_file
-from nanoodle.render3d import _browser, _check_model, _serve_asset, render_plan
+from nanoodle.chromium import _browser, _serve_asset
+from nanoodle.render3d import _ASSETS, _check_model, render_plan
 from tests import fixture
 from tests._util import tripwire_http
 
@@ -24,14 +25,14 @@ def workflow(fields=None, paid=False):
 
 class Render3DTest(unittest.TestCase):
     def test_inspection_without_browser(self):
-        with patch("nanoodle.render3d._playwright", side_effect=AssertionError("launched while inspecting")):
+        with patch("nanoodle.chromium._playwright", side_effect=AssertionError("launched while inspecting")):
             wf = workflow({"mode": "video"})
             self.assertEqual(wf.warnings, [])
             self.assertEqual(wf.outputs[0].ports[0], "video")
             self.assertIn("fps", [s.field for s in wf.settings])
 
     def test_missing_browser_or_ffmpeg_fails_before_generation(self):
-        with patch("nanoodle.render3d._playwright", side_effect=NanoodleError("missing browser")):
+        with patch("nanoodle.chromium._playwright", side_effect=NanoodleError("missing browser")):
             with self.assertRaisesRegex(NanoodleError, "missing browser"):
                 workflow(paid=True).run()
         with patch("shutil.which", return_value=None):
@@ -59,13 +60,13 @@ class Render3DTest(unittest.TestCase):
             route = Mock()
             route.request.method = "GET"
             route.request.url = "https://render.invalid/" + path
-            _serve_asset(route)
+            _serve_asset(_ASSETS, route)
             route.abort.assert_called_once()
             route.fulfill.assert_not_called()
         route = Mock()
         route.request.method = "GET"
         route.request.url = "https://render.invalid/scene.html"
-        _serve_asset(route)
+        _serve_asset(_ASSETS, route)
         route.abort.assert_not_called()
         options = route.fulfill.call_args.kwargs
         self.assertEqual(options["content_type"], "text/html")

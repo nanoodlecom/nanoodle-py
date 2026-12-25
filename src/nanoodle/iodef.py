@@ -3,7 +3,7 @@ user-supplied keys. Mirrors play.html deriveInputs / deriveOutputs / deriveSetti
 
 import re
 from dataclasses import dataclass, field as dc_field
-from typing import Any, List, NamedTuple, Optional
+from typing import Any, List, NamedTuple, Optional, Union
 
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option
@@ -21,7 +21,7 @@ class InputSpec:
     kind: str                  # textarea | image | audio | video | model3d | choice
     label: str
     optional: bool = False
-    default: Optional[str] = None
+    default: Union[str, dict, None] = None    # a dict is a Texture maker recipe, drawn when the step runs
     options: Optional[List[str]] = None
     node_name: Optional[str] = None   # the node's custom name, if any
 
@@ -43,7 +43,7 @@ class SettingSpec:
     key: str
     node_id: str
     field: str
-    kind: str                  # model | number | select | boolean | text | textarea
+    kind: str                  # model | number | select | boolean | text | textarea | color
     label: str
     default: Optional[Any] = None
     options: Optional[List[str]] = None
@@ -72,6 +72,7 @@ INPUT_SPECS = {
     "remix":   [("prompt", "Style / direction", "textarea", False, None)],
     "tts":     [("prompt", "Text to speak",     "textarea", False, None)],
     "endpoint": [("prompt", "Prompt",           "textarea", False, None)],
+    "lettering": [("text",  "Words",            "textarea", False, None)],
 }
 
 # SETTING_SPECS (play.html 3234-3310) — per-node knobs that are not IO shape:
@@ -185,6 +186,11 @@ SETTING_SPECS = {
     "composite": [("layout", "Layout", "select", "over", ["over", "row", "grid"]),
                   ("gap", "Gap (px)", "number", "0", None),
                   ("background", "Background", "select", "transparent", ["transparent", "dark", "light"])],
+    "lettering": [("font", "Font", "select", "rounded",
+                   ["rounded", "varsity", "slab", "serif", "script", "western", "blackletter", "retro"]),
+                  ("finish", "Finish", "select", "patch", ["patch", "thread", "inlay"]),
+                  ("color", "Letter color (when no material is wired)", "color", "#efe6d2", None),
+                  ("backgroundColor", "Background color (when no background is wired)", "color", "#27456b", None)],
     "depthshift": [("shiftX", "Horizontal shift (px at nearest depth)", "number", "24", None),
                    ("shiftY", "Vertical shift (px at nearest depth)", "number", "0", None),
                    ("frames", "Frames (one seamless loop)", "number", "24", None),

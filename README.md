@@ -194,7 +194,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, lettering, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
 | NanoGPT | llm (incl. vision + audio input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
 
@@ -227,6 +227,24 @@ python -m playwright install chromium
 
 To use a Chrome or Chromium that you already have, set `NANOODLE_CHROME` to its path and
 skip the second command.
+
+### Draw words and textures locally
+
+`lettering` sews words onto cloth. Wire a picture to `material` or `background` to make the
+letters or the ground from it. An image input can hold a recipe of the editor's Texture maker
+in place of a file, and draws it when it runs. Both are free and need the extra package and
+Chromium, [like `render3d`](#render-a-3d-model-locally). Save this as `sign.json`:
+
+```json
+{
+  "nodes": [{ "id": "sign", "type": "lettering", "fields": { "text": "Corner Café" } }],
+  "links": []
+}
+```
+
+```sh
+nanoodle-py run sign.json --input Words="Open late" --set sign.finish=thread --out ./sign
+```
 
 ### Make a sprite animation
 

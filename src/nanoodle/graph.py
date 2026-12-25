@@ -11,6 +11,7 @@ import re
 from .branches import PORTS as BRANCH_PORTS, potentially_skipped_nodes
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of
+from .texture_recipe import texture_recipe
 from .unset import js_string
 
 # Dynamic input-port families (SPEC-engine execution step 4).
@@ -73,6 +74,8 @@ NODE_TYPES = {
                    "static": ["image"]},
     "composite":  {"title": "Composite images", "outputs": [("image", "image")],
                    "dynamic": [EDIT_IMG_RE]},
+    "lettering":  {"title": "Lettering",        "outputs": [("image", "image")],
+                   "static": ["material", "background"]},
     "depthshift": {"title": "Depth Shift",      "outputs": [("video", "video")],
                    "static": ["image", "depth"]},
     "vision":     {"title": "Vision",           "outputs": [("text", "text")],
@@ -148,6 +151,7 @@ _WIRE_FIELDS = {
                             "yawStart", "yawEnd"),
     "resize": ("mode", "width", "height"),
     "composite": ("layout", "gap", "background"),
+    "lettering": ("text", "font", "finish", "color", "backgroundColor"),
     "depthshift": ("shiftX", "shiftY", "frames", "fps"),
     "vision": ("model", "q"),
     "decide": ("model", "mode", "question", "options", "levels", "gate"),  # branching is authored
@@ -529,6 +533,9 @@ def materialize(data, warnings=None):
             fields["branch"] = True
         if ntype in NODE_TYPES:
             _scrub_media_placeholders(nid, fields, warnings, ntype)
+        recipe = texture_recipe(fields.get("texture")) if ntype == "upload" and not fields.get("image") else None
+        if recipe:      # the saved picture of the step, which is drawn when it runs
+            fields["image"] = recipe
         nodes[nid] = Node(nid, ntype, fields, _node_name(raw))
 
     graph = Graph(nodes, [], warnings)

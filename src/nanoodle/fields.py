@@ -113,6 +113,14 @@ def number_of(value):
     return tidy_number(n) if math.isfinite(n) else None
 
 
+def color_of(value):
+    """``value`` as #rrggbb, or None. The # may be missing, so 336699 may have been saved as a number."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    digits = re.fullmatch("#?([0-9a-fA-F]{6})", js_trim(js_string(value)))
+    return digits and "#" + digits[1].lower()
+
+
 def number_within(fields, key, default, low, high, integer=False):
     """A numeric field, ``default`` when it is blank, refused outside its limits."""
     if is_blank(fields.get(key)):

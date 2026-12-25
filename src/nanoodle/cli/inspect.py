@@ -33,6 +33,8 @@ def _short(value):
 
 def _short_media(value, kind):
     """Summarize a media default instead of echoing base64 (data: URLs run to megabytes)."""
+    if isinstance(value, dict):
+        return "prefilled: a Texture maker picture, drawn when the step runs"
     s = str(value)
     if s[:5].lower() == "data:":
         mime = s[5:].split(";", 1)[0].split(",", 1)[0] or kind

@@ -153,7 +153,11 @@ Every file in `src/nanoodle/`, by task:
 | `estimate.py` | [Price forecast](ESTIMATE.md) |
 | `media.py`, `pictures.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
 | `render3d.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D |
+| `chromium.py` | Opens one of our pages in a local Chromium, for Render 3D and the row below |
+| `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering and Texture maker recipes, drawn by the website's own modules |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
+
+`page_assets/` and `render3d_assets/` are copies from nanoodle-js, where `conformance/sync.mjs` puts them here. Playwright is an optional extra, so it is imported only when a step needs a browser.
 
 ## Money and keys in the code
 
@@ -171,7 +175,7 @@ The specs, `conformance/nodes.json` and the cases are shared, so the step begins
 2. In nanoodle-js: `node conformance/sync.mjs --to ../nanoodle-py`. The new cases now fail here. The next steps repeat in Python what `nodes.json` says.
 3. `NODE_TYPES` in `graph.py`: title, `outputs` with the main port first, `static` input ports, `dynamic` patterns for numbered ports, and `network` when it calls the provider. `_WIRE_FIELDS` lists the fields that take a wire.
 4. `INPUT_SPECS` and `SETTING_SPECS` in `iodef.py`, with defaults and limits.
-5. `requirements.py`: `_MEDIA` for ports that must be there, `_LOCAL_CHECKS` for settings that cannot work, `_FFMPEG_TOOLS` for programs. These checks run before anything is paid for.
+5. `requirements.py`: `_MEDIA` for ports that must be there, `_LOCAL_CHECKS` for settings that cannot work, `_TOOLS` for programs. These checks run before anything is paid for.
 6. A function in `engine.py` or in the file of its kind, and its entry in `_EXECUTORS` in `engine.py`.
 7. When it costs money: `PRICE_KIND` in `estimate.py`, and the price rules if they are new.
 8. `node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle"` until it passes.
