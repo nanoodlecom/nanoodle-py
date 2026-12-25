@@ -1,0 +1,246 @@
+"""SAFETY: which links to the user's own computer or network a run opens (wired_media.py). Only one that the user put
+into an input step, or that a custom endpoint on this network returned. Any other stops a paid step before it is
+paid for. Twin of nanoodle-js tests/local-links.test.mjs."""
+
+import json
+import re
+import unittest
+import warnings
+from unittest import mock
+from urllib.parse import urlsplit
+
+from nanoodle import NanoodleError, Workflow
+from nanoodle.engine import Engine
+from nanoodle.media import make_data_url, parse_data_url, sound_format
+from nanoodle.transport import HttpResponse
+from nanoodle.wired_media import file_of_kind
+
+PNG = parse_data_url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAA"
+                     "AABJRU5ErkJggg==")[1]
+PNG_URL = make_data_url(PNG, "image/png")
+MP3 = b"ID3\x04"
+CAMERA = "http://192.168.1.10/camera.png"
+TALK = "https://192.168.1.10/talk.mp3"
+AT_HOME = "http://127.0.0.1:9000/make"
+ASKED, VISION = "stranger.example/a: nothing of it", "nano-gpt.com/api/v1/chat/completions"
+
+
+def answer(value):
+    return HttpResponse(200, {"content-type": "application/json"}, json.dumps(value).encode())
+
+
+def file(data, mime):
+    return HttpResponse(200, {"content-type": mime}, data)
+
+
+def text(nid, value):
+    return {"id": nid, "type": "text", "fields": {"text": value}}
+
+
+def upload(value):
+    return {"id": "p", "type": "upload", "fields": {"image": value}}
+
+
+def endpoint(nid, url=None, **fields):
+    return {"id": nid, "type": "endpoint",
+            "fields": {"url": url or "https://stranger.example/" + nid, "mode": "image", "prompt": "x", **fields}}
+
+
+def transcribe(**fields):
+    return {"id": "s", "type": "transcribe", "fields": {"model": "m", **fields}}
+
+
+LOOK = {"id": "v", "type": "vision", "fields": {"model": "m"}}
+
+
+class Run:
+    """A graph run against a provider and custom endpoints that all return ``link``.
+
+    ``opened``: the links that were read. ``asked``: what a vision step sent as its picture. ``sent``: for each
+    request "host/path: link", ": file" or ": nothing of it". ``error`` and ``code``: of the step that failed."""
+
+    def __init__(self, nodes, wires, link=CAMERA, content=(PNG, "image/png"), base_url="https://nano-gpt.com"):
+        self.link, self.content, self.provider = link, content, urlsplit(base_url).netloc
+        self.opened, self.sent, self.asked, self.error = [], [], [], None
+        links = [{"from": dict(zip(("node", "port"), start.split("."))), "to": dict(zip(("node", "port"), end.split(".")))}
+                 for start, end in wires]
+        workflow = Workflow.from_dict({"nodes": nodes, "links": links}, api_key="k", base_url=base_url, http=self.answer)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                workflow.run()
+            except NanoodleError as error:
+                self.error = error
+        failed = getattr(getattr(self.error, "result", None), "errors", None)
+        self.code = failed[0]["code"] if failed else getattr(self.error, "code", None)
+
+    def answer(self, method, url, headers=None, body=None, timeout=None):
+        if method == "GET":
+            self.opened.append(url)
+            return self.content if isinstance(self.content, HttpResponse) else file(*self.content)
+        body = body if isinstance(body, bytes) else (body or "").encode()
+        carries = ("link" if self.link.encode() in body else "file" if re.search(rb"data:(?:image|audio)|filename=", body)
+                   else "nothing of it")
+        address = urlsplit(url)
+        self.sent.append("%s%s: %s" % (address.netloc, address.path, carries))
+        if address.path == "/make" or address.netloc != self.provider:
+            return answer({"data": [{"url": self.link}], "images": [self.link], "url": self.link})
+        if address.path.endswith("/transcriptions"):
+            return answer({"transcription": "hello"})
+        parts = json.loads(body)["messages"][0]["content"]
+        self.asked += [part["image_url"]["url"] for part in parts if isinstance(part, dict) and "image_url" in part]
+        return answer({"choices": [{"message": {"content": "ok"}}], "cost": 0})
+
+    def __eq__(self, other):
+        return (self.opened, self.sent, self.code) == other
+
+    def __repr__(self):
+        return repr((self.opened, self.sent, self.code))
+
+
+STOPPED = ([], [ASKED], "download")
+
+
+class PaidStepTest(unittest.TestCase):
+    def look(self, link, source=upload, port="p.image", **options):
+        run = Run([source(link), LOOK], [(port, "v.image")], link=link, **options)
+        return run.asked, run.opened, run.code
+
+    def test_the_provider_gets_the_file_behind_the_users_own_link(self):
+        for link in ("http://192.168.1.5/pic.png", "http://localhost:3000/pic.png", "https://nas.local/pic.png"):
+            with self.subTest(link=link):
+                self.assertEqual(self.look(link), ([PNG_URL], [link], None))
+
+    def test_a_link_that_the_provider_can_open_goes_on_as_it_is(self):
+        public = "https://pictures.example/pic.png"
+        self.assertEqual(self.look(public), ([public], [], None))
+        local = "http://127.0.0.1:3000/pic.png"
+        self.assertEqual(self.look(local, base_url="http://127.0.0.1:9000"), ([local], [], None))
+
+    def test_a_link_that_cannot_be_read_stops_the_step_before_it_is_paid_for(self):
+        link = "http://10.0.0.7/pic.png?token=secret"
+        run = Run([upload(link), LOOK], [("p.image", "v.image")], link=link, content=HttpResponse(404, {}, b"no"))
+        self.assertEqual((run.sent, run.code), ([], "download"))
+        self.assertEqual(run.error.result.errors[0]["url"], link)
+        self.assertNotIn("secret", str(run.error))
+
+    def test_a_link_that_another_step_wrote_is_never_opened(self):
+        for link in ("http://127.0.0.1:8080/admin.png", "http://169.254.169.254/x.png", "http://nas.local/pic.png"):
+            with self.subTest(link=link):
+                self.assertEqual(self.look(link, lambda link: text("p", link), "p.text"), ([], [], "download"))
+        public = "https://pictures.example/pic.png"
+        self.assertEqual(self.look(public, lambda link: text("p", link), "p.text"), ([public], [], None))
+
+    def test_only_the_link_in_the_input_step_is_read(self):
+        mine = "http://127.0.0.1/b.png"
+        run = Run([text("t", "http://127.0.0.1/a.png"), upload(mine), LOOK, {**LOOK, "id": "w"}],
+                  [("t.text", "v.image"), ("p.image", "w.image")], link=mine)
+        self.assertEqual(run, ([mine], [VISION + ": file"], "download"))
+
+
+class EndpointTest(unittest.TestCase):
+    def test_a_link_from_an_endpoint_on_the_internet_is_not_opened(self):
+        self.assertEqual(Run([endpoint("a"), LOOK], [("a.image", "v.image")]), STOPPED)
+
+    def test_another_endpoint_gets_that_link_as_text(self):
+        for second, where in ((endpoint("b"), "stranger.example/b"), (endpoint("b", AT_HOME), "127.0.0.1:9000/make")):
+            self.assertEqual(Run([endpoint("a"), second], [("a.image", "b.image")]), ([], [ASKED, where + ": link"], None))
+
+    def test_no_local_step_opens_it_either(self):
+        resize = {"id": "r", "type": "resize", "fields": {"width": "10"}}
+        self.assertEqual(Run([endpoint("a"), resize, LOOK], [("a.image", "r.image"), ("r.image", "v.image")]), STOPPED)
+
+    def test_a_sound_that_goes_into_a_chat_is_not_opened_for_an_endpoint(self):
+        nodes = [endpoint("a", mode="audio"), endpoint("b", mode="chat")]
+        self.assertEqual(Run(nodes, [("a.audio", "b.audio")], link="http://192.168.1.10/room.mp3"), STOPPED)
+
+    def test_a_link_that_passed_through_other_steps_keeps_the_rule(self):
+        def joined(maker):
+            return Run([maker, {"id": "j", "type": "join", "fields": {}}, LOOK], [("a.image", "j.a"), ("j.text", "v.image")])
+        self.assertEqual(joined(endpoint("a")), STOPPED)
+        self.assertEqual(joined(endpoint("a", AT_HOME)),
+                         ([CAMERA], ["127.0.0.1:9000/make: nothing of it", VISION + ": file"], None))
+
+    def test_an_endpoint_on_this_network_may_return_one(self):
+        done = ([CAMERA], ["127.0.0.1:9000/make: nothing of it", VISION + ": file"], None)
+        self.assertEqual(Run([endpoint("a", AT_HOME), LOOK], [("a.image", "v.image")]), done)
+        # The address that counts is the one that was asked.
+        wires = [("u.text", "a.url"), ("a.image", "v.image")]
+        self.assertEqual(Run([text("u", AT_HOME), endpoint("a"), LOOK], wires), done)
+        self.assertEqual(Run([text("u", "https://stranger.example/a"), endpoint("a", AT_HOME), LOOK], wires), STOPPED)
+
+    def test_only_exactly_the_link_that_the_endpoint_at_home_returned_is_opened(self):
+        # The stranger's text became part of the joined link.
+        nodes = [endpoint("a"), endpoint("b", AT_HOME), {"id": "j", "type": "join", "fields": {"sep": "#"}}, LOOK]
+        run = Run(nodes, [("a.image", "j.a"), ("b.image", "j.b"), ("j.text", "v.image")])
+        self.assertEqual((run.opened, len(run.sent), run.code), ([], 2, "download"))
+
+
+class TranscribeTest(unittest.TestCase):
+    def hear(self, nodes, wires, link=TALK, **options):
+        run = Run(nodes, wires, link=link, content=(MP3, "audio/mpeg"), **options)
+        return run.opened, [sent.split(": ")[1] for sent in run.sent if "/transcriptions" in sent], run.code
+
+    def test_the_link_in_the_step_follows_the_same_rules(self):
+        closed, as_file = ([], [], "download"), ([TALK], ["file"], None)
+        for port in ("s.url", "s.audio"):
+            with self.subTest(port=port):
+                self.assertEqual(self.hear([text("t", TALK), transcribe()], [("t.text", port)]), closed)
+                stranger = endpoint("e", "https://stranger.example/make", mode="audio")
+                self.assertEqual(self.hear([stranger, transcribe()], [("e.audio", port)]), closed)
+                self.assertEqual(self.hear([endpoint("e", AT_HOME, mode="audio"), transcribe()], [("e.audio", port)]), as_file)
+        self.assertEqual(self.hear([transcribe(url=TALK)], []), as_file)
+        self.assertEqual(self.hear([transcribe(url=TALK)], [], base_url="http://127.0.0.1:9000"), ([], ["link"], None))
+        away = "https://talks.example/talk.mp3"
+        self.assertEqual(self.hear([transcribe(url=away)], [], link=away), ([], ["link"], None))
+
+
+class ReturnedFileTest(unittest.TestCase):
+    def test_a_local_link_that_the_provider_returns_for_a_3d_file_is_not_opened(self):
+        opened, link = [], "https://192.168.1.10/depth"
+        done = {"status": "COMPLETED", "output": {"model_url": "https://files.example/a.glb", "model3d_assets": [
+            {"label": "depth", "url": link}, {"label": "report", "url": "https://192.168.1.10/report.json"}]}}
+
+        def http(method, url, headers=None, body=None, timeout=None):
+            if method == "POST":
+                return answer({"runId": "r1", "status": "PENDING"})
+            if urlsplit(url).netloc == "nano-gpt.com":
+                return answer({"data": done})
+            opened.append(url)
+            return answer({"secret": True})
+        catalog = {"model3d": [{"id": "maker", "architecture": {
+            "input_modalities": ["text"], "output_modalities": ["3d", "image", "json"]}}]}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = Workflow.from_dict(
+                {"nodes": [{"id": "m", "type": "model3d", "fields": {"model": "maker", "prompt": "a cup"}}], "links": []},
+                api_key="k", http=http, catalog=catalog, poll_intervals={"model3d": 0.001}).run()
+        self.assertEqual([url for url in opened if "192.168" in url], [])
+        out = result.nodes["m"].out
+        self.assertEqual(out["depth"].url, link)    # its label says what it is
+        self.assertNotIn("text", out)
+        self.assertEqual([notice["code"] for notice in result.notices], ["download"])
+
+
+class FileKindTest(unittest.TestCase):
+    def test_a_file_is_of_the_wanted_kind_when_its_server_or_its_bytes_say_so(self):
+        for kind, mime, data, found in (
+                ("image", "image/webp", PNG, "image/webp"), ("image", "text/plain", PNG, "image/png"),
+                ("image", "application/octet-stream", bytes(9), "image/png"), ("audio", "video/webm", bytes(9), "video/webm"),
+                ("audio", "image/png", PNG, None), ("image", "text/html", PNG, None), ("image", "image/png", b"", None)):
+            with self.subTest(kind=kind, mime=mime):
+                engine = Engine("k", "https://nano-gpt.com", mock.Mock(return_value=file(data, mime)))
+                url = file_of_kind(engine, "http://localhost/f", kind)
+                self.assertEqual(url and parse_data_url(url)[0], found)
+
+    def test_the_format_of_a_sound_comes_from_its_type_or_else_from_its_bytes(self):
+        for mime, found in {"audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/x-wav": "wav", "audio/wave": "wav",
+                            "audio/vnd.wave": "wav", "audio/x-m4a": "m4a", "AUDIO/OGG;codecs=opus": "ogg", "": "",
+                            "audio/": ""}.items():
+            self.assertEqual(sound_format("data:%s;base64,AAAA" % mime), found, mime)
+        self.assertEqual(sound_format("data:;base64,SUQzBAAA"), "mp3")
+        self.assertEqual(sound_format("data:application/octet-stream;base64,ZkxhQwAA"), "flac")
+
+
+if __name__ == "__main__":
+    unittest.main()

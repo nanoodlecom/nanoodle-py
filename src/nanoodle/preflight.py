@@ -20,8 +20,8 @@ from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .media import MEDIA_INLINE_MAX, as_url, is_svg_url
 from .missing_outputs import check_still_render
 from .models import SVG_MODELS
-from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, needed_tools, planned_pictures,
-                           portrait_room, sound_too_long)
+from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
+                           planned_pictures, portrait_room, sound_too_long)
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
@@ -283,6 +283,14 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
     for node in graph.nodes.values():
         with blamed(node):
             tidy_fields(node, wires)
+    for node in graph.nodes.values():
+        if node.type == "mupload" and not wires.fed(node.id, "model"):
+            with blamed(node):
+                source = mesh_source(node.fields)
+            # An empty value given for this run also takes the link away.
+            if all(spec.node_id != node.id for spec, _value in found):
+                node.fields["model"] = source
+            node.fields["url"] = ""
     apply_defaults(graph, specs, supplied)
     for node in graph.nodes.values():
         with blamed(node):

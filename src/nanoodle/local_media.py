@@ -345,23 +345,35 @@ def fit_image_jpeg(url, max_dim, budget, fetcher=None, cancel_check=None, deadli
 
 # ---- sound ----------------------------------------------------------------------------
 
-def trim_audio_to_wav(url, start, length, rate=16000, fetcher=None, whole_if_blank=False,
+# The bytes that a WAV header of ffmpeg can take before the sound.
+_WAV_HEADER_ROOM = 128
+
+
+def trim_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, fetcher=None, whole_if_blank=False,
                       cancel_check=None, deadline=None):
-    """A piece of a sound as mono WAV. Without a length above 0 it is 30 seconds, or
-    with ``whole_if_blank`` the rest of the clip. A common WAV file needs no ffmpeg."""
+    """A piece of a sound as WAV. Without a length above 0 it is 30 seconds, or
+    with ``whole_if_blank`` the rest of the clip. A common WAV file needs no ffmpeg.
+    ``sound`` is a rate in Hz for mono, or "full" or "fit" for the clip's own sound, which becomes 16 kHz
+    mono when it is too long for that; see wav.sound_for."""
     check = cancel_check or (lambda: None)
     check()
     start, length = max(0, number_of(start) or 0), number_of(length) or 0
     default = None if whole_if_blank else 30
-    rate = int(rate or 16000)
     data = media_bytes(url, fetcher)
-    cut = wav.cut(data, start, length, rate, default, check)
+    cut = wav.cut(data, start, length, sound, default, check)
     if cut is None:
-        cut = _cut_with_ffmpeg(data, url, start, length, rate, default, _run_args(cancel_check, deadline))
+        try:
+            cut = _cut_with_ffmpeg(data, url, start, length, sound, default, _run_args(cancel_check, deadline))
+        except NanoodleError as error:
+            # Without ffmpeg many channels become one.
+            if error.code == "missing-tool":
+                cut = wav.cut(data, start, length, wav.SPEECH_RATE, default, check)
+            if cut is None:
+                raise
     return make_data_url(cut, "audio/wav")
 
 
-def _cut_with_ffmpeg(data, url, start, length, rate, default, ra):
+def _cut_with_ffmpeg(data, url, start, length, sound, default, ra):
     with work_folder() as folder:
         path = _write_bytes(folder, "sound", data, url)
         duration = None
@@ -374,13 +386,22 @@ def _cut_with_ffmpeg(data, url, start, length, rate, default, ra):
                 raise
         start, seconds = wav.piece(start, length, duration, default)
         out = os.path.join(folder, "piece.wav")
-        try:
+
+        def write(*quality):
             _ffmpeg(["-ss", str(start), "-i", path, *(["-t", str(seconds)] if seconds is not None else []),
-                     "-vn", "-ac", "1", "-ar", str(rate), "-f", "wav", out], **ra)
+                     "-vn", *quality, "-c:a", "pcm_s16le", "-f", "wav", out], **ra)
+        try:
+            most = wav.OWN_SOUND_BYTES.get(sound)
+            if most:
+                # ffmpeg stops soon after this many bytes, so a file that is not longer is complete.
+                most += _WAV_HEADER_ROOM
+                write("-af", "aformat=channel_layouts=mono|stereo", "-fs", str(most))
+            if not most or os.path.getsize(out) > most:
+                write("-ac", "1", "-ar", str(wav.SPEECH_RATE if most else sound))
         except NanoodleError as error:
             if re.search("does not contain any stream|no audio|matches no streams", str(error), re.I):
-                raise _failed("this video is silent — generated videos usually have no audio track to extract") \
-                    from None
+                raise _failed("this clip has no sound in it — pick one that has, or turn on audio in the step that "
+                              "makes the video") from None
             if re.search("Invalid data|could not find codec", str(error), re.I):
                 raise _failed("couldn't decode that audio for trimming (unsupported format?)") from None
             raise
@@ -391,9 +412,9 @@ def _cut_with_ffmpeg(data, url, start, length, rate, default, ra):
     return cut
 
 
-def extract_audio_to_wav(url, start, length, rate=16000, fetcher=None,
+def extract_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, fetcher=None,
                          cancel_check=None, deadline=None):
-    return trim_audio_to_wav(url, start, length, rate, fetcher=fetcher,
+    return trim_audio_to_wav(url, start, length, sound, fetcher=fetcher,
                              whole_if_blank=True, cancel_check=cancel_check,
                              deadline=deadline)
 

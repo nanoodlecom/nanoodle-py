@@ -97,9 +97,9 @@ NODE_TYPES = {
     "ivideo":     {"title": "Image→Video",      "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
                    "static": ["image", "endframe", "multi_prompt", "element_list", "keyframes"],
                    "dynamic": _REFERENCES, "network": True},
-    # 🧊 3D: image + model ports are static; prompt is a field override. Output is a GLB.
-    "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("assets", "text")],
-                   "static": ["image", "model"], "dynamic": [VIEW_PORT_RE], "network": True},
+    # 🧊 3D: the prompt is a field override. ``reference`` is a texture, style or mask picture.
+    "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("text", "text"), ("assets", "text")],
+                   "static": ["image", "model", "reference"], "dynamic": [VIEW_PORT_RE], "network": True},
     "vedit":      {"title": "Video edit",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
                    "static": ["video", "image", "keyframe", "background", "endframe", "audio", *_PEOPLE],
                    "dynamic": _REFERENCES, "network": True},
@@ -173,11 +173,11 @@ _WIRE_FIELDS = {
     "combine": ("dedup",),
     "soundtrack": ("loop",),
     "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
-    "remix": (*_AUDIO_FIELDS, "lyrics", "duration"),
+    "remix": (*_AUDIO_FIELDS, "lyrics", "duration", "music_mode", "strength", "repainting_start", "repainting_end"),
     "tts": (*_AUDIO_FIELDS, "voice", "language", "speed", "instructions"),
     "trim": ("start", "length"),
     "extractaudio": ("start", "length"),
-    "transcribe": ("model", "language"),
+    "transcribe": ("model", "language", "output", "url"),
     "cleanvoice": ("model", "url"),
     "endpoint": ("model", "auth", "prompt", "system", "size"),
 }

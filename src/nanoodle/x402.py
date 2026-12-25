@@ -21,7 +21,8 @@ from .errors import NanoodleError
 from .http_pool import origin_of
 
 _NANO_ADDR_RE = re.compile(r"^nano_[a-z0-9]+$")
-_RESULT_KEYS = ("choices", "data", "output", "runId", "url", "audioUrl", "transcription", "text")
+# A job is a result too. Transcriptions spell its id run_id.
+_RESULT_KEYS = ("choices", "data", "output", "runId", "run_id", "url", "audioUrl", "transcription", "text")
 
 
 def assert_payment_option(payment):

@@ -6,146 +6,29 @@ and extra inputs a model takes (video_reference.py). What it does not take is
 left out, with a notice when it was wired in.
 """
 
-import json
 import re
 import urllib.parse
 
-from .catalog import MODEL3D_IMAGE_DEFAULT, catalog_item, model3d_input_mods
+from .catalog import MODEL3D_IMAGE_DEFAULT, catalog_item, model3d_input_mods, model3d_returns
 from .errors import NanoodleError
-from .fields import number_of, round_half_up
+from .fields import is_blank, number_of, round_half_up
 from .graph import EDIT_IMG_RE
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, send_pictures
+from .job_files import asset_outputs, reply_of, status_assets
 from .lora import lora_params
 from .media import as_url
-from .model3d_request import SINGLE_PICTURE_KEYS, model3d_views
+from .model3d_request import check_json_settings, feeds_glb_step, glb_setting, place_pictures, plan_pictures
+from .model3d_result import model3d_result, with_kinds
 from .model_settings import video_settings
 from .models import MESH_MODE_MODELS
 from .requirements import lipsync_needs_portrait, portrait_room, sound_too_long
-from .steps import DONE, FAILED, as_dict, failure_reason, first_text, media_ports, model_of, prompt_of, text_field
+from .steps import DONE, FAILED, as_dict, failure_reason, first_text, model_of, port_number, prompt_of, text_field
 from .unset import js_string, js_truthy
 from .video_reference import (port_name, source_key, video_entry, video_filled, video_job_opts, video_wires,
                               wire_keys)
 
 VIDEO_SUBMIT = "/api/generate-video"
 VIDEO_STATUS = "/api/video/status"
-
-
-# ---- the finished job ---------------------------------------------------------
-
-def _model3d_status_url(s, model=None):
-    """GLB URL from a completed 3D status. A bare video url is not a model."""
-    data = s.get("data") if isinstance(s.get("data"), dict) else {}
-    out = data.get("output") if isinstance(data.get("output"), dict) else None
-    if out is None:
-        out = s.get("output") if isinstance(s.get("output"), dict) else {}
-    kind = str(out.get("kind") or "").lower()
-    fmt = str(out.get("format") or "").lower()
-    if kind != "3d" and fmt != "glb":
-        return ""
-    if model == "speridlabs/idol":   # model_url holds a preview, the splat is beside it
-        return as_dict(out.get("model_mesh")).get("url") or ""
-    listing = out.get("videoUrls") if isinstance(out.get("videoUrls"), list) else []
-    first = listing[0] if listing else None
-    if isinstance(first, str):
-        from_list = first
-    elif isinstance(first, dict):
-        from_list = first.get("url") or ""
-    else:
-        from_list = ""
-    model = out.get("model") if isinstance(out.get("model"), dict) else {}
-    video = out.get("video") if isinstance(out.get("video"), dict) else {}
-    return out.get("model_url") or model.get("url") or video.get("url") or from_list or ""
-
-
-# ---- S1: labeled companion assets (twin of nanoodle-js parseStatusAssets) ----
-# Completed jobs return more than the primary output: MoGe-3 ships depth /
-# normals / mask / point cloud beside its GLB; LTX AlphaGen ships an alpha
-# matte + ProRes cutout beside its video — as output.model3d_assets[] /
-# output.processing_assets[] ({label, url, filename?, contentType?}).
-
-_ASSET_MODEL_EXT = re.compile(r"\.(glb|gltf|fbx|obj|stl|ply|usdz|3mf)$")
-_ASSET_IMAGE_EXT = re.compile(r"\.(png|jpe?g|webp|gif|avif)$")
-_ASSET_VIDEO_EXT = re.compile(r"\.(mp4|mov|webm|mkv)$")
-_ASSET_AUDIO_EXT = re.compile(r"\.(mp3|wav|ogg|flac|m4a)$")
-
-
-def _asset_kind(a):
-    ct = str(a.get("contentType") or "").lower()
-    if ct.startswith("image/"):
-        return "image"
-    if ct.startswith("video/"):
-        return "video"
-    if ct.startswith("audio/"):
-        return "audio"
-    if "gltf" in ct or "model/" in ct:
-        return "model3d"
-    path = re.split(r"[?#]", str(a.get("url") or ""))[0].lower()
-    if _ASSET_MODEL_EXT.search(path):
-        return "model3d"
-    if _ASSET_IMAGE_EXT.search(path):
-        return "image"
-    if _ASSET_VIDEO_EXT.search(path):
-        return "video"
-    if _ASSET_AUDIO_EXT.search(path):
-        return "audio"
-    return "file"
-
-
-def _parse_status_assets(s):
-    data = s.get("data") if isinstance(s.get("data"), dict) else {}
-    out = data.get("output") if isinstance(data.get("output"), dict) else None
-    if out is None:
-        out = s.get("output") if isinstance(s.get("output"), dict) else {}
-    raw = []
-    for key in ("model3d_assets", "processing_assets"):
-        if isinstance(out.get(key), list):
-            raw.extend(out[key])
-    assets = []
-    for a in raw:
-        if not isinstance(a, dict) or not isinstance(a.get("url"), str) or not a["url"]:
-            continue
-        assets.append({"label": str(a.get("label") or a.get("filename") or ""),
-                       "url": a["url"], "kind": _asset_kind(a)})
-    return assets
-
-
-def _asset_outputs(engine, assets, primary_url, media_kind):
-    """Role ports for companion assets (twin of JS assetOutputs). The `assets`
-    port always carries the full normalized list as JSON (JS-stringify shape:
-    no spaces), so nothing is dropped; canonical roles surface as media refs."""
-    if not assets:
-        return {}
-    out = {"assets": json.dumps(assets, separators=(",", ":"), ensure_ascii=False)}
-    taken = set()
-
-    def claim(role, test):
-        for a in assets:
-            if id(a) not in taken and test(a):
-                taken.add(id(a))
-                out[role] = engine._media_ref(a["url"])
-                return
-
-    def has(a, word):
-        return word in a["label"].lower()
-
-    if media_kind == "model3d":
-        claim("depth", lambda a: a["kind"] == "image" and has(a, "depth"))
-        claim("normals", lambda a: a["kind"] == "image" and has(a, "normal"))
-        claim("mask", lambda a: a["kind"] == "image" and has(a, "mask"))
-        claim("points", lambda a: a["kind"] == "model3d" and (
-            has(a, "point") or re.split(r"[?#]", a["url"], maxsplit=1)[0].lower().endswith(".ply")))
-        n = 2
-        for a in assets:
-            if a["kind"] != "model3d" or id(a) in taken or a["url"] == primary_url:
-                continue
-            taken.add(id(a))
-            out["model%d" % n] = engine._media_ref(a["url"])
-            n += 1
-    elif media_kind == "video":
-        claim("matte", lambda a: a["kind"] == "video" and has(a, "matte"))
-        claim("cutout", lambda a: a["kind"] == "video" and a["url"] != primary_url
-              and (has(a, "cutout") or has(a, "alpha")))
-    return out
 
 
 # ---- the job --------------------------------------------------------------------
@@ -175,28 +58,28 @@ def _submit(engine, node, on_cost, prompt, saved, sent):
     return run_id
 
 
-def _wait(engine, node, run_id):
-    """Ask about the job until it is finished: {output port: media}."""
+def _finished(engine, node, run_id):
+    """Ask about the job until it is finished, and return that answer."""
     if node.type == "model3d":
-        kind, what, interval, limit = "model3d", "3D", engine.poll_model3d, engine.timeout_model3d
+        what, interval, limit = "3D", engine.poll_model3d, engine.timeout_model3d
     else:
-        kind, what, interval, limit = "video", "video", engine.poll_video, engine.timeout_video
+        what, interval, limit = "video", engine.poll_video, engine.timeout_video
     path = VIDEO_STATUS + "?requestId=" + urllib.parse.quote(str(run_id), safe="")
     for answer, status, seconds in engine.poll_job(path, interval, limit, run_id, what):
         engine.note_poll(node, run_id, status, seconds)
         if status in FAILED:
             raise NanoodleError("%s failed: %s" % (what, failure_reason(answer, status)), code="job-failed")
-        if status not in DONE:
-            continue
-        if kind == "model3d":
-            url, port = _model3d_status_url(answer, model_of(node)), "model"
-        else:
-            output = as_dict(as_dict(answer.get("data")).get("output") or answer.get("output"))
-            url, port = _video_status_url(output), "video"
-        if not url:
-            raise NanoodleError("completed but no %s url" % port, code="empty-result")
-        return {port: engine._media_ref(url),
-                **_asset_outputs(engine, _parse_status_assets(answer), url, kind)}
+        if status in DONE:
+            return answer
+
+
+def _wait(engine, node, run_id):
+    """The outputs of a finished video job: {output port: media}."""
+    answer = _finished(engine, node, run_id)
+    url = _video_status_url(reply_of(answer))
+    if not url:
+        raise NanoodleError("completed but no video url", code="empty-result")
+    return {"video": engine._media_ref(url), **asset_outputs(engine, status_assets(answer), url, "video")}
 
 
 def _video_status_url(output):
@@ -410,51 +293,62 @@ def run_lipsync(engine, node, inp, on_cost):
     return _wait(engine, node, run_id)
 
 
-def _view_images(engine, node, views):
-    """(the request key for several ordered views, the views it takes), or None when only the
-    first one can be used."""
-    spec = model3d_views(catalog_item(engine.catalog, "model3d", model_of(node)))
-    if not spec or len(views) < spec.min:
-        engine.input_dropped(node, (
-            "this model needs at least %d views for multi-view — using the first image only" % spec.min
-            if spec else "extra view image(s) ignored — this model takes a single image"))
-        return None
-    if len(views) > spec.max:
-        engine.input_dropped(node, "dropped %d view image(s) over this model's limit of %d"
-                             % (len(views) - spec.max, spec.max))
-    return spec.key, views[:spec.max]
-
-
 def run_model3d(engine, node, inp, on_cost):
-    node.fields["model"] = model_of(node) or MODEL3D_IMAGE_DEFAULT
-    takes = model3d_input_mods(engine.catalog, node.fields["model"])
-    prompt = text_field(node, "prompt").strip()
+    """Text, pictures or a 3D file to a 3D file, pictures of it or a report."""
+    node.fields["model"] = model = model_of(node) or MODEL3D_IMAGE_DEFAULT
+    catalog, prompt = engine.catalog, text_field(node, "prompt").strip()
+    takes, (returns, picture) = model3d_input_mods(catalog, model), model3d_returns(catalog, model)
+    mesh = as_url(inp.get("model") or "").strip()
+    if mesh and takes["mesh"] is False:     # None: nobody knows, so the mesh goes out
+        engine.input_dropped(node, "This model generates from scratch — the model wire stays, but this run ignores it.")
+        mesh = ""
     if prompt and not takes["text"]:
         engine.note(node, "This model takes an image only — the prompt stays, but this run ignores it.")
         prompt = ""
-    wired, view_key = {}, None
-    if inp.get("model"):
-        if takes["mesh"] is False:      # None: nobody knows, so the mesh goes out
-            engine.input_dropped(node, "This model generates from scratch — the model wire stays, "
-                                       "but this run ignores it.")
-        else:
-            wired["model_url"] = as_url(inp["model"]).strip()
-            if node.fields["model"] in MESH_MODE_MODELS:
-                wired["input_mode"] = "mesh"
+    if inp.get("image") and not takes["image"]:
+        engine.input_dropped(node, "This model takes a 3D file only — the image wire stays, but this run ignores it.")
     # The saved picture stands in for a wire that brought nothing, not for a blank one.
-    image = takes["image"] and as_url(inp["image"] if "image" in inp else node.fields.get("image"))
-    views = media_ports(inp, EDIT_IMG_RE) if image and "model_url" not in wired else []
-    pictures = [(image.strip(), "source image")] if image else []
-    if len(views) > 1 and (several := _view_images(engine, node, views)):
-        view_key, views = several
-        pictures = [(view, "view image") for view in views]
+    wired = {port_number(port): as_url(value).strip()
+             for port, value in {"image": node.fields.get("image"), **inp}.items()
+             if EDIT_IMG_RE.match(port) and not is_blank(as_url(value))}
+    plan = plan_pictures(catalog, model, sorted(wired), bool(inp.get("model")), bool(inp.get("reference")))
+    if plan.left:
+        engine.input_dropped(node, "%d view image(s) left out — without a model catalog nanoodle cannot tell how "
+                                   "this model takes them" % plan.left)
+    settings = dict(as_dict(node.fields.get("modelOpts")))
+    if mesh:
+        settings["model_url"] = mesh
+        if model in MESH_MODE_MODELS:
+            settings["input_mode"] = "mesh"
+    glb = glb_setting(settings, catalog, model) if feeds_glb_step(engine.takers(node.id)) else None
+    if glb:
+        key, value, was = glb
+        chosen, settings[key] = settings.get(key) is not None and not isinstance(was, list), value
+        if chosen:
+            engine.own_settings(node, ({}, [{"field": key, "value": was, "used": value, "opens": "GLB"}]))
+    check_json_settings(place_pictures(settings, plan), catalog, model)
 
-    saved = as_dict(node.fields.get("modelOpts"))
-    if view_key:    # the views are the whole input: no stale image saved under another model
-        saved = {key: value for key, value in saved.items() if key not in SINGLE_PICTURE_KEYS}
+    # The wired pictures go out in this order: the single one or the views, then the reference.
+    sent = list(dict.fromkeys([*([plan.image] if plan.image else []), *(port for port, _side in plan.views)]))
+    pictures = [(wired[port], "view image" if plan.views else "source image") for port in sent]
+    if plan.reference:
+        pictures.append((as_url(inp["reference"]).strip(), "reference image"))
 
     def submit(urls):
-        sent = {view_key: urls} if view_key else {**dict(zip(("imageDataUrl",), urls)), **wired}
-        return _submit(engine, node, on_cost, prompt, saved, sent)
-    beside = {"model": sum(map(inline_length, wired.values()))}
-    return _wait(engine, node, send_pictures(engine, node, pictures, beside, submit))
+        urls = dict(zip((*sent, "reference"), urls))
+        saved = place_pictures(settings, plan, urls.get, urls.get("reference"))
+        return _submit(engine, node, on_cost, prompt, saved, {"imageDataUrl": urls[plan.image]} if plan.image else {})
+    run_id = send_pictures(engine, node, pictures, {"model": inline_length(mesh)}, submit)
+    found = model3d_result(_finished(engine, node, run_id), model, returns)
+    if not found:
+        raise NanoodleError("completed but no model url, other file or report", code="empty-result")
+    report = returns is not None and "json" in returns
+    found = with_kinds(found, lambda link, **options: engine.file_kind(
+        link, **{"json": returns is None or report, **options}))
+    out = {**({"model": engine._media_ref(found.url)} if found.url else {}),
+           **asset_outputs(engine, found.assets, found.url, "model3d", picture, report),
+           **({"text": found.text} if found.text else {})}
+    if out.keys() <= {"assets"}:
+        engine.sent_changed(node, "output-missing",
+                            "the job returned no 3D model. The assets output lists what it did return")
+    return out

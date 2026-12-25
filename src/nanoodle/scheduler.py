@@ -24,9 +24,11 @@ from .graph import (NODE_TYPES, Node, competing_input_issues, display_name, is_f
 from .inputs import defaults_of, takes_text, wired_field
 from .iodef import derive_outputs
 from .missing_outputs import check_missing_files, check_still_render
+from .model3d_request import move_views
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
 from .quiet_wires import without_quiet_wires
 from .result import NodeRun, RunResult, main_port
+from .steps import model_of
 from .unset import js_trim
 from .wired_media import LINKED_SOUND_STEPS, WiredMedia
 from .wired_model import fit_wired_model
@@ -198,6 +200,8 @@ class GraphRun(object):
         self.engine = make_engine(self._worker_progress)
         self.engine.catalog = catalog
         self.engine.set_run_deadline(self.deadline, timeout)
+        self.engine.takers = lambda nid: [(link.from_port, link.to_port, graph.node(link.to_node).type)
+                                          for link in wires.outbound(nid)]
         self.stopped = None       # the error that ended the run early, for every open step
 
         self.runs = {nid: NodeRun() for nid in order}
@@ -539,6 +543,8 @@ class GraphRun(object):
         ready, not_sent = Node(node.id, node.type, {**fields, **wired}, node.name), []
         if "model" in wired:
             ready.fields, not_sent = fit_wired_model(ready, node, self.catalog, brought)
+            if node.type == "model3d":
+                inputs = move_views(inputs, model_of(node), model_of(ready), self.catalog)
         if node.type in LINKED_SOUND_STEPS and is_blank(inputs.get("audio")) and is_blank(inputs.get("video")):
             # The link in the step stands in for a wired sound.
             link = js_trim(ready.fields.get("url") or "")

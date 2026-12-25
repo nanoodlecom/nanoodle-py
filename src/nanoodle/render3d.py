@@ -12,6 +12,7 @@ from .errors import NanoodleError
 from .fields import is_true, number_of, round_half_up
 from .local_media import _data_url_from_file, _ffmpeg, frame_pattern, h264_args, work_folder
 from .media import media_bytes
+from .mesh_file import open_mesh
 
 _ASSETS = Path(__file__).with_name("render3d_assets")
 
@@ -74,8 +75,13 @@ def _check_model(data):
 
 
 def render(url, fields, *, fetcher, cancel_check, deadline):
-    scene, fps, duration, frames = render_plan(fields)
-    data = media_bytes(url, fetcher)
+    plan = render_plan(fields)
+    return open_mesh(url, ("glb", "gltf"), lambda source: media_bytes(source, fetcher),
+                     lambda data: _render(data, fields, plan, cancel_check, deadline))
+
+
+def _render(data, fields, plan, cancel_check, deadline):
+    scene, fps, duration, frames = plan
     _check_model(data)
 
     with work_folder() as tmp:
@@ -83,7 +89,6 @@ def render(url, fields, *, fetcher, cancel_check, deadline):
         # a 25 MB GLB that way can use the entire render deadline before frame 1.
         model = Path(tmp) / "model.glb"
         model.write_bytes(data)
-        del data
         with open_page("Render 3D", _ASSETS, "scene.html#local-file", {"model-file": model}, tmp,
                        cancel_check=cancel_check, deadline=deadline) as page:
             page.wait_for("window.__render3d?.ready || window.__render3d?.error || null")

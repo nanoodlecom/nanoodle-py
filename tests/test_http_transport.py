@@ -331,6 +331,20 @@ class WholeExchangeTest(unittest.TestCase):
         self.assertEqual(default_http("GET", self.server(script).url, timeout=0.4).body, b"x" * 8)
         self.assertFalse(default_http("GET", self.server(script).url, timeout=0.4, whole=True).complete)
 
+    def test_no_more_of_a_file_is_read_than_was_asked_for(self):
+        def script(n):
+            yield b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n%s\r\n" % (b"Content-Length: 9999\r\n" if n > 1 else b"")
+            yield b"x" * (0 if n > 1 else 2000)
+            time.sleep(1)       # whoever reads on runs out of time
+        server = self.server(script)
+        engine = Engine("k", "http://127.0.0.1:9", default_http, timeouts={"http": 0.3})
+        self.assertEqual(engine.read_media(server.url, enough=1024), ("audio/mpeg", b"x" * 1024))
+        for how in ("counted", "announced"):
+            with self.subTest(how=how), self.assertRaises(NanoodleError) as ctx:
+                engine.read_media(server.url, most=1000)
+            self.assertEqual(ctx.exception.code, "body-too-large")
+        self.assertEqual((server.connections, len(server.requests)), (3, 3))     # a broken off connection is not used again
+
     def test_a_proxy_follows_the_same_limits(self):
         proxy = self.drip(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n")
         gone = self.server()

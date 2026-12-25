@@ -56,6 +56,33 @@ class WavTest(unittest.TestCase):
             wav.cut(tone(1, 8000, 1), 9, 1, 8000)
         self.assertEqual(ctx.exception.code, "media-failed")
 
+    def test_the_steps_that_take_a_sound_decide_its_quality(self):
+        for takers, sound in (((), "full"), (("trim", "soundtrack"), "full"), (("trim", "remix"), "fit"),
+                              (("cleanvoice",), "fit"), (("remix", "transcribe"), 16000), (("llm",), 16000),
+                              (("lipsync",), 16000)):
+            self.assertEqual(wav.sound_for(takers), sound, takers)
+
+    def test_a_clip_keeps_its_own_sound_up_to_a_size(self):
+        clip = tone(1, 44100, 2)
+        self.assertEqual(wav.cut(clip, 0, 0, "full"), clip)
+        self.assertEqual(wav.cut(clip, 0.5, 0, "fit"), wav._header(88200, 44100, 2) + clip[-88200:])
+        with mock.patch.dict(wav.OWN_SOUND_BYTES, fit=len(clip) - 45):
+            made = wav.cut(clip, 0, 0, "fit")
+        self.assertEqual((struct.unpack_from("<HHI", made, 20), len(samples_of(made))), ((1, 1, 16000), 16000))
+
+    def test_numbers_of_another_kind_become_whole_ones(self):
+        raw = array.array("f", (0, 0.5, -1, 1.5)).tobytes()
+        clip = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(raw), b"WAVE", b"fmt ", 16, 3, 2, 8000, 64000, 8, 32,
+                           b"data", len(raw)) + raw
+        self.assertEqual(list(samples_of(wav.cut(clip, 0, 0, "full"))), [0, 16383, -32768, 32767])
+
+    def test_many_channels_become_one_without_ffmpeg(self):
+        clip = tone(1, 16000, 6)
+        self.assertIsNone(wav.cut(clip, 0, 0, "full"))
+        with mock.patch("nanoodle.local_media.shutil.which", return_value=None):
+            made = MediaRef(trim_audio_to_wav(make_data_url(clip, "audio/wav"), 0, 1, "full")).bytes()
+        self.assertEqual(struct.unpack_from("<HHI", made, 20), (1, 1, 16000))
+
     def test_other_files_are_left_to_ffmpeg(self):
         self.assertIsNone(wav.cut(b"ID3\x04", 0, 1, 16000))
         compressed = bytearray(tone(1, 8000, 1))

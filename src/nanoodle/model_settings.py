@@ -10,7 +10,8 @@ value that the model will not use as it is, for a warning. {"field", "value"} wa
 out because nothing says that the model takes the setting. {"field", "value", "used"}
 gave way to a value that the model offers. With "copy" the value stood in modelOpts and
 gave way to the step's own; with "filled_in" nobody chose it. What a step saved for another
-model than the one a wire names is taken out first (wired_model.py).
+model than the one a wire names is taken out first (wired_model.py). With "opens" the value gave way to
+what the next step can open.
 """
 
 import math
@@ -427,6 +428,12 @@ def _catalog_format(params):
     return values and {"key": "output_format", "values": values, "default": "mp3" if default is None else default}
 
 
+def track_modes(row):
+    """What a remix model can do with a track. "text" is not among it: that writes a new song from the prompt."""
+    modes = as_dict(supported(row)).get("music_mode")
+    return [mode for mode in modes if mode != "text"] if isinstance(modes, list) else []
+
+
 def audio_settings(node, row):
     """For a Music, Speech or Remix step, without its advanced parameters (audio_nodes.audio_params).
 
@@ -502,6 +509,24 @@ def audio_settings(node, row):
         else:
             not_sent.append({"field": "language", "value": chosen})
 
+    # What a Remix step does with its track. audio_params adds the mode of a step that has none.
+    def put_track_work():
+        modes = track_modes(row)
+        mode = js_trim(js_string(fields["music_mode"])) if _filled(fields.get("music_mode")) else ""
+        if mode in modes:
+            send["music_mode"] = mode
+        elif mode and (modes or unlisted):
+            not_sent.append({"field": "music_mode", "value": mode, **({"used": modes[0]} if modes else {})})
+        for field in ("strength", "repainting_start", "repainting_end"):
+            asked, limits = number_of(fields.get(field)), known.get(field)
+            if asked is None or not (limits or unlisted):
+                continue
+            if limits:
+                low, high = (number_of(as_dict(limits).get(end)) for end in ("min", "max"))
+                send[field] = _clamp(asked, -math.inf if low is None else low, math.inf if high is None else high)
+            if send.get(field) != asked:
+                not_sent.append({"field": field, "value": asked, **({"used": send[field]} if limits else {})})
+
     if node.type == "music":
         # Nothing is sung in a sound effect.
         name = row.get("name")
@@ -537,6 +562,7 @@ def audio_settings(node, row):
         # A cover model whose catalog row lists no formats must not receive a stale response_format.
         if unlisted or file_type:
             put_format()
+        put_track_work()
     return send, not_sent
 
 
@@ -554,6 +580,9 @@ def not_sent_message(entry, model):
     if entry.get("filled_in"):
         return "%s %s was not sent, because the editor used to fill it in by itself. %s detects the language.%s" % (
             field, shown, model, by_hand)
+    if entry.get("opens"):
+        return "%s %s was not sent, because the next step opens only %s. Remove its wire to get %s." % (
+            field, shown, entry["opens"], shown)
     if "used" not in entry:
         return ("%s was not sent, because nothing says that %s takes it. "
                 "Pass a model catalog that has this model with --catalog.%s" % (field, model, by_hand))

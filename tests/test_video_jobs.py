@@ -11,8 +11,8 @@ from tests._util import FAST, MockedTest
 
 from nanoodle import NanoodleError, RunError
 from nanoodle.engine import Engine
+from nanoodle.job_files import model3d_status_url
 from nanoodle.media import MEDIA_INLINE_MAX, make_data_url, parse_data_url
-from nanoodle.video_nodes import _model3d_status_url
 
 SUBMIT, STATUS = "/api/generate-video", "/api/video/status"
 
@@ -176,8 +176,8 @@ class Model3dJobTest(JobTest):
 
     def test_idol_returns_its_splat(self):
         output = {"kind": "3d", "model_url": "https://cdn/preview.glb", "model_mesh": {"url": "https://cdn/splat.ply"}}
-        self.assertEqual(_model3d_status_url({"output": output}, "speridlabs/idol"), "https://cdn/splat.ply")
-        self.assertEqual(_model3d_status_url({"output": output}, "other"), "https://cdn/preview.glb")
+        self.assertEqual(model3d_status_url({"output": output}, "speridlabs/idol"), "https://cdn/splat.ply")
+        self.assertEqual(model3d_status_url({"output": output}, "other"), "https://cdn/preview.glb")
 
 
 if __name__ == "__main__":

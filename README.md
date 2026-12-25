@@ -211,7 +211,9 @@ into a moving video) are local too. They need no key.
 - \* **inpaint:** white in the mask is painted, black is kept.
 - † **decide:** picks a picture, chooses a label, scores, or answers yes or no. With
   pictures it needs FFmpeg.
-- ‡ **model3d:** turns a picture or a prompt into a GLB. The output port is `model`.
+- ‡ **model3d:** turns pictures or a prompt into a 3D file, or works on a file you have.
+  The output port is `model`, and models that also give depth, masks, points or a report
+  have [ports for those](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#what-a-3d-job-returns).
 - § **cleanvoice:** needs a public `http(s)` link to the sound or video.
 
 Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
@@ -299,6 +301,7 @@ wf.run({"Image": raw_bytes})                           # bytes
 Files travel inside the request, so they are limited to about 4.4 MB (3.5 MB for
 Transcribe). Larger pictures are compressed, and made smaller only when that is not enough.
 `result.notices` then has both sizes. Other files are refused before paying.
+A public `https` link to a recording goes to Transcribe as a link, so it can be longer.
 
 ### Progress and errors
 

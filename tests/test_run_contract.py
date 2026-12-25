@@ -474,9 +474,9 @@ class ViewsTest(RunCase):
         catalog = {"model3d": [{"id": "m", "modalities": ["image"], "supported_parameters": params}]}
         nodes = [step(p, "upload", image=IMG) for p in ports] + [
             step("m", "model3d", model="m", modelOpts={"image_url": "https://x/old.png"})]
-        with self.assertRaises(RunError), warnings.catch_warnings():
-            warnings.simplefilter("ignore")   # it says which views were not sent
-            self.workflow(nodes, [link(p, "image", "m", p) for p in ports], catalog=catalog).run()
+        workflow = self.workflow(nodes, [link(p, "image", "m", p) for p in ports], catalog=catalog)
+        with self.assertRaises(RunError, msg="refused at the provider"):
+            workflow.run()
         return self.http.bodies[-1]
 
     def test_views(self):
@@ -485,10 +485,9 @@ class ViewsTest(RunCase):
         self.assertEqual(body["images"], [IMG, IMG])
         self.assertNotIn("image_url", body)
         self.assertNotIn("imageDataUrl", body)
-        self.assertEqual(len(self.run_views(listed, ["image", "image2", "image3"])["images"]), 2)
-        body = self.run_views({}, ["image", "image2", "image3"])
-        self.assertNotIn("images", body)
-        self.assertEqual(body["imageDataUrl"], IMG)
+        for params, message in ((listed, "takes at most 2 pictures"), ({}, "takes one picture, and 3 are wired")):
+            with self.assertRaisesRegex(NanoodleError, message):
+                self.run_views(params, ["image", "image2", "image3"])
 
     def test_views_need_the_first_one(self):
         with self.assertRaisesRegex(NanoodleError, "missing required input: Image"):

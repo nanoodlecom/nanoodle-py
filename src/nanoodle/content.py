@@ -1,20 +1,22 @@
 """Links to results: which are fetched with the key, which are handed on as they are.
 
-The provider answers with links of three kinds. A content path on its own host
+The provider answers with links of four kinds. A content path on its own host
 needs the key, so nobody else can open it: it is fetched here, and either leads
-to a file host (whose link is handed on) or answers with the file. Any other API
-address is refused, because its answer would be fetched with the caller's key and
-end up in an output. Every other link is public and is not touched.
+to a file host (whose link is handed on) or answers with the file. A content path
+with a signature that is still valid opens without the key and is handed on. Any
+other API address is refused, because its answer would be fetched with the caller's
+key and end up in an output. Every other link is public and is not touched.
 """
 
 import re
+import time
 import urllib.parse
 
 from .errors import NanoodleError
-from .media import MediaRef, is_data_url, is_page_type, make_data_url, media_type
+from .media import MediaRef, is_no_file, make_data_url, media_type
 from .result import main_port
 from .transport import MAX_REQUESTS, origin_of, redirect_target, same_origin, shown_url
-from .unset import js_trim
+from .unset import js_number, js_trim
 
 # The exact paths that answer with a file. A prefix is not enough.
 CONTENT_PATHS = frozenset((
@@ -30,9 +32,25 @@ def _on_api(url, base_url):
     return same_origin(url, base_url) and re.match(r"/(?:api|v1)(?:/|$)", path) is not None
 
 
+def _query(url):
+    """The first value of each name in a link's query."""
+    try:
+        return {name: values[0] for name, values in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).items()}
+    except ValueError:
+        return {}
+
+
+def _is_signed(url):
+    """Does the link's own signature open the file, until ``expires`` (in seconds)? Picture links always need the
+    key."""
+    path, query = urllib.parse.urlsplit(url).path, _query(url)
+    return (re.search(r"/content/?\Z", path) is not None and "/images/" not in path and "sig" in query
+            and js_number(query.get("expires")) > time.time())
+
+
 def _is_content(url, base_url):
-    """True for a content path, False for a public link; raises for the rest of the API."""
-    if not _on_api(url, base_url):
+    """True for a content path, False for a public or signed link; raises for the rest of the API."""
+    if not _on_api(url, base_url) or _is_signed(url):
         return False
     if urllib.parse.urlsplit(url).path not in CONTENT_PATHS:
         raise NanoodleError("%s is not a content file, so it was not fetched" % shown_url(url), code="download")
@@ -50,31 +68,38 @@ def _absolute(link, base_url):
     return url
 
 
-def _file_id(url):
+def file_id(url):
     """The id in a content link, for a message that must leave the rest of the query out. It is
     all that is left to find the file by when the answer named no job."""
-    try:
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
-    except ValueError:
-        return None
-    ids = [query[name][0] for name in ("id", "rid", "runId", "requestId") if name in query]
+    query = _query(url)
+    ids = [query[name] for name in ("id", "rid", "runId", "requestId") if name in query]
     return next((i for i in ids if re.fullmatch(r"[\w.:-]{1,128}", i, re.ASCII)), None)
 
 
-def media_of(resp, url):
-    """(mime, bytes) of a file that was asked for; mime is None when the server did not name it."""
+def whole_link(link, base_url):
+    """A result's link as an address that anybody can place: a relative one belongs to the provider."""
+    try:
+        return _absolute(js_trim(link), base_url)
+    except NanoodleError:
+        return link
+
+
+def media_of(resp, url, json=False):
+    """(mime, bytes) of a file that was asked for; mime is None when the server did not name it. ``json``: the
+    file may be JSON, which is otherwise what a server says when it has none."""
     if not 200 <= resp.status < 300:
         raise NanoodleError("could not fetch %s (HTTP %d)" % (shown_url(url), resp.status),
                             code="download", status=resp.status)
     mime = media_type(resp.header("content-type"))
-    if is_page_type(mime) or not resp.body:
+    if is_no_file(resp.body, mime, json):
         raise NanoodleError("%s answered with %s instead of a file" % (shown_url(url), mime if resp.body else "nothing"),
                             code="download")
     return mime, resp.body
 
 
-def resolve(url, base_url, read):
-    """A link anybody can open, or a data: URL. ``read(url)`` asks with the key and follows nothing."""
+def resolve(url, base_url, read, json=False):
+    """A link anybody can open, or a data: URL. ``read(url)`` asks with the key and follows nothing. ``json`` as
+    in ``media_of``."""
     link = js_trim(url)
     if re.match(r"(?:data|blob):", link[:5], re.I):
         return link
@@ -87,7 +112,7 @@ def resolve(url, base_url, read):
         resp = read(current)
         target = redirect_target(resp, current)
         if target is None:
-            mime, data = media_of(resp, current)
+            mime, data = media_of(resp, current, json)
             return make_data_url(data, mime)
         if origin_of(target) is None or urllib.parse.urlsplit(target).username is not None:
             raise NanoodleError("%s redirects to no usable location" % shown_url(current), code="download")
@@ -103,9 +128,9 @@ def _links(value):
             if isinstance(v, (str, MediaRef))}
 
 
-def publish(engine, node, inp, out):
+def publish(engine, node, inp, out, files):
     """A finished step's media with every link made usable outside this run, each
-    link once. The step has been paid for, so a failure names its job.
+    link once. The step has been paid for, so a failure names its job (result_files.py).
 
     Media that only passes through was published by the step it came from. It is
     left alone, because it may be another server's: such a link must never be
@@ -113,89 +138,86 @@ def publish(engine, node, inp, out):
 
     Only the step's own output decides whether it worked. A companion file or one of
     several pictures that cannot be fetched is left out, with a notice, and the first
-    picture that arrived stands in for a chosen one that is lost. The whole link of what is
-    lost is in the notice's or the error's ``url``, never in the words.
+    picture that arrived stands in for a chosen one that is lost. A 3D job that has no mesh
+    fails only when nothing could be fetched. The whole link of what is lost is in the notice's
+    or the error's ``url``, never in the words.
     """
     if not isinstance(out, dict) or node.type == "endpoint":
         return out
-    from_provider = node.spec().get("network")
     arrived = set().union(*map(_links, inp.values()))
-    resolved, lost = {}, {}
+    lost = {}       # link -> error
 
-    def usable(ref):
+    def collect(ref):
+        """The file, or None when it cannot be had."""
         if not ref.url or ref.url.startswith("data:") or ref.url in arrived:
             return ref
-        if ref.url not in resolved:
-            url = engine.resolve_content_url(ref.url)
-            if from_provider and origin_of(url) is None and not is_data_url(url):
-                raise NanoodleError("the result is not an http(s) link", code="download")
-            resolved[ref.url] = ref if url == ref.url else engine._media_ref(url, mime=ref.mime)
-        return resolved[ref.url]
-
-    def uncollected(ref, error):
-        """What to say about a paid file that cannot be fetched, with a way to find it."""
-        job, file_id = engine.run_ids().get(node.id), _file_id(ref.url)
-        if job is not None:
-            return "%s — the finished result is NanoGPT job %s" % (error, job)
-        return "%s — the finished file has the id %s" % (error, file_id) if file_id else str(error)
-
-    def collect(label, ref, told=True):
-        """The file, or None when it cannot be had. ``told``: a notice says so, once per link."""
-        if ref.url in lost:
-            return None
         try:
-            return usable(ref)
+            url = files.collect(ref.url)
         except NanoodleError as error:
-            if error.code not in ("download", "redirect"):
+            if error.code != "download":
                 raise
-            lost[ref.url] = failure = NanoodleError(uncollected(ref, error), code="download", status=error.status)
-            failure.url = whole_link(ref.url)
-            if told:
-                engine.output_dropped(node, "%s left out: %s" % (label, failure), failure.url, label)
-        return None
+            lost[ref.url] = error
+            return None
+        return ref if url == ref.url else engine._media_ref(url, mime=ref.mime)
 
-    def whole_link(link):
+    def read(ref):
+        """The words of a report that came as a file."""
         try:
-            return _absolute(js_trim(link), engine.base_url)
-        except NanoodleError:
-            return link
+            return files.read(ref.url)
+        except NanoodleError as error:
+            if error.code != "download":
+                raise
+            lost[ref.url] = error
+            return None
 
-    def collect_all(port, refs):
+    def collect_all(refs):
         """[(position, file)] of what arrived."""
-        found = [(i, collect("%s %d" % (port, i + 1), ref, told=False)) for i, ref in enumerate(refs)]
+        found = [(i, collect(ref)) for i, ref in enumerate(refs)]
         return [(i, ref) for i, ref in found if ref is not None]
 
-    def tell(port, refs):
-        for link in dict.fromkeys(ref.url for ref in refs if ref.url in lost):
-            engine.output_dropped(node, "one of the %s left out: %s" % (port, lost[link]), lost[link].url)
+    def tell(what, link, port=None):
+        engine.output_dropped(node, "%s left out: %s" % (what, lost[link]), lost[link].url, port)
 
     def is_list(value):
         return isinstance(value, list) and value and all(isinstance(v, MediaRef) for v in value)
 
-    main, done = main_port(node, out), {}
+    main, done, gone = main_port(node, out), {}, {}
+    if node.type == "model3d" and "model" not in out:
+        main = None
     value = out.get(main)
     pictures = out.get("images") if main == "image" and is_list(out.get("images")) else None
     if isinstance(value, MediaRef):
-        arrived_pictures = collect_all("images", pictures) if pictures else []
-        done[main] = collect(main, value, told=False) or (arrived_pictures[0][1] if arrived_pictures else None)
+        arrived_pictures = collect_all(pictures) if pictures else []
+        done[main] = collect(value) or (arrived_pictures[0][1] if arrived_pictures else None)
         if done[main] is None:
             raise lost[value.url]
-    else:
+    elif main:
         done[main] = value
     for port, value in out.items():
         if port == main:
             continue
         if isinstance(value, MediaRef):
-            value = collect(port, value)
+            value, link = read(value) if port == "text" else collect(value), value.url
             if value is None:
+                gone[port] = link
                 continue
         elif is_list(value):
-            kept = collect_all(port, value)
-            tell(port, value)
+            kept = collect_all(value)
+            for link in dict.fromkeys(ref.url for ref in value if ref.url in lost):
+                tell("one of the " + port, link)
             value = [ref for _i, ref in kept]
             if port == "images" and isinstance(out.get("layers"), list):
                 done["layers"] = [out["layers"][i] for i, _ref in kept]     # one entry per picture
         elif port in done:
             continue
         done[port] = value
+    # A 3D step also looked into files that have no output of their own.
+    others = [link for link, _error in files.errors() if link not in lost]
+    if main is None and not done.keys() - {"assets"} and (gone or others):
+        raise lost[next(iter(gone.values()))] if gone else files.errors()[0][1]
+    lost.update(files.errors())
+    for port, link in gone.items():
+        tell(port, link, port)
+    for link in others:
+        tell("one of the files", link, "")
     return {port: done[port] for port in out if port in done}

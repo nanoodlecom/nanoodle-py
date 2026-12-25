@@ -10,6 +10,7 @@ from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_word
 from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, display_name, frame_count, locked_node, optional_node,
                     topo_order, wired_frames_floor)
+from .unset import js_string, js_trim
 
 # What a custom endpoint can work with in place of a prompt, when a wire brings it.
 ENDPOINT_INPUTS = ("text", "image", "audio", "video")
@@ -142,14 +143,20 @@ SETTING_SPECS = {
               ("seed", "Seed", "number", None, None)],
     "remix": [("model", "Model", "model", None, None),
               ("lyrics", "Lyrics", "textarea", None, None),
-              ("duration", "Duration (s)", "number", None, None)],
+              ("duration", "Duration (s)", "number", None, None),
+              ("music_mode", "What to do with the track", "select", "", None),
+              ("strength", "Strength", "number", None, None),
+              ("repainting_start", "Repaint or extend from (s)", "number", None, None),
+              ("repainting_end", "Repaint or extend to (s)", "number", None, None)],
     "tts": [("model", "Model", "model", None, None),
             ("voice", "Voice", "text", None, None),
             ("language", "Language", "text", None, None),
             ("speed", "Speed", "number", "1", None),
             ("instructions", "Voice instructions", "textarea", None, None)],
     "transcribe": [("model", "Model", "model", None, None),
-                   ("language", "Language", "text", "auto", None)],
+                   ("language", "Language", "text", "auto", None),
+                   ("output", "Output", "select", "text", ["text", "times", "srt", "speakers"]),
+                   ("url", "Public link (when nothing is wired)", "text", None, None)],
     "cleanvoice": [("model", "Model", "model", None, None),
                    ("url", "Public link (when nothing is wired)", "text", None, None)],
     "model3d": [("model", "Model", "model", None, None)],
@@ -291,6 +298,8 @@ def derive_inputs(graph, catalog=None, unlisted=None):
             # A wired text is the prompt, and with a wired picture, sound or clip none is needed.
             if node.type == "endpoint" and field == "prompt" and any(map(fed, ENDPOINT_INPUTS)):
                 optional = True
+            if node.type == "mupload":      # its public link stands in for the file
+                spec_def = js_trim(js_string(node.fields.get("url") or "")) or None
             out.append(InputSpec("", node.id, field, kind, label,
                                  optional=optional or author_optional,
                                  default=_field_default(node, field, spec_def), node_name=name))

@@ -430,25 +430,42 @@ class EstimateFollowsSentTest(unittest.TestCase):
         one = priced(b, both, wire("image"), [src])
         self.assertEqual(one["strict"]["basis"], "catalog")
         self.near(one["strict"]["usd"], 0.6)
-        # This runner sends no list of views: wired views are priced as the dearer of the two inputs.
-        views = priced(b, both, wire("image", "image2", "image3"), [src])
+        # Two views to a model whose entry asks for at least three: a run refuses them.
+        three = {"model3d": [{"id": "m/views", "supported_parameters": {"parameters": {
+            "images": {"type": "array", "minItems": 3, "maxItems": 4}}},
+            "pricing": {"per_run": 0.6, "per_run_by_variant": by, "default_variant": "image:standard"}}]}
+        v = {"id": "n", "type": "model3d", "fields": {"model": "m/views", "prompt": "a chair"}}
+        self.assertIsNone(sent_body(v, three, {"image": PNG_DATA_URL, "image2": PNG_DATA_URL}))
+        views = priced(v, three, wire("image", "image2"), [src])
         self.assertIsNone(views["strict"]["usd"])
         self.near(views["loose"]["usd"], 0.9)
 
     def test_media_saved_in_a_3d_steps_model_opts_goes_out_unless_the_mesh_the_runner_sends_replaces_it(self):
         by = {"text:standard": 0.48, "image:standard": 0.6, "multiview:standard": 0.5}
-        three = {"model3d": [{"id": "m/views", "pricing": {"per_run": 0.6, "per_run_by_variant": by,
-                                                           "default_variant": "image:standard"}}]}
+        three = {"model3d": [{"id": "m/views", "supported_parameters": {"parameters": {
+            "images": {"type": "array", "minItems": 3, "maxItems": 4}}},
+            "pricing": {"per_run": 0.6, "per_run_by_variant": by, "default_variant": "image:standard"}}]}
         saved = ["https://example.test/a.png", "https://example.test/b.png", "https://example.test/c.png"]
         src = {"id": "u", "type": "upload", "fields": {"image": PNG_DATA_URL}}
         n = {"id": "n", "type": "model3d", "fields": {"model": "m/views", "prompt": "a chair", "modelOpts": {"images": saved}}}
-        # The wired image goes out, and the saved list with it.
+
+        def wire(*ports):
+            return [{"from": {"node": "u", "port": "image"}, "to": {"node": "n", "port": port}} for port in ports]
+        # A single picture goes out, and the saved list with it.
         body = sent_body(n, three, {"image": PNG_DATA_URL})
         self.assertEqual(body["imageDataUrl"], PNG_DATA_URL)
         self.assertEqual(body["images"], saved)
-        wired = priced(n, three, [{"from": {"node": "u", "port": "image"}, "to": {"node": "n", "port": "image"}}], [src])
+        wired = priced(n, three, wire("image"), [src])
         self.assertIsNone(wired["strict"]["usd"])
         self.assertEqual(wired["loose"]["basis"], "guess")
+        # Two views fall short of the minimum: a run refuses them. Three replace the saved list.
+        self.assertIsNone(sent_body(n, three, {"image": PNG_DATA_URL, "image2": PNG_DATA_URL}))
+        self.assertIsNone(priced(n, three, wire("image", "image2"), [src])["strict"]["usd"])
+        body = sent_body(n, three, {port: PNG_DATA_URL for port in ("image", "image2", "image3")})
+        self.assertEqual(body["images"], [PNG_DATA_URL] * 3)
+        views = priced(n, three, wire("image", "image2", "image3"), [src])
+        self.assertIsNone(views["strict"]["usd"], "there are model options")
+        self.near(views["loose"]["usd"], 0.5)
         # A wired mesh replaces a saved model_url, except on a model that is known to take none.
         mesh_by = {"text:standard": 0.3, "image:standard": 0.6}
         cats = {"model3d": [

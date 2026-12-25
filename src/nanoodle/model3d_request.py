@@ -153,16 +153,16 @@ def move_views(inp, chosen, runs, catalog):
             continue
         side = before.sides[number - 1]
         if side not in after.sides:
-            raise _unsupported("the model %s takes no %s — remove that wire, or name another model" % (runs, _view(side)))
+            raise _unsupported("the model %s takes no %s — remove that wire, or name another model"
+                               % (runs, _view(side)))
         at = after.sides.index(side) + 1
         moved["image" if at == 1 else "image%d" % at] = value
     return moved
 
 
-def feeds_glb_step(graph, links):
-    """Does one of these wires lead to a step that opens a 3D file here? They read GLB."""
-    return any(link.from_port == link.to_port == "model"
-               and graph.node(link.to_node).type in ("render3d", "slice-3d") for link in links)
+def feeds_glb_step(takers):
+    """Does one of these wires (engine.takers) lead to a step that opens a 3D file here? They read GLB."""
+    return any(out == into == "model" and ntype in ("render3d", "slice-3d") for out, into, ntype in takers)
 
 
 def _is_glb(option):

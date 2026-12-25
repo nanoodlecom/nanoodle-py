@@ -11,9 +11,10 @@ def main_port(node, out):
     type declares, except where a wire or a setting decides what the step makes."""
     if node.type == "endpoint":
         return endpoint_out_port(node, emitted=out)[0]
-    if node.type == "render3d":
-        return "video" if "video" in out else "image"
-    return node.spec()["outputs"][0][0]
+    ports = [port for port, _type in node.spec()["outputs"]]
+    # A render is a picture or a video, and a 3D job that makes no mesh returns something else.
+    made = [port for port in ports if port in out] if node.type in ("render3d", "model3d") else ()
+    return (made or ports)[0]
 
 
 class NodeRun(object):
