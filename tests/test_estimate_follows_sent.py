@@ -925,6 +925,15 @@ class EstimateFollowsSentTest(unittest.TestCase):
                                           {"id": "v", "type": "vupload", "fields": {"duration": 5}}])
         self.assertIsNone(line["strict"]["usd"])
 
+    def test_a_decide_mode_in_another_case_is_priced_as_the_mode_it_is_read_as(self):
+        rows = [{"id": "d", "pricing": {"prompt": 1, "completion": 0, "unit": "per_million_tokens"}}]
+
+        def usd(mode):
+            step = {"id": "a", "type": "decide", "fields": {"model": "d", "mode": mode, "question": "ok?"}}
+            return priced(step, {"chat": rows, "decision": rows})["loose"]["usd"]
+        self.near(usd("YesNo"), usd("yesno"))
+        self.near(usd("Pick"), 2 * usd("yesno"))    # a pick asks twice
+
     def test_the_estimate_reads_any_stored_value(self):
         cats = {"audio": [{"id": "x", "supported_parameters": {"min_duration": 5, "max_duration": 60},
                            "pricing": {"per_second": 0.01}}]}
