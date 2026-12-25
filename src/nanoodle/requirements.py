@@ -285,6 +285,12 @@ def _check_lyrics(node, wired_fields, extra):
 
 def _check_settings(node, wired_fields, catalog):
     """Refuse stored settings that no step can work with, by reading them as the step will."""
+    if node.type == "vlettering":
+        from .vlettering import check_film_words, check_finish
+        if "text" not in wired_fields:
+            check_film_words(node.fields.get("text"))
+        if "finish" not in wired_fields:
+            check_finish(node.fields.get("finish"))
     _check_limits(node, wired_fields)
     fields, check = _LOCAL_CHECKS.get(node.type, ((), None))
     if check and not wired_fields & fields:
@@ -419,6 +425,8 @@ def _own_tools(node, ports, wired_fields):
     if node.type == "render3d":
         video = "mode" not in wired_fields and fields.get("mode") == "video"
         return ("ffmpeg", H264, CHROMIUM) if video else (CHROMIUM,)
+    if node.type == "vlettering":
+        return (CHROMIUM, "ffmpeg", H264, *(("ffprobe",) if "video" in ports else ()))
     if node.type == "upload":       # a Texture maker recipe has to be drawn
         return (CHROMIUM,) if "image" not in wired_fields and isinstance(fields.get("image"), dict) else ()
     if node.type == "decide":       # pictures are made smaller for the decision model

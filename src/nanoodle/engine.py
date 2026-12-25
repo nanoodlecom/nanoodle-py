@@ -515,11 +515,29 @@ class Engine(object):
         }
 
     @contextlib.contextmanager
-    def chromium_opts(self, step):
-        """_local_opts for a step that draws in Chromium. All its work, downloads too, must fit into two minutes."""
+    def drawing_limit(self, step):
+        """All work of a step that draws in Chromium, downloads too, must fit into two minutes. Gives a
+        function that any thread can call to say that work goes on: from then on it has two more minutes."""
         from .chromium import LIMIT_S
-        error = NodeCancelled("%s exceeded the two-minute limit" % step, code="timeout")
-        with self.step_limit(time.monotonic() + LIMIT_S, error):
+        outer = self._step_limit_now()
+
+        def two_minutes(message):
+            own = time.monotonic() + LIMIT_S, NodeCancelled(step + message, code="timeout")
+            return own if outer is None or own[0] < outer[0] else outer
+
+        limit = self._tls.limit = list(two_minutes(" exceeded the two-minute limit"))
+
+        def alive():
+            limit[:] = two_minutes(": no new picture for two minutes")
+        try:
+            yield alive
+        finally:
+            self._tls.limit = outer
+
+    @contextlib.contextmanager
+    def chromium_opts(self, step):
+        """_local_opts for a step that draws in Chromium."""
+        with self.drawing_limit(step):
             yield self._local_opts()
 
     # ---- transport helpers -------------------------------------------------
@@ -949,6 +967,11 @@ class Engine(object):
         self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node), "message": message})
         disclose("node %s: %s" % (node.id, message))
 
+    def note_percent(self, node, percent):
+        """Say how much of a long drawing is done."""
+        self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node),
+                        "message": "drawing… %d%%" % percent, "percent": percent})
+
     def sent_changed(self, node, code, message):
         """Say, also in the result, that something else went out than what was wired or set."""
         self.notices.append({"code": code, "message": message, "node_id": node.id, "name": display_name(node)})
@@ -1138,6 +1161,14 @@ def _run_lettering(engine, node, inp, on_cost):
         return {"image": engine._media_ref(draw_lettering(node.fields, pictures, **opts))}
 
 
+def _run_vlettering(engine, node, inp, on_cost):
+    from .vlettering import draw_film
+    with engine.drawing_limit("Video lettering") as alive:
+        return {"video": engine._media_ref(draw_film(
+            node.fields, inp, alive=alive, note=partial(engine.note, node),
+            percent=partial(engine.note_percent, node), **engine._local_opts()))}
+
+
 def _run_sprite(engine, node, inp, on_cost):
     from .sprite_stack import run_sprite
     return run_sprite(engine, node, inp, on_cost)
@@ -1245,6 +1276,7 @@ _EXECUTORS = {
     "sprite-stack-render": _run_sprite,
     "render3d": _run_render3d,
     "lettering": _run_lettering,
+    "vlettering": _run_vlettering,
     "resize": _run_resize,
     "composite": _run_composite,
     "depthshift": _run_depthshift,

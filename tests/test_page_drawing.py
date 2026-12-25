@@ -23,7 +23,7 @@ from unittest.mock import patch
 from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.chromium import open_page
 from nanoodle.media import make_data_url
-from nanoodle.page_drawing import _ASSETS, NO_WORDS, TOO_MANY_LETTERS, check_words, draw_texture
+from nanoodle.page_drawing import ASSETS, NO_WORDS, TOO_MANY_LETTERS, check_words, draw_texture
 from nanoodle.pictures import resize_crop_image
 from nanoodle.texture_recipe import texture_recipe
 
@@ -56,7 +56,7 @@ def recipes():
 @contextlib.contextmanager
 def page(**limits):
     limits = {"cancel_check": lambda: None, "deadline": time.monotonic() + 60, **limits}
-    with tempfile.TemporaryDirectory() as temp, open_page("Test", _ASSETS, "page.html", {}, temp, **limits) as opened:
+    with tempfile.TemporaryDirectory() as temp, open_page("Test", ASSETS, "page.html", {}, temp, **limits) as opened:
         yield opened
 
 
@@ -227,7 +227,7 @@ class ExitTest(unittest.TestCase):
 @needs_browser
 class BrowserTest(unittest.TestCase):
     def test_recipes_are_read_as_the_packaged_texture_maker_reads_them(self):
-        source = (_ASSETS / "texture" / "recipe.mjs").read_text(encoding="utf-8")
+        source = (ASSETS / "texture" / "recipe.mjs").read_text(encoding="utf-8")
         original = re.search(r"^function textureRecipe.*?\n}\n", source, re.S | re.M)[0]
         tried = recipes()
         with page() as opened:

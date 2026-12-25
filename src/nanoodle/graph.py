@@ -76,6 +76,8 @@ NODE_TYPES = {
                    "dynamic": [EDIT_IMG_RE]},
     "lettering":  {"title": "Lettering",        "outputs": [("image", "image")],
                    "static": ["material", "background"]},
+    "vlettering": {"title": "Video lettering",  "outputs": [("video", "video")],
+                   "static": ["video", "background", "audio", "material"]},
     "depthshift": {"title": "Depth Shift",      "outputs": [("video", "video")],
                    "static": ["image", "depth"]},
     "vision":     {"title": "Vision",           "outputs": [("text", "text")],
@@ -152,6 +154,8 @@ _WIRE_FIELDS = {
     "resize": ("mode", "width", "height"),
     "composite": ("layout", "gap", "background"),
     "lettering": ("text", "font", "finish", "color", "backgroundColor"),
+    "vlettering": ("text", "finish", "font", "color", "backgroundColor", "size", "place", "start", "ending", "aspect",
+                   "duration"),
     "depthshift": ("shiftX", "shiftY", "frames", "fps"),
     "vision": ("model", "q"),
     "decide": ("model", "mode", "question", "options", "levels", "gate"),  # branching is authored

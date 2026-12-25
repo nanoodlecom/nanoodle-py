@@ -11,10 +11,10 @@ from contextlib import contextmanager
 
 from .branches import plan_branches, potentially_skipped_nodes
 from .errors import NanoodleError, UnsupportedNodeError
-from .fields import is_blank, timeout_ms
-from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, optional_node, topo_order,
+from .fields import choice_options, chosen_option, is_blank, timeout_ms
+from .graph import (NODE_TYPES, Node, classify_inbound, display_name, locked_node, optional_node, topo_order,
                     unconditional_competing_input_issues, wire_problem)
-from .inputs import input_value, setting_value, tidy_fields
+from .inputs import input_value, setting_value, tidy_fields, wired_field
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .media import MEDIA_INLINE_MAX, as_url, is_svg_url
@@ -23,6 +23,10 @@ from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool
                            sound_too_long)
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
+
+
+# Words with a time, such as 0:12, may all start after the film ends.
+TIME_RE = re.compile("[0-9]:[0-9]")
 
 
 @contextmanager
@@ -171,16 +175,39 @@ def _brings_nothing(graph, wires, source):
     return bool(field) and not wires.fed(source[0], field) and is_blank(graph.node(source[0]).fields.get(field))
 
 
+def _with_brought(graph, wires, node, wired_fields):
+    """A film may stand behind steps that cost money, so the editor looks a step further than elsewhere: at what
+    Text and Choice steps without a wire of their own bring. (The step with it, the fields still unknown)."""
+    fields, unknown = dict(node.fields), set()
+    for field, (source, _port) in wired_fields.items():
+        held = graph.node(source)
+        if wires.inbound(source) or held.type not in ("text", "choice"):
+            unknown.add(field)
+            continue
+        text = held.fields.get("text") if held.type == "text" else chosen_option(
+            choice_options(held.fields.get("options")), held.fields.get("selected"))
+        fields[field] = wired_field(node, field, text)
+    return Node(node.id, node.type, fields, node.name), unknown
+
+
 def check_steps(graph, steps, wires, catalog):
-    """Refuse what is certain to fail: no model, no media, too few options, too large a clip."""
+    """Refuse what is certain to fail: no model, no media, too few options, too large a clip. The films that
+    only the page can judge come back, as (step, its known fields, the names of its other wires)."""
+    films = []
     for node in steps:
         ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
         blank = {port for port, source in ports.items() if _brings_nothing(graph, wires, source)}
         ports = {port: source for port, source in ports.items() if port not in blank}
         media = {port: _held_media(graph, wires, source) for port, source in ports.items()}
         with blamed(node):
+            if node.type == "vlettering":
+                node, wired_fields = _with_brought(graph, wires, node, wired_fields)
             check_step(node, ports, wired_fields, catalog, media, blank)
             _check_locked_inputs(node, {*ports, *wired_fields})
+        if node.type == "vlettering" and "text" not in wired_fields and TIME_RE.search(node.fields["text"]):
+            known = {field: value for field, value in node.fields.items() if field not in wired_fields}
+            films.append((node, known, [*ports, *blank, *wired_fields]))
+    return films
 
 
 def check_avatar_sounds(graph, steps, wires, supplied):
@@ -230,6 +257,15 @@ def check_programs(graph, steps, wires):
                                     node_id=node.id, node_name=display_name(node)) from None
 
 
+def check_films(films, stopped):
+    """Refuse the run when a film that is sure to be drawn has all its words after its end. ``stopped``, a
+    function, says that nobody waits for the answer any more."""
+    for node, fields, wired in films:
+        from .vlettering import check_film
+        with blamed(node):
+            check_film(fields, wired, stopped)
+
+
 def _step_limit(node, wires):
     try:
         return timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % node.id)
@@ -240,9 +276,10 @@ def _step_limit(node, wires):
 
 
 def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, can_pay, api_key=None,
-            base_url=None):
+            base_url=None, stopped=lambda: False):
     """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole
-    run. Returns (order, wires). Raises before any request when the run cannot work."""
+    run. Returns (order, wires). Raises before any request when the run cannot work. ``stopped``:
+    see check_films."""
     check_structure(graph)
     # The order of these checks is that of the other executors, so that a graph with
     # several problems is refused for the same one.
@@ -264,7 +301,7 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         with blamed(node):
             node.fields["timeoutMs"] = _step_limit(node, wires)
     steps = certain_steps(graph, wires)
-    check_steps(graph, steps, wires, catalog)
+    films = check_steps(graph, steps, wires, catalog)
     check_avatar_sounds(graph, steps, wires, {spec.node_id for spec, _value in found})
     if needs_network(graph):
         if not can_pay:
@@ -275,4 +312,5 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         if base_url is not None:
             check_base_url(base_url)
     check_programs(graph, steps, wires)
+    check_films(films, stopped)
     return order, wires

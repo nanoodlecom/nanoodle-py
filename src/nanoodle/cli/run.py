@@ -93,8 +93,8 @@ _LINES = {
     "node-error": lambda e: "✗ %s — %s" % (e["name"], e.get("error")),
     "node-gated": lambda e: "⛔ %s (%s) gated: %s" % (e["name"], e["node_id"], e["message"]),
     "node-skipped": lambda e: "⤼ %s (%s) %s" % (e["name"], e["node_id"], _skipped(e)),
-    # e.g. a fixed-batch model billed for 4 images and the node keeps 1
-    "node-note": lambda e: "⚠ %s — %s" % (e["name"], e["message"]),
+    # e.g. a fixed-batch model billed for 4 images and the node keeps 1, or how far a film is
+    "node-note": lambda e: "%s %s — %s" % ("·" if "percent" in e else "⚠", e["name"], e["message"]),
     "prompt-trimmed": lambda e: "✂ %s — prompt trimmed %d → %d characters (cap %d)" % (
         e["name"], e["from"], e["to"], e["cap"]),
     "node-run-id": lambda e: "⧗ %s (%s) — job %s submitted" % (e["name"], e["node_id"], e["run_id"]),

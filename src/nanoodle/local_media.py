@@ -141,23 +141,44 @@ def require_tool(bin_name):
     return found
 
 
+def _start(bin_name, args, **pipes):
+    """Start a program. The exit hook owns it until _end: this thread may be frozen at any moment (daemon worker)."""
+    require_tool(bin_name)
+    try:
+        p = subprocess.Popen([bin_name, *args], **pipes)
+    except FileNotFoundError:
+        raise _missing_tool(bin_name) from None
+    _track_child(p)
+    return p
+
+
+def _end(p):
+    """The program is gone when this returns, whether it had finished or not."""
+    if p.poll() is None:
+        p.kill()
+        with contextlib.suppress(Exception):
+            p.wait(timeout=2)
+    for pipe in filter(None, (p.stdin, p.stdout, p.stderr)):
+        with contextlib.suppress(OSError):
+            pipe.close()
+    _forget_child(p)
+
+
+def _exit_error(bin_name, p, said):
+    return NanoodleError("%s failed (exit %s): %s" % (
+        bin_name, p.returncode, _TEMP_PATH.sub("", said)[-400:] or "no message"), code="media-failed")
+
+
 def _run(bin_name, args, timeout=_PROGRAM_TIMEOUT_S, cancel_check=None, deadline=None,
          stdout_to=subprocess.PIPE):
     """Run a program to its end: (stdout, stderr text). It is killed when the time is up
     or ``cancel_check`` raises, and this returns once it is gone."""
     check = cancel_check or (lambda: None)
     check()
-    require_tool(bin_name)
     end = time.monotonic() + timeout
     if deadline is not None:
         end = min(end, deadline)
-    try:
-        p = subprocess.Popen([bin_name, *args], stdin=subprocess.DEVNULL, stdout=stdout_to, stderr=subprocess.PIPE)
-    except FileNotFoundError:
-        raise _missing_tool(bin_name) from None
-    # From here the child exists, and this thread may be frozen at any moment
-    # (daemon worker). The exit hook owns it until the finally below drops it.
-    _track_child(p)
+    p = _start(bin_name, args, stdin=subprocess.DEVNULL, stdout=stdout_to, stderr=subprocess.PIPE)
     try:
         while True:
             left = end - time.monotonic()
@@ -170,16 +191,14 @@ def _run(bin_name, args, timeout=_PROGRAM_TIMEOUT_S, cancel_check=None, deadline
             except subprocess.TimeoutExpired:
                 check()
     finally:
-        if p.poll() is None:
-            p.kill()
-            with contextlib.suppress(Exception):
-                p.communicate(timeout=2)
-        _forget_child(p)
+        _end(p)
     said = (stderr or b"").decode("utf-8", "replace").strip()
     if p.returncode != 0:
-        raise NanoodleError("%s failed (exit %s): %s" % (
-            bin_name, p.returncode, _TEMP_PATH.sub("", said)[-400:] or "no message"), code="media-failed")
+        raise _exit_error(bin_name, p, said)
     return stdout, said
+
+
+_QUIET = ("-hide_banner", "-loglevel", "error", "-y")
 
 
 def _ffmpeg(args, older=None, **run_args):
@@ -188,7 +207,7 @@ def _ffmpeg(args, older=None, **run_args):
     Before 5.1 -fps_mode was called -vsync, which newer versions have dropped. ``older`` is the
     whole command for such a version when more than that word differs."""
     def run(given):
-        return _run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", *given], **run_args)[0]
+        return _run("ffmpeg", [*_QUIET, *given], **run_args)[0]
     try:
         return run(args)
     except NanoodleError as error:
@@ -653,16 +672,17 @@ _AAC = ("-c:a", "aac", "-b:a", "128k")
 
 def _measure_clip(path, ra):
     """A clip as a join needs it: with how long its first and last picture stay. ``first`` is 0 when there
-    is no other. Only a clip that may be uneven, or does not state its length, is read for this."""
+    is no other. ``fps`` is the mean. Only a clip that may be uneven, or does not state its length, is read for this."""
     clip = _probe_clip(path, ra)
     duration, frame = clip["duration"], clip["frame"]
     pictures = [] if clip["even"] else _read_pictures(path, ra)[1]
     if not pictures:
-        return dict(clip, first=frame if duration > frame else 0, last=frame)
+        return dict(clip, fps=1 / frame, first=frame if duration > frame else 0, last=frame)
     begin = pictures[0][0]
     # An uneven MP4 with B-frames can state a length that ends before its last picture.
     length = max(duration, (_end_of(pictures) or begin) - begin)
-    return dict(clip, duration=length, first=pictures[1][0] - begin if len(pictures) > 1 else 0,
+    return dict(clip, duration=length, fps=len(pictures) / length if length > 0 else 1 / frame,
+                first=pictures[1][0] - begin if len(pictures) > 1 else 0,
                 last=max(0, length - (pictures[-1][0] - begin)) or frame,
                 even=all(abs(at - begin - i * frame) < 3 * _SLACK for i, (at, _length) in enumerate(pictures)))
 
