@@ -2795,6 +2795,7 @@ def _node_unit_usd(node, m, wiring):
         source = wiring.source(node, "video")
         quote = _input_video_price_fields(pricing, _video_request_fields(m, f, ntype, sent), source, None)
         # An avatar lasts as long as its voice, and an edit that is sent no length as long as its clip.
+        by_source = pg.get("unit") == "input_video_second"
         follows = own_length = None
         known = False
         if ntype == "lipsync":
@@ -2804,15 +2805,15 @@ def _node_unit_usd(node, m, wiring):
                 if not quote["lengthHint"]:
                     own_length = quote["duration"]
                 quote = dict(quote, duration=avatar_clamp_secs(model_id, secs, pricing), lengthHint=False)
-        elif ntype == "vedit" and (is_unset(quote["duration"]) or pg.get("unit") == "input_video_second"):
+        elif ntype == "vedit" and (by_source or is_unset(quote["duration"])):
             follows = "clip"
             input_seconds, known = _source_seconds(node, wiring, "video")
-            if input_seconds is not None and is_unset(quote["duration"]):
+            if input_seconds is not None and not by_source:
                 quote = dict(quote, duration=input_seconds)
         if quote.get("lengthHint"):
             _guess("the run does not send this length to the model, which bills its own or the input's length")
         # (A modelOpts duration is merged by _video_request_fields, under the same length rules.)
-        assumed = _assumed_clip_seconds(untracked(pricing), quote, sp)
+        assumed = None if by_source else _assumed_clip_seconds(untracked(pricing), quote, sp)
         if assumed is not None:
             quote = dict(quote, duration=assumed["seconds"])
         # Still images the request carries: Image→Video's start frame (wired or an input) and end frame.

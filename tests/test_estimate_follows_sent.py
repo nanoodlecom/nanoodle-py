@@ -941,11 +941,14 @@ class EstimateFollowsSentTest(unittest.TestCase):
             self.near(after(*args)["strict"]["usd"], 0.5, args)
         # The sound goes out where both are wired, so the length of the clip says nothing.
         both = [{"from": {"node": s, "port": p}, "to": {"node": "n", "port": p}} for s, p in (("a", "audio"), ("v", "video"))]
-        clean = {"id": "n", "type": "cleanvoice", "fields": {"model": "a/clean"}}
-        line = priced(clean, cats, both, [{"id": "a", "type": "aupload", "fields": {}},
-                                          {"id": "v", "type": "vupload", "fields": {"duration": 5}}])
+        before = [{"id": "a", "type": "aupload", "fields": {}}, {"id": "v", "type": "vupload", "fields": {"duration": 5}}]
+        line = priced({"id": "n", "type": "cleanvoice", "fields": {"model": "a/clean"}}, cats, both, before)
         self.assertIsNone(line["strict"]["usd"])
         self.near(line["loose"]["usd"], 3, "30 s are assumed")
+        # An avatar can last as long as its voice, also where the seconds of the clip are billed.
+        line = priced({"id": "n", "type": "lipsync", "fields": {"model": "v/source"}}, cats, both, before)
+        self.assertIsNone(line["strict"]["usd"])
+        self.near(line["loose"]["usd"], 0.5)
 
     def test_a_decide_mode_in_another_case_is_priced_as_the_mode_it_is_read_as(self):
         rows = [{"id": "d", "pricing": {"prompt": 1, "completion": 0, "unit": "per_million_tokens"}}]
