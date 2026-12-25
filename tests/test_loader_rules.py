@@ -84,6 +84,16 @@ class LoadTest(unittest.TestCase):
 
 
 class InterfaceTest(unittest.TestCase):
+    def test_a_number_where_the_model_of_a_3d_step_belongs(self):
+        wf = Workflow.from_dict({"nodes": [{"id": "n", "type": "model3d", "fields": {"model": 5}}]}, api_key="")
+        self.assertEqual([spec.field for spec in wf.inputs], ["prompt"])
+
+    def test_a_list_as_the_picked_option_is_refused_before_the_run(self):
+        wf = Workflow.from_dict({"nodes": [{"id": "c", "type": "choice", "fields": {"options": "a", "selected": ["a"]}}]}, api_key="")
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run()
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("invalid-input", "c"))
+
     def test_old_inpaint_label_still_works(self):
         wf = Workflow.from_dict({"nodes": [{"id": "n", "type": "inpaint", "fields": {"model": "m", "prompt": "p"}}]},
                                 api_key="")

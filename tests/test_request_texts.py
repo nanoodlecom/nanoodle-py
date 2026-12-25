@@ -15,7 +15,7 @@ STEPS = {"decide": ({"mode": "yesno", "question": "Is it a cat?"}, "text"), "tvi
          "model3d": ({"model": "tripo3d/h3.1"}, "prompt"), "endpoint": ({"url": "http://127.0.0.1:1/x", "mode": "chat"}, "prompt")}
 
 
-def sent(nodes, links=()):
+def sent(nodes, links=(), settings=None):
     """The body of the first paid request of a run. None when there is none."""
     bodies = []
 
@@ -26,7 +26,7 @@ def sent(nodes, links=()):
     ends = [[dict(zip(("node", "port"), end.split("."))) for end in link] for link in links]
     graph = {"nodes": nodes, "links": [{"from": start, "to": end} for start, end in ends]}
     try:
-        Workflow.from_dict(graph, api_key="k", http=http).run()
+        Workflow.from_dict(graph, api_key="k", http=http).run(settings=settings)
     except NanoodleError:
         pass
     return bodies[0] if bodies else None
@@ -53,6 +53,14 @@ class RequestTextTest(unittest.TestCase):
         for links in ([], [("t.text", "n.system")]):
             with self.subTest(links=links):
                 self.assertEqual(json.loads(sent(nodes, links))["messages"], [{"role": "user", "content": "p"}])
+
+    def test_a_number_for_a_setting_is_sent_as_its_text_is(self):
+        for ntype, field in (("tvideo", "duration"), ("image", "size"), ("llm", "temperature")):
+            with self.subTest(ntype=ntype):
+                step = {"id": "n", "type": ntype, "fields": {"model": "m", "prompt": "p"}}
+                number, text = (json.loads(sent([step], settings={"n." + field: value})) for value in (1.5, "1.5"))
+                self.assertEqual(number, text)
+                self.assertEqual(number[field], 1.5 if ntype == "llm" else "1.5")
 
     def test_a_long_text_for_the_address_of_an_endpoint_is_read_at_once(self):
         node, since = Node("n", "endpoint", {"url": "http://127.0.0.1:1/x"}), time.process_time()

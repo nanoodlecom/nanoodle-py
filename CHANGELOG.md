@@ -27,6 +27,8 @@
 - The estimate counts the characters of a text as nanoodle-js does. An emoji counts as two.
 - **What a custom endpoint returns is never opened with your key, also when it goes through an Image, Audio, Video or 3D input.** A link to a file of your NanoGPT account used to be fetched there.
 - White space around a text is what nanoodle-js takes for it, also in Decide, in the video and 3D steps and in the custom endpoint. A very long text for the address of an endpoint is read at once.
+- `settings={"n3.duration": 5}` sends the same as `"5"`, for a setting with a list of choices such as `duration` or `size`. The number itself used to go out.
+- A list that is saved as the picked option of a Choice stops the run before anything is paid. A number that is saved as the model of a 3D step no longer breaks `wf.inputs`.
 - A setting that holds only spaces, below a wire that brings nothing, is read as without that wire.
 
 ## 0.11.0 (2026-12-25)

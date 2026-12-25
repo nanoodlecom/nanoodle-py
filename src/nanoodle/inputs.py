@@ -26,8 +26,8 @@ MEDIA_KINDS = ("image", "audio", "video", "model3d", "document")
 def _field_kinds():
     """(node type, field) -> kind, for every field that holds one text or one number."""
     kinds = {("inpaint", "prompt"): "textarea", ("model3d", "prompt"): "textarea",
-             ("choice", "options"): "textarea", ("endpoint", "system"): "textarea",
-             ("split", "names"): "textarea",
+             ("choice", "options"): "textarea", ("choice", "selected"): "textarea",
+             ("endpoint", "system"): "textarea", ("split", "names"): "textarea",
              ("edit", "negativePrompt"): "textarea", ("inpaint", "negativePrompt"): "textarea",
              ("inpaint", "image"): "image", ("inpaint", "mask"): "image", ("model3d", "image"): "image"}
     for specs in (INPUT_SPECS, SETTING_SPECS):
@@ -210,7 +210,7 @@ def setting_value(spec, value, stored):
             return option
         raise NanoodleError("invalid choice %r for setting %s — options: %s"
                             % (value, spec.key, ", ".join(options)), code="invalid-setting")
-    return value
+    return js_string(value)     # as the editor saves it
 
 
 # ---- stored and wired fields -----------------------------------------------------
