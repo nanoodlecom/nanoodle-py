@@ -70,15 +70,15 @@ def _joined(value):
     return "".join(part for part in parts if isinstance(part, str))
 
 
-def _reply_text(answer, show_thinking=False):
-    """The assistant's text. An empty reply is a result: it was billed and it is what was said."""
+def _reply(answer):
+    """(the assistant's text, its reasoning or None). An empty reply is a result: it was billed and it is
+    what was said."""
     choices = as_dict(answer).get("choices")
     message = as_dict(as_dict(choices[0]).get("message")) if isinstance(choices, list) and choices else {}
     text = _joined(message.get("content"))
     if text is None:
         raise NanoodleError("no text in response", code="empty-result")
-    thinking = _joined(message.get("reasoning")) if show_thinking else None
-    return "```thinking\n%s\n```\n\n%s" % (thinking, text) if thinking else text
+    return text, _joined(message.get("reasoning"))
 
 
 def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, **options):
@@ -95,14 +95,16 @@ def run_llm(engine, node, inp, on_cost):
     fields = node.fields
     prompt = prompt_of(node, "no prompt")
     pictures = [(url, "wired image") for url in media_ports(inp, IMG_PORT_RE)]
-    clips, taken = [], 0        # what goes out beside the pictures, and the characters it takes
+    system = js_trim(text_field(node, "system"))
+    # What goes out beside the pictures, and the characters it takes. A chat model reads whole documents, so
+    # here the text needs room of its own.
+    clips, beside = [], {"text": text_length(prompt) + text_length(system)}
     if inp.get("audio"):
         clips.append(_audio_input(engine, inp["audio"]))
-        taken += len(clips[-1]["input_audio"]["data"])
+        beside["audio"] = len(clips[-1]["input_audio"]["data"])
     if inp.get("video"):
         clips.append(_video_input(engine, inp["video"]))
-        taken += inline_length(clips[-1]["video_url"]["url"])
-    system = js_trim(text_field(node, "system"))
+        beside["video"] = inline_length(clips[-1]["video_url"]["url"])
     temperature, max_tokens = number_of(fields.get("temperature")), number_of(fields.get("maxTokens"))
     options = engine.own_settings(node, chat_settings(node, catalog_item(engine.catalog, "chat", model_of(node))))
     if temperature is not None:
@@ -119,9 +121,8 @@ def run_llm(engine, node, inp, on_cost):
         messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})
         return _chat(engine, node, on_cost, messages, **options)
 
-    # A chat model reads whole documents, so here the text needs room of its own.
-    answer = send_pictures(engine, node, pictures, taken + text_length(prompt) + text_length(system), send)
-    return {"text": _reply_text(answer, show_thinking=is_true(fields.get("showThinking")))}
+    text, thinking = _reply(send_pictures(engine, node, pictures, beside, send))
+    return {"text": text, "thinking": thinking} if thinking and is_true(fields.get("showThinking")) else {"text": text}
 
 
 def run_vision(engine, node, inp, on_cost):
@@ -132,7 +133,8 @@ def run_vision(engine, node, inp, on_cost):
         return _chat(engine, node, on_cost, [{"role": "user", "content": content}])
 
     pictures = [(as_url(inp["image"]), "image")]
-    return {"text": _reply_text(send_pictures(engine, node, pictures, text_length(question), send))}
+    text, _thinking = _reply(send_pictures(engine, node, pictures, {"text": text_length(question)}, send))
+    return {"text": text}
 
 
 def decide_limits(catalog, model_id):

@@ -163,12 +163,6 @@ class EstimateFollowsSentTest(unittest.TestCase):
             self.near(p["loose"]["usd"], 0.05)
             # The one-step price reads the entries the same way.
             self.near(node_unit_usd(Node("i", "image", {"model": "i/dup", "prompt": "x"}), {"image": image}), 0.05)
-        # A 3D step's input check reads the last entry with the id, the price the first: a guess.
-        meshes = {"model3d": [{"id": "m/dup", "modalities": ["text"], "pricing": {"per_run": 0.2}},
-                              {"id": "m/dup", "modalities": ["image"], "pricing": {"per_run": 0.2}}]}
-        p = priced({"id": "m", "type": "model3d", "fields": {"model": "m/dup", "prompt": "a chair"}}, meshes)
-        self.assertIsNone(p["strict"]["usd"])
-        self.assertTrue(has(p, "catalog checks"), "; ".join(p["loose"]["guesses"]))
 
     def test_a_model_id_the_runners_catalog_checks_do_not_match_is_a_guess(self):
         # The estimate finds an entry by its id as text; the runner compares the

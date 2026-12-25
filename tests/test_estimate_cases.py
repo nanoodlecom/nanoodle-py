@@ -10,7 +10,7 @@ import unittest
 from nanoodle import estimate_graph_cost
 
 CASES = pathlib.Path(__file__).parents[1] / "conformance" / "estimates"
-OUTPUT = {"upload": "image", "vupload": "video", "aupload": "audio"}
+OUTPUT = {"upload": "image", "vupload": "video", "aupload": "audio", "mupload": "model"}
 
 
 class EstimateCasesTest(unittest.TestCase):
@@ -18,17 +18,17 @@ class EstimateCasesTest(unittest.TestCase):
         cases = [(path.stem, case) for path in sorted(CASES.glob("*.json"))
                  for case in json.loads(path.read_text(encoding="utf-8"))]
         self.assertTrue(cases)
-        for file, case in cases:
+        for kind, case in cases:
             for i, step in enumerate(case["steps"], 1):
-                with self.subTest("%s#%s, step %d: %s" % (file, case["name"], i, case["note"])):
-                    wires = step.get("wires") or {}
+                with self.subTest("%s#%s, step %d: %s" % (kind, case["name"], i, step.get("note") or case["note"])):
+                    wires = {port: {"type": source, "fields": {"optional": True}} if isinstance(source, str) else source
+                             for port, source in (step.get("wires") or {}).items()}
                     graph = {
-                        "nodes": [*({"id": "s-" + port, "type": source, "fields": {"optional": True}}
-                                    for port, source in wires.items()),
+                        "nodes": [*({"id": "s-" + port, **source} for port, source in wires.items()),
                                   {"id": "v", "type": step["type"], "fields": step["fields"]}],
-                        "links": [{"id": "l-" + port, "from": {"node": "s-" + port, "port": OUTPUT[source]},
+                        "links": [{"id": "l-" + port, "from": {"node": "s-" + port, "port": OUTPUT[source["type"]]},
                                    "to": {"node": "v", "port": port}} for port, source in wires.items()]}
-                    item, = estimate_graph_cost(graph, {"video": [case["model"]]}).items
+                    item, = estimate_graph_cost(graph, {kind: [case["model"]]}).items
                     self.assertLess(abs(item["usd"] - step["usd"]), 1e-9, "%s (%s)" % (item["usd"], item.get("guesses")))
                     self.assertEqual(item["basis"], step["basis"], item.get("guesses"))
 

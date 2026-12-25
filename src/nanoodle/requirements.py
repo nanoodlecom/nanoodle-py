@@ -8,7 +8,8 @@ and again by the engine about the values that actually arrived.
 import re
 
 from .audio_nodes import extra_json
-from .catalog import catalog_item, chat_model_can, video_input_mods
+from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, image_limit, model3d_input_mods, supported,
+                      takes_no_prompt, video_input_mods)
 from .chat_nodes import decide_limits
 from .cleanvoice import clean_voice_source
 from .decide import check_decide_images, decide_mode, decide_question_for
@@ -17,13 +18,13 @@ from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of
 from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT_RE,
                     optional_node)
-from .image_nodes import image_model_opts
+from .image_nodes import asked_variations, image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
 from .iodef import SETTING_SPECS
 from .lora import air_params, lora_params
 from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, check_inline_clip, is_data_url,
                     is_svg_url)
-from .models import AUDIO_LYRICS_MODEL_RE, AUDIO_URL_MODELS, MESH_MODE_MODELS
+from .models import AUDIO_LYRICS_MODEL_RE, AUDIO_URL_MODELS, IMG_INPUT_ROLES, MESH_MODE_MODELS
 from .steps import as_dict, model_of
 from .video_reference import VIDEO_STEPS, check_video_wires, video_entry
 
@@ -61,15 +62,6 @@ _UPLOADS = {
 
 UPLOAD_FIELDS = {ntype: field for ntype, (field, _message) in _UPLOADS.items()}
 
-# Edit models that demand a FIXED, ORDERED set of input images. Nothing in the live catalog
-# declares a minimum — a full 215-model scan (2026-07-31) found no min_items/min_input_images
-# field, only free text — so the roles live here. The order IS the slot order: role 1 = the
-# ``image`` port, role 2 = ``image2``, … (flux vto auto-detects the wearer either way, but a
-# garment-first send is charged and drifts the identity toward the garment photo's model).
-IMG_INPUT_ROLES = {
-    "flux-pro/v1/vto": ("person", "garment"),
-}
-
 
 def _img_slot(i):
     """Slot index (1-based) -> EDIT_IMG_RE port name."""
@@ -90,6 +82,28 @@ def _missing_roles(model, ports):
     slots = ", ".join("%s (%s)" % (r, _img_slot(i + 1)) for i, r in enumerate(roles))
     return ("%s needs %d images: %s — %d wired (missing: %s)"
             % (model, len(roles), slots, len(roles) - len(missing), ", ".join(missing)))
+
+
+def _check_crowded_roles(model, lists):
+    """Refuse a list of pictures in one place of a role model: it would push the pictures after it into the
+    wrong place."""
+    for i, role in enumerate(IMG_INPUT_ROLES.get(model, ()), 1):
+        port = _img_slot(i)
+        if lists.get(port, 0) > 1:
+            raise NanoodleError("%s takes one picture as the %s (%s), but its wire brings %d — wire a single picture "
+                                "there" % (model, role, port, lists[port]), code="invalid-input")
+
+
+def planned_pictures(node, wired_fields, catalog):
+    """How many pictures the ``images`` port of a step will bring, 0 as long as nobody knows. A list of one is
+    only certain when the catalog knows the model."""
+    if node.type != "image" or {"model", "variations"} & set(wired_fields):
+        return 0
+    row = catalog_item(catalog, "image", model_of(node))
+    params = supported(row)
+    if not params or (number_of(params.get("fixed_image_count")) or 0) > 1:
+        return 0
+    return int(min(asked_variations(node.fields.get("variations")), image_limit(row, "max_output_images")) == 1)
 
 
 def lipsync_needs_portrait(model_id, catalog):
@@ -146,9 +160,8 @@ def _has_picture(node, port, ports, blank):
 
 
 def _missing_model3d(node, ports, wired_fields, catalog, blank):
-    from .estimate import MODEL3D_IMAGE_DEFAULT, model3d_input_mods
     model = node.fields.get("model") or MODEL3D_IMAGE_DEFAULT
-    takes = model3d_input_mods(model, catalog)
+    takes = model3d_input_mods(catalog, model)
     if takes["mesh"] is not False and "model" in ports:
         return None
     asks_for_mesh = "modelOpts" not in wired_fields and image_model_opts(
@@ -170,13 +183,14 @@ def _missing_model3d(node, ports, wired_fields, catalog, blank):
     return "Connect an image first." if takes["image"] else "Add a prompt first."
 
 
-def _missing_text(node, wired_fields):
+def _missing_text(node, wired_fields, catalog):
     if node.type != "edit" or "prompt" in wired_fields or not is_blank(node.fields.get("prompt")):
         return None
-    if "model" in wired_fields or re.search(r"upscal", node.fields.get("model") or "", re.I):
+    model = node.fields.get("model")
+    if "model" in wired_fields or re.search(r"upscal", model or "", re.I) or takes_no_prompt(catalog, model):
         return None   # an upscaler runs with no instruction
     convert = image_model_opts(node.fields.get("modelOpts")).get("vector_operation") == "convert"
-    if "modelOpts" in wired_fields or (node.fields.get("model") == "ideogram/vector" and convert):
+    if "modelOpts" in wired_fields or (model == "ideogram/vector" and convert):
         return None
     return "no edit instruction"
 
@@ -300,6 +314,11 @@ def _check_settings(node, wired_fields, catalog):
         _check_lyrics(node, wired_fields, extra_json(node))
 
 
+def _count_pictures(ports, lists):
+    """The pictures that a chat or Decide step gets, at least one for a list that is not known yet."""
+    return sum(max(1, lists.get(port, 1)) for port in ports if IMG_PORT_RE.match(port))
+
+
 def _check_video_picture(node, ports, catalog):
     """Refuse a portrait or character that the catalog knows the video model cannot take: it is billed and not seen."""
     model, refused = node.fields.get("model"), None
@@ -311,9 +330,9 @@ def _check_video_picture(node, ports, catalog):
         raise NanoodleError("%s %s" % (model, refused), code="unsupported-model-input")
 
 
-def _check_model_input(node, ports, catalog):
+def _check_model_input(node, ports, lists, catalog):
     """The same for what a chat or Decide model cannot see or hear."""
-    images = sum(1 for port in ports if IMG_PORT_RE.match(port))
+    images = _count_pictures(ports, lists)
     model = node.fields.get("model")
     if node.type == "decide":
         check_decide_images(images, decide_limits(catalog, model))
@@ -351,31 +370,34 @@ def _check_held_media(node, ports, media, wired_fields):
     if node.type == "inpaint":      # other steps make a picture smaller; this one has to fit its mask
         stored = as_url(node.fields.get("image")) if "image" not in ports and "image" not in wired_fields else None
         if len(held("image") or (stored if is_data_url(stored) else "")) > MEDIA_INLINE_MAX:
-            refuse("the image to repaint is too large to send (~4 MB max) — use a smaller one")
+            refuse("the image to repaint is too large to inline (~4 MB send limit) — use a smaller image")
     if node.type == "cleanvoice":
         port = "audio" if "audio" in media else "video"
         if held(port):
             clean_voice_source({port: held(port)}, node.fields)
 
 
-def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=()):
+def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(), lists=None):
     """Raise the first reason ``node`` cannot run.
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
     value a wire brings later, so what is stored there says nothing yet. ``media``: port ->
     the clip, picture or JSON list that is already known to arrive there. ``blank``: the ports whose wire
-    brings nothing.
+    brings nothing. ``lists``: the ports that bring a list of pictures -> their number, 0 as long as nobody
+    knows it.
     """
-    in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
+    in_order, ports, wired_fields, lists = list(ports), set(ports), set(wired_fields), lists or {}
     if node.type in MODEL_STEPS and "model" not in wired_fields and is_blank(node.fields.get("model")):
         raise NanoodleError("pick a model first", code="no-model")
     if "model" not in wired_fields:
         _check_video_picture(node, ports, catalog)
-    message = _missing_media(node, ports, wired_fields, catalog, blank) or _missing_text(node, wired_fields)
+    message = _missing_media(node, ports, wired_fields, catalog, blank) or _missing_text(node, wired_fields, catalog)
     if node.type == "choice" and "options" not in wired_fields and not choice_options(node.fields.get("options")):
         message = "no options — this Choice has no options to pick from"
     if message:
         raise NanoodleError(message, code="missing-input")
+    if node.type == "edit" and "model" not in wired_fields:
+        _check_crowded_roles(node.fields.get("model"), lists)
     if node.type in VIDEO_STEPS and not wired_fields & {"model", "modelOpts"}:
         check_video_wires(node.type, video_entry(catalog, model_of(node)), as_dict(node.fields.get("modelOpts")),
                           in_order, media or {})
@@ -384,13 +406,15 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=())
     if node.type == "endpoint" and not {"url", "mode"} & (ports | wired_fields):
         endpoint_url(endpoint_resolve_target(node, None)["url"])
     if "model" not in wired_fields:
-        _check_model_input(node, ports, catalog)
+        _check_model_input(node, ports, lists, catalog)
     if node.type == "cleanvoice" and not {"audio", "video", "url"} & (ports | wired_fields):
         clean_voice_source({}, node.fields)
     if node.type == "decide":
         mode = decide_mode(node.fields)
         reads = {"choose": "options", "score": "levels"}.get(mode)
-        pictures = sum(1 for p in ports if IMG_PORT_RE.match(p))
+        pictures = _count_pictures(ports, lists)
+        if 0 in lists.values():     # a list that nobody knows yet may well hold two
+            pictures = max(2, pictures)
         if not ("mode" in wired_fields and node.fields.get("branch") is not True) and reads not in wired_fields:
             decide_question_for(mode, node.fields, pictures)
         if not pictures and "text" not in ports and "question" not in wired_fields and is_blank(
@@ -401,19 +425,28 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=())
 H264, CHROMIUM = "h264", "chromium"
 _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "vframes": ("ffmpeg", "ffprobe"),
           "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,)}
-# type -> the ports whose pictures it draws. For an SVG that takes Chromium.
+# type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.
 _DRAWS = {"resize": re.compile(r"^image$"), "inpaint": re.compile(r"^(?:image|mask)$"), "composite": EDIT_IMG_RE,
           "depthshift": re.compile(r"^(?:image|depth)$"), "decide": IMG_PORT_RE}
+# The picture ports of the other steps at the provider. They draw an SVG that they have as a file, and send a
+# link on.
+_SENDS = re.compile(r"^(?:image|img|ref)\d*$|^(?:endframe|keyframe|reference|(?:presenter|guest)_image)$")
+# type -> the fields that can hold a picture instead of the port.
+_PICTURE_FIELDS = {"inpaint": ("image", "mask"), "model3d": ("image",)}
 
 
-def needed_tools(node, ports=(), wired_fields=(), svg_ports=()):
-    """The programs a step cannot do without. Others may still use one for unusual files.
-    ``svg_ports`` are the ports that are sure to get an SVG."""
+def needed_tools(node, ports=(), wired_fields=(), svg=None):
+    """The programs a step cannot do without. Others may still use one for unusual files. ``svg``: the ports
+    that are sure to get an SVG -> "file" when the graph holds it, "result" when a model makes it."""
+    def draws(port, source):
+        if node.type in _DRAWS:
+            return _DRAWS[node.type].match(port)
+        return node.spec().get("network") and source == "file" and _SENDS.match(port)
+
     tools = _own_tools(node, ports, wired_fields)
-    saved = [port for port in ("image", "mask") if port not in ports and is_svg_url(as_url(node.fields.get(port)))
-             ] if node.type == "inpaint" else ()
-    draws = _DRAWS.get(node.type)
-    return (*tools, CHROMIUM) if draws and any(draws.match(port) for port in (*svg_ports, *saved)) else tools
+    saved = any(port not in ports and is_svg_url(as_url(node.fields.get(port)))
+                for port in _PICTURE_FIELDS.get(node.type, ()))
+    return (*tools, CHROMIUM) if saved or any(draws(*item) for item in (svg or {}).items()) else tools
 
 
 def _own_tools(node, ports, wired_fields):

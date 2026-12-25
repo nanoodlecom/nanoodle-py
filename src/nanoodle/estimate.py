@@ -46,15 +46,18 @@ from collections import namedtuple
 from collections.abc import Hashable, Mapping
 from typing import Any, Optional, Union
 
-from .catalog import supported
+from .area_price import block_price, block_tariffs, held_size, megapixel_price
+from .catalog import MODEL3D_IMAGE_DEFAULT, catalog_item, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Node, is_input_port
 from .lora import takes_lora
+from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views
 from .model_settings import audio_settings, image_settings, video_settings
 from .models import SONG_COUNT_RE, audio_dropped_keys, current_model
 from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _probed, _quietly, _tier_entry,
                            _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
+from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
 from .video_reference import (REF_KEYS, video_entry, video_hears, video_job_opts, video_ref_counts, video_sent_keys)
@@ -125,11 +128,6 @@ _SOUND_NAME_RE = re.compile(r"^(?:generate|with|enable)_?sound\Z", re.I | re.ASC
 _AUDIO_NEG = re.compile(r"^(no|disable|without|mute)", re.I | re.ASCII)
 _ON = (True, "true", 1, "1", "on", "yes")
 _OFF = (False, "false", 0, "0", "off", "no")
-
-MODEL3D_IMAGE_DEFAULT = "tripo3d/v2.5"
-# Every key a 3D request can carry a source picture under.
-MODEL3D_IMAGE_KEYS = ("images", "image_urls", "imageDataUrl", "image_url")
-MODEL3D_TEXT_DEFAULT = "wavespeed-ai/hunyuan-3d-v3.1-rapid"
 
 
 class Estimate(object):
@@ -1806,6 +1804,8 @@ def image_usd(pricing, size, count, refs=0, opts=None):
         if extra is not None:
             included = _num(p.get("included_reference_images"))
             v += extra * max(0, refs - (included or 0))
+    if js_string(opts.get("enable_web_search")) == "true":      # paid on top
+        v += _num(p.get("web_search_per_call")) or 0
     return v * (count or 1)
 
 
@@ -1823,80 +1823,7 @@ def _image_ref_count(node, model, wiring):
     return min(len({"image"} | set(wiring.ports(node, EDIT_IMG_RE))), image_limit(model, "max_input_images"))
 
 
-# ---- catalogs and 3D --------------------------------------------------------------------
-
-def _cat_maps(catalogs):
-    """Catalog entries by kind and id, for the 3D input check (the run reads it
-    the same way). A kind may also be a dict keyed by id, or a single entry. The
-    price reads lists alone (_entries_by_kind)."""
-    by_kind = {}
-    for kind in ("chat", "image", "video", "audio", "model3d"):
-        bucket = (catalogs or {}).get(kind)
-        mapping = {}
-        if isinstance(bucket, dict) and "id" not in bucket and "pricing" not in bucket:
-            for k, m in bucket.items():
-                if isinstance(m, dict):
-                    mapping[str(m.get("id") if m.get("id") is not None else k)] = m
-        elif isinstance(bucket, list):
-            for m in bucket:
-                if isinstance(m, dict) and m.get("id") is not None:
-                    mapping[str(m["id"])] = m
-        elif isinstance(bucket, dict) and bucket.get("id") is not None:
-            mapping[str(bucket["id"])] = bucket
-        by_kind[kind] = mapping
-    return by_kind
-
-
-def cat_item(catalogs, kind, model_id):
-    if not model_id:
-        return None
-    return _cat_maps(catalogs).get(kind, {}).get(js_trim(str(model_id)))
-
-
-def model3d_input_mods(model_id, catalogs=None):
-    """Which of image / text this 3D model accepts.
-
-    Unknown ids accept both, matching the editor when the catalog hasn't loaded.
-    ``tripo3d/v2.5`` is image-only; the text default accepts both. ``mesh`` is None when
-    nobody knows: a wired mesh goes out, but none is asked for.
-    """
-    model_id = js_trim(str(model_id or ""))
-    it = cat_item(catalogs, "model3d", model_id) or {}
-    mods = it.get("modalities")
-    if not isinstance(mods, list):
-        mods = _dict(it.get("architecture")).get("input_modalities")
-    # A row that names no kind this package knows says nothing.
-    if isinstance(mods, list) and any(kind in mods for kind in ("image", "text", "3d")):
-        return {"image": "image" in mods, "text": "text" in mods, "mesh": "3d" in mods}
-    # Keep mesh workflows usable in offline CLI inspection and runs. A
-    # supplied catalog above always takes precedence over these fallbacks.
-    if model_id == "hyper3d/rigging":
-        return {"image": True, "text": False, "mesh": True}
-    if model_id == "hyper3d/lowpoly":
-        return {"image": True, "text": True, "mesh": True}
-    if model_id == "tripo3d/segment":
-        return {"image": False, "text": False, "mesh": True}
-    if model_id == MODEL3D_IMAGE_DEFAULT:
-        return {"image": True, "text": False, "mesh": False}
-    if model_id == MODEL3D_TEXT_DEFAULT:
-        return {"image": True, "text": True, "mesh": False}
-    return {"image": True, "text": True, "mesh": None}
-
-
-def model3d_view_spec(catalogs, model_id):
-    """How this 3D model takes several views: {"key", "min", "cap"}, or None when the
-    catalog lists no such input. ``key`` names a list in the request."""
-    item = cat_item(catalogs, "model3d", model_id) or {}
-    params = item.get("supported_parameters") or {}
-    params = params.get("parameters") or params if isinstance(params, dict) else {}
-    for key in ("images", "image_urls"):
-        spec = params.get(key)
-        if isinstance(spec, dict) and spec.get("type") == "array":
-            cap = spec["maxItems"] if type(spec.get("maxItems")) is int else 4
-            least = max(1, spec["minItems"]) if type(spec.get("minItems")) is int else 2
-            return {"key": key, "min": least, "cap": cap} if cap >= max(2, least) else None
-    return None
-
+# ---- 3D ---------------------------------------------------------------------------------
 
 def model3d_has_span(pricing, fields, defaults):
     """True when per_run_by_variant spans and a knob has left the catalog default."""
@@ -2013,7 +1940,7 @@ def _model3d_input_price(model, node, wiring):
     views = sends["views"]
     if len(views) > 1:
         wired = "multiview"
-    elif views or js_trim(js_string(f.get("image") or "")):
+    elif views:
         wired = "image"
     else:
         wired = "text"
@@ -2041,27 +1968,24 @@ def _model3d_input_price(model, node, wiring):
 
 
 def _model3d_inputs(model, node, wiring):
-    """What the 3D runner does with the wired inputs (video_nodes.run_model3d): a
+    """What the 3D runner does with the wired inputs (model3d_request.py): a
     wired mesh goes out unless the model is known to take none, after modelOpts, so
-    it replaces a saved model_url. Wired views go out as one list only to a model
-    that takes images and lists such an input (model3d_view_spec), and not
-    beside a mesh; that list replaces every saved image key. Else one image goes
+    it replaces a saved model_url. Views go out as one list only to a model
+    that takes images and lists such an input, and beside a wired mesh only under
+    a key made for that. The list replaces every saved image key. Else one image goes
     out, before modelOpts, so a saved image key stays. A text wire into the
     model port picks the model (graph.classify_inbound); it is no mesh."""
-    views = set()
-    mesh_wired = False
-    for l in wiring.into(node):
-        port = _to(l)[1]
-        if port is not None and EDIT_IMG_RE.match(str(port)):
-            views.add(port)
-        if port == "model" and (l.get("from") or {}).get("port") != "text":
-            mesh_wired = True
-    catalogs = {"model3d": [model]}
-    mods = model3d_input_mods(model.get("id"), catalogs)
-    mesh_goes = mods["mesh"] is not False and mesh_wired
-    spec = model3d_view_spec(catalogs, model.get("id"))
-    views_go = mods["image"] and spec is not None and len(views) >= max(2, spec["min"]) and not mesh_goes
-    return {"views": views, "mods": mods, "mesh_goes": mesh_goes, "views_go": views_go}
+    views = {str(port) for port in wiring.ports(node, EDIT_IMG_RE)}
+    if js_trim(js_string(_fields(node).get("image") or "")):
+        views.add("image")      # a wire replaces the stored one
+    mods = model3d_input_mods({"model3d": [model]}, model.get("id"))
+    mesh_goes = mods["mesh"] is not False and any(
+        _to(l)[1] == "model" and (l.get("from") or {}).get("port") != "text" for l in wiring.into(node))
+    spec = model3d_views(model)
+    views_go = (mods["image"] and spec is not None and len(views) > 1 and spec.min <= len(views) <= spec.max
+                and (not mesh_goes or spec.key == BESIDE_MESH_KEY))
+    return {"views": views, "mods": mods, "mesh_goes": mesh_goes, "views_go": views_go,
+            "view_key": spec and spec.key}
 
 
 def _model3d_input_table(model, f, inp):
@@ -2502,6 +2426,60 @@ def _param_ctx(model):
 
 # ---- one node ------------------------------------------------------------------------------
 
+def _source_size(node, wiring):
+    """(width, height) of the first picture that a step gets, as far as the graph holds it. None for a link or
+    a result of another step."""
+    ports = wiring.ports(node, EDIT_IMG_RE)
+    if ports:
+        node = wiring.source(node, min(ports, key=port_number))
+        if node is None or _ntype(node) != "upload":
+            return None
+    return held_size(_fields(node))
+
+
+def _image_step_usd(node, m, wiring, size):
+    """What one picture step costs with this size."""
+    from .catalog import image_limit
+    from .image_nodes import asked_variations, image_model_opts
+    ntype, pricing, f = _ntype(node), m.get("pricing"), dict(_fields(node), size=size)
+    fixed = _num(_dict(m.get("supported_parameters")).get("fixed_image_count")) or 0
+    # Only the Image step asks for variations (n). Edit and Inpaint request one image: the runner sends n=1.
+    asked = asked_variations(f.get("variations")) if ntype == "image" else 1
+    # fixed > 1 = the model dictates the count. Otherwise n goes out, cut to
+    # the most the model returns (image_nodes.run_image).
+    count = fixed if fixed > 1 else min(asked, image_limit(m, "max_output_images"))
+    refs, opts, rows = _image_ref_count(node, m, wiring), _opts(f), block_tariffs(m)
+    # A size or quality in modelOpts is priced only where it selects a variant
+    # table; an aspect ratio or a scale is no guess where every size bills alike.
+    everything = _dict(untracked(pricing))
+    sizes_differ = []
+
+    def size_matters():
+        if not sizes_differ:
+            per = everything.get("per_image")
+            sizes = [size, "512x512", "1024x1024", "1536x1024", "1024x1536", "2048x2048", "4096x4096", "auto"]
+            sizes += list(per.keys()) if isinstance(per, dict) else []
+            prices = [_quietly(lambda s=s: image_usd(everything, s, count, refs, opts)) for s in sizes]
+            sizes_differ.append(len(_distinct(prices)) > 1)
+        return sizes_differ[0]
+
+    def consumed(k, v):
+        return ((isinstance(v, str) and any(t != "by_rendering_speed" and _image_variant_selected(everything[t], {k: v})
+                                            is True for t in everything))
+                or bool(rows and k == "upscale_factor")
+                or bool(_IMAGE_SHAPE_KEY_RE.search(_snake_key(k)) and not size_matters()))
+
+    sent = f.get("modelOpts")
+    if isinstance(sent, dict):
+        # A key that is not text stops the run in the runner's filter; read
+        # as text here, it cannot stop the estimate.
+        sent = {(k if isinstance(k, str) else js_string(k)): v for k, v in sent.items()}
+    _free_form_guesses(image_model_opts(sent), "modelOpts",
+                       {"size_re": _IMAGE_SIZE_KEY_RE, "media": lambda k: True, "consumed": consumed})
+    usd = block_price(m, rows, f, _source_size(node, wiring)) if rows else None
+    return image_usd(pricing, size, count, refs, opts) if usd is None else usd * count
+
+
 _CLIP_RE = re.compile(r"^(?:audio|video)\Z")
 
 
@@ -2517,45 +2495,14 @@ def _node_unit_usd(node, m, wiring):
     pricing = m.get("pricing")
     pg = pricing if isinstance(pricing, dict) else {}
     if kind == "image":
-        from .catalog import image_limit
-        from .image_nodes import asked_variations, image_model_opts
-        sp = _dict(m.get("supported_parameters"))
-        fixed = _num(sp.get("fixed_image_count")) or 0
-        # Only the Image step asks for variations (n). Edit and Inpaint request one image: the runner sends n=1.
-        asked = asked_variations(f.get("variations")) if ntype == "image" else 1
-        # fixed > 1 = the model dictates the count. Otherwise n goes out, cut to
-        # the most the model returns (image_nodes.run_image).
-        count = fixed if fixed > 1 else min(asked, image_limit(m, "max_output_images"))
-        size = image_settings(node, m)[0]["size"]
-        refs = _image_ref_count(node, m, wiring)
-        opts = _opts(f)
-        # A size or quality in modelOpts is priced only where it selects a variant
-        # table; an aspect ratio or a scale is no guess where every size bills alike.
-        everything = _dict(untracked(pricing))
-        sizes_differ = []
-
-        def size_matters():
-            if not sizes_differ:
-                per = everything.get("per_image")
-                sizes = [size, "512x512", "1024x1024", "1536x1024", "1024x1536", "2048x2048", "4096x4096", "auto"]
-                sizes += list(per.keys()) if isinstance(per, dict) else []
-                prices = [_quietly(lambda s=s: image_usd(everything, s, count, refs, opts)) for s in sizes]
-                sizes_differ.append(len(_distinct(prices)) > 1)
-            return sizes_differ[0]
-
-        def consumed(k, v):
-            return ((isinstance(v, str) and any(t != "by_rendering_speed" and _image_variant_selected(everything[t], {k: v})
-                                                is True for t in everything))
-                    or bool(_IMAGE_SHAPE_KEY_RE.search(_snake_key(k)) and not size_matters()))
-
-        sent = f.get("modelOpts")
-        if isinstance(sent, dict):
-            # A key that is not text stops the run in the runner's filter; read
-            # as text here, it cannot stop the estimate.
-            sent = {(k if isinstance(k, str) else js_string(k)): v for k, v in sent.items()}
-        _free_form_guesses(image_model_opts(sent), "modelOpts",
-                           {"size_re": _IMAGE_SIZE_KEY_RE, "media": lambda k: True, "consumed": consumed})
-        return image_usd(pricing, size, count, refs, opts)
+        send, _not_sent, left_open = image_settings(node, m)
+        if left_open:       # an edit can follow the shape of its picture, which only the run may know
+            send, _not_sent, left_open = image_settings(node, m, source=_source_size(node, wiring))
+        sizes = left_open[1] if left_open and left_open[0] == "size" else [send["size"]]
+        prices = [price for price in (_image_step_usd(node, m, wiring, size) for size in sizes) if price is not None]
+        if len(set(prices)) > 1:
+            _guess("the shape of the picture decides the size, and the sizes have different prices")
+        return max(prices) if prices else None
     if kind == "video":
         sp = _dict(m.get("supported_parameters"))
         pp = _dict(sp.get("parameters") if _truthy(sp.get("parameters")) else sp)
@@ -2764,6 +2711,9 @@ def _node_unit_usd(node, m, wiring):
             u += image_count * (_num(pg.get("per_image")) or 0)
         return u if _finite(u) else None
     if kind == "model3d":
+        by_area = megapixel_price(m, f, _source_size(node, wiring))
+        if by_area is not None:
+            return by_area
         # Each price is tried only when the one before it has none, so a later
         # one's guess is not recorded for a node the earlier one priced.
         variant = _model3d_variant_price(m, f)
@@ -2784,7 +2734,7 @@ def _node_unit_usd(node, m, wiring):
         one_price = len(_distinct([v for v in vals + [_num(raw.get("per_run"))] if v is not None])) <= 1
         replaced = {"model_url"} if sends["mesh_goes"] else set()
         if sends["views_go"]:
-            replaced.update(MODEL3D_IMAGE_KEYS)
+            replaced.update((*SINGLE_PICTURE_KEYS, sends["view_key"]))
         differ = bool(vals) and min(vals) != max(vals)
         _free_form_guesses(f.get("modelOpts"), "modelOpts", {
             "model": model_id,
@@ -3179,21 +3129,17 @@ def _price_entries(node, kind, model_id, entries, wiring):
     return top[0], guesses
 
 
+# The steps whose run looks its model up in the catalog.
+_CHECKED_BY_CATALOG = frozenset(("image", "edit", "model3d", "tvideo", "ivideo", "vedit", "lipsync", "music", "tts",
+                                 "remix"))
+
+
 def _runner_finds_another(node, kind, model_id, entries, catalogs):
     """Whether the run's own catalog checks (a length, a resolution, a
-    reference or keyframe limit, the 3D inputs) read another entry, or none.
-    The run looks the model up through catalog.catalog_item (the first entry,
-    matched with ==), a 3D step through model3d_input_mods (cat_item, the last
-    entry). Inpaint reads no catalog."""
-    ntype = _ntype(node)
-    if ntype in ("image", "edit", "tvideo", "ivideo", "vedit", "lipsync", "music", "tts", "remix"):
-        from .catalog import catalog_item
-        found = catalog_item(catalogs, kind, model_id)
-    elif ntype == "model3d":
-        found = cat_item(catalogs, kind, model_id)
-    else:
-        return False
+    reference or keyframe limit, the 3D inputs) read another entry, or none:
+    catalog.catalog_item matches with ==."""
     first = entries[0]
+    found = catalog_item(catalogs, kind, model_id) if _ntype(node) in _CHECKED_BY_CATALOG else first
     return found is not first and (found is None or _entry_key(found) != _entry_key(first))
 
 

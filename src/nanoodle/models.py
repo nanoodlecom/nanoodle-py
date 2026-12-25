@@ -23,6 +23,22 @@ RETIRED_DECIDE_MODELS = {"perplexity/pplx-decider-v1.1-27b": "perplexity/pplx-de
 ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
 # Sizes that a picture model takes beside the resolutions in its catalog row.
 EXTRA_IMAGE_SIZES = {"gpt-image-2.6-flare": ("960x960",), "gpt-image-2.6-sunburst": ("960x960",)}
+# Edit models that demand a FIXED, ORDERED set of input images. Nothing in the live catalog
+# declares a minimum — a full 215-model scan (2026-07-31) found no min_items/min_input_images
+# field, only free text — so the roles live here. The order IS the slot order: role 1 = the
+# ``image`` port, role 2 = ``image2``, … (flux vto auto-detects the wearer either way, but a
+# garment-first send is charged and drifts the identity toward the garment photo's model).
+IMG_INPUT_ROLES = {
+    "flux-pro/v1/vto": ("person", "garment"),
+    "google/virtual-try-on": ("person", "garment"),
+    "bria/virtual-try-on": ("person", "garment"),
+    "bria/product-holding": ("person", "product"),
+}
+# The longest long and short side of a picture, for models that say so in their description only.
+PICTURE_SIDES = {"bytedance/dreamactor-v2": (1920, 1080)}
+# Models whose listed price is for each started block of this many megapixels, which they say in
+# their description only.
+PICTURE_BLOCKS = {"topaz/restore/image": 4}
 # Models whose pictures are always SVG.
 SVG_MODELS = frozenset(("ideogram/vector", "recraft-ai/recraft-vectorize/image-to-vector"))
 

@@ -74,10 +74,33 @@ def _host(text):
     return str(_ipv4(host) or host)
 
 
-def _http_allowed(host):
+def _is_local(host):
+    """Is this host, spelled as _host does, this computer or on its own network?"""
     if host in ("localhost", "127.0.0.1", "[::1]") or host.endswith(".local"):
         return True
     return re.fullmatch(r"[0-9.]+", host) is not None and any(ipaddress.IPv4Address(host) in lan for lan in _LAN)
+
+
+def _address(url):
+    """(scheme, login, host, port, the path and what follows it) of an http(s) address, taken apart as a
+    browser does. Raises ValueError for anything else."""
+    text = re.sub(r"[\t\r\n]", "", str(url or "")).strip()
+    m = re.fullmatch(r"(https?):[/\\]*([^/\\?#]*)([^?#]*)(.*)", text, re.I | re.S)
+    if m is None:
+        raise ValueError(url)
+    login, _, server = m[2].rpartition("@")
+    found = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::([0-9]*))?", server)
+    if found is None or (found[2] and int(found[2]) > 65535):
+        raise ValueError(url)
+    return m[1].lower(), login, found[1], found[2], (m[3].replace("\\", "/") or "/") + m[4]
+
+
+def is_local_link(url):
+    """Does the link lead to this computer or its own network? Nobody outside can open it."""
+    try:
+        return not is_data_url(url) and _is_local(_host(_address(url)[2]))
+    except ValueError:
+        return False
 
 
 def endpoint_url(url):
@@ -86,28 +109,22 @@ def endpoint_url(url):
     Checking one reading of a URL and connecting by another would let an odd
     spelling reach a host the rules forbid.
     """
-    s = re.sub(r"[\t\r\n]", "", str(url or "")).strip()
-    if not s:
+    if not str(url or "").strip():
         raise NanoodleError("URL required — set the custom endpoint URL", code="invalid-setting")
     allowed = "use http://localhost, 127.0.0.1, a LAN host, or https"
-    m = re.fullmatch(r"(https?):[/\\]*([^/\\?#]*)([^?#]*)(.*)", s, re.I | re.S)
     try:
-        login, _, address = m[2].rpartition("@") if m else ("", "", "")
+        scheme, login, host, port, rest = _address(url)
         if login.strip(":"):
             allowed = "don’t put credentials in the URL; use the Authorization field"
             raise ValueError(url)
-        host, port = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::([0-9]*))?", address).groups()
         host = _host(host)
-        if port and int(port) > 65535:
-            raise ValueError(url)
-        if m[1].lower() == "http" and not _http_allowed(host):
+        if scheme == "http" and not _is_local(host):
             allowed = ("http is only for localhost, 127.0.0.1, or a LAN host; "
                        "use https for a public host")
             raise ValueError(url)
-    except (ValueError, AttributeError):
+    except ValueError:
         raise NanoodleError(_NOT_ALLOWED + allowed, code="invalid-setting") from None
-    path = (m[3].replace("\\", "/") or "/") + m[4]
-    return "%s://%s%s%s" % (m[1].lower(), host, ":" + port if port else "", quote(path, safe=_URL_SAFE + "#"))
+    return "%s://%s%s%s" % (scheme, host, ":" + port if port else "", quote(rest, safe=_URL_SAFE + "#"))
 
 
 def endpoint_url_ok(url):

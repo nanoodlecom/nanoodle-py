@@ -119,7 +119,8 @@ def _warning_entry(warning):
 
 def _node_entry(run):
     entry = {"status": run.status, "ms": run.ms, "costUsd": run.cost_usd, "error": run.error, "runId": run.run_id}
-    for key, value in (("skipReason", run.skip_reason), ("gate", run.gate), ("gatedBy", run.gated_by)):
+    for key, value in (("skipReason", run.skip_reason), ("gate", run.gate), ("gatedBy", run.gated_by),
+                       ("thinking", (run.out or {}).get("thinking"))):
         if value is not None:
             entry[key] = value
     return entry

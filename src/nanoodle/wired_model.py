@@ -1,0 +1,133 @@
+"""A wire can name another model than the one whose settings are saved in the step.
+
+What was saved for that one and means nothing to the new one is left out for the run. The
+rest is fitted as always (model_settings.py). A model that the catalog does not list keeps
+everything.
+"""
+
+import re
+
+from .catalog import catalog_item
+from .model_settings import chat_settings, leaves_shape_to_model
+from .steps import as_dict, model_of
+from .unset import is_unset, js_number, js_string, js_truthy
+
+# Step type -> the catalog list with its models.
+_LISTS = {"llm": "chat", "image": "image", "edit": "image", "inpaint": "image"}
+
+
+def fit_wired_model(node, saved, catalog, wired):
+    """(fields, not_sent) of ``node`` for the model that a wire named; not_sent is as in model_settings.
+    ``saved`` is the step before any wire replaced a field, ``wired`` the ports that a wire brought
+    something to."""
+    def row_of(step):
+        return catalog_item(catalog, _LISTS.get(node.type), model_of(step))
+    row = row_of(node)
+    if not row or model_of(node) == model_of(saved):
+        return node.fields, []
+    if node.type == "llm":
+        return _for_chat(node, row)
+    return _for_pictures(node, row, row_of(saved), wired), []
+
+
+def _for_chat(node, row):
+    """An effort that the model does not list is left to the model."""
+    _send, not_sent = chat_settings(node, row)
+    fields = dict(node.fields)
+    if not_sent:
+        fields.pop("reasoningEffort")
+    if js_truthy(row.get("capabilities")) and not js_truthy(as_dict(row["capabilities"]).get("reasoning")):
+        fields.pop("showThinking", None)
+    return fields, [{**entry, "used": None} for entry in not_sent]
+
+
+def _for_pictures(node, row, saved_row, wired):
+    """The settings in modelOpts were chosen for the saved model, and so was the shape."""
+    fields, opts = dict(node.fields), as_dict(node.fields.get("modelOpts"))
+    # An older graph keeps its shape among the settings.
+    if is_unset(fields.get("aspect")) and not is_unset(opts.get("aspect_ratio")):
+        fields["aspect"] = opts["aspect_ratio"]
+    if "modelOpts" not in wired:
+        fields["modelOpts"] = fit_options(opts, declared_options(as_dict(row.get("supported_parameters"))),
+                                          fields.get("size"))
+    # A shape that the saved model takes from the picture is a wish: the next model may name it differently.
+    if node.type != "image" and fields.get("matchSource") is not False and leaves_shape_to_model(node, saved_row):
+        fields["matchSource"] = True
+    return fields
+
+
+# ---- the settings that a model declares -----------------------------------------
+
+# Not a setting of modelOpts: what the step has a field for, and limits.
+_NO_OPTION = re.compile(
+    r"^(?:resolutions|aspect_ratio|image_size|seed|loras|markup|negative_prompt|num_inference_steps|guidance_scale"
+    r"|enable_prompt_expansion)\Z|^(?:max|min|fixed|target|exact|quote|input|optional|prompt)_"
+    r"|_(?:algorithms|dimensions|constraints)\Z")
+
+
+def _texts(values):
+    return [v for v in values if isinstance(v, str) and v] if isinstance(values, list) else []
+
+
+def _range(entry):
+    """The limits of a setting, or None when the entry does not have both."""
+    def limit(short, long):
+        value = entry.get(long) if entry.get(short) is None else entry[short]
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    low, high = limit("min", "minimum"), limit("max", "maximum")
+    if low is None or high is None or high <= low:
+        return None
+    return {"min": low, "max": high, "default": entry.get("default")}
+
+
+def declared_options(parameters):
+    """The settings that an image model declares in its supported_parameters: name -> {"values"} (texts),
+    {"min", "max"} or {} (anything goes), with the default. "only" is the other choice that one needs: its
+    name ("size" is the step's own) and the values that will do."""
+    listed = [(name, d, as_dict(d)) for name, d in parameters.items() if isinstance(d, (dict, list))]
+    out = {}
+    for name, d, entry in listed:
+        if _NO_OPTION.search(name):
+            continue
+        values = next(filter(None, map(_texts, (d, entry.get("values"), entry.get("options")))), None)
+        default = entry.get("default")
+        if values:      # Without a default there is one more choice: a blank leaves it to the model.
+            out[name] = {"values": ["", *values] if len(values) > 1 and default is None else values, "default": default}
+        elif entry.get("type") in ("boolean", "string"):
+            out[name] = {"default": default}
+        elif _range(entry):
+            out[name] = _range(entry)
+    sizes = _texts(parameters.get("resolutions"))
+
+    def choice_with(value):
+        return "size" if value in sizes else next((name for name in out if value in out[name].get("values", ())), None)
+    for name, _d, entry in listed:
+        only = next(filter(js_truthy, (entry.get("applies_to"), entry.get("formats"))), [])
+        only = only if isinstance(only, list) else [only]
+        needs = only and choice_with(only[0])
+        if needs and name in out:
+            out[name]["only"] = needs, only
+        # One value of a choice can have settings of its own: "gif" holds those of that output_format.
+        owner = choice_with(name) if name not in out else None
+        for key, own in entry.items() if owner else ():
+            if _range(as_dict(own)):
+                out[key] = {**_range(own), "only": (owner, [name])}
+    return out
+
+
+def fit_options(opts, declared, size):
+    """The settings saved for one model, cut to what another declares: its names, its values, and what
+    the other choices allow."""
+    def fits(entry, value):
+        if entry.get("values"):
+            return js_string(value) in entry["values"]
+        return entry.get("min") is None or entry["min"] <= js_number(value) <= entry["max"]
+    out = {name: value for name, value in opts.items() if name in declared and fits(declared[name], value)}
+    for name in list(out):
+        needs, values = declared[name].get("only", (None, ()))
+        if not needs:
+            continue
+        now = size if needs == "size" else declared[needs].get("default") if out.get(needs) is None else out[needs]
+        if js_string(now) not in map(js_string, values):
+            del out[name]
+    return out

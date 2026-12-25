@@ -151,7 +151,7 @@ def publish(engine, node, inp, out):
             lost[ref.url] = failure = NanoodleError(uncollected(ref, error), code="download", status=error.status)
             failure.url = whole_link(ref.url)
             if told:
-                engine.output_dropped(node, "%s left out: %s" % (label, failure), failure.url)
+                engine.output_dropped(node, "%s left out: %s" % (label, failure), failure.url, label)
         return None
 
     def whole_link(link):

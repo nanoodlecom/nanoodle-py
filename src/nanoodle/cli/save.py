@@ -71,8 +71,8 @@ def results_of(node, run):
         others.remove(out[main])
     for number, value in enumerate(others, 2):
         yield "image%d" % number, value
-    for port in ("layout", "layers", "assets", "decision"):
-        if out.get(port):
+    for port in ("text", "layout", "layers", "assets", "decision"):
+        if port != main and out.get(port):
             yield port, wired_text(out[port])
 
 
@@ -219,8 +219,7 @@ class ResultSaver(object):
                 else:
                     with open(part, "wb") as text:
                         text.write(_file_text(value))
-                # A text beside the main result is always JSON.
-                ext = value.suggested_extension() if media else "json" if suffix else "txt"
+                ext = value.suggested_extension() if media else "txt" if suffix in ("", "_text") else "json"
                 return place_file(part, self.out_dir, _safe(label) + suffix, ext, self._used, avoid)
         except (NanoodleError, OSError, ValueError) as error:
             # The link can be signed, so it goes into the report and not into the message, which ends up in logs.

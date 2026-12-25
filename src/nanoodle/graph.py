@@ -4,10 +4,11 @@ Mirrors the loader semantics of the nanoodle editor (applyGraphData) and the
 exported-app runtime (play.html RUNTIME_JS runGraph step 1).
 """
 
+import itertools
 import math
 import re
 
-from .branches import PORTS as BRANCH_PORTS, potentially_skipped_nodes
+from .branches import PORTS as BRANCH_PORTS, is_branch_decider, plan_branches, potentially_skipped_nodes
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of, strict_json
 from .models import RETIRED_DECIDE_MODELS, current_model
@@ -386,29 +387,61 @@ _OPTIONAL_OUTPUTS = {
 }
 
 
-def unconditional_competing_input_issues(graph):
-    """Validate guaranteed outputs. Branches and optional outputs resolve at run time."""
+def _always_brings(graph, link):
+    """Does the step before give this output whenever it runs?"""
+    source = graph.node(link.from_node)
+    # A step that is skipped when it fails can have a fallback on the same input.
+    if source.fields.get("onError") == "skip":
+        return False
+    if source.type == "model3d":
+        return link.from_port == "model"
+    if source.type in ("tvideo", "ivideo", "vedit"):
+        return link.from_port == "video"
+    # Endpoint output follows its route; indexed extraction can yield fewer frames.
+    return source.type not in ("endpoint", "vframes") and link.from_port not in _OPTIONAL_OUTPUTS.get(source.type, ())
+
+
+# With more Decides than this, a broken join is only found when the run gets there.
+_MAX_ROUTERS = 8
+
+
+def _broken_joins(graph, order, wires, sure):
+    """Two wires may share an input when a Decide runs only one of them. Steps where both are active
+    whatever is answered stop with "competing wires" once the steps before them are paid for. Each set of
+    answers is tried the way a run reads it. Steps behind a gate are left alone, because they may not run
+    at all. ``sure`` are the wires that always bring something."""
+    routers = [nid for nid in order if is_branch_decider(graph.node(nid))]
+    if len(routers) > _MAX_ROUTERS or not competing_input_issues(sure):
+        return []
+    behind_gate = potentially_skipped_nodes(graph, wires.links, routes=False)
+    stuck, fine = {}, set()
+    for answers in itertools.product(("no", "yes"), repeat=len(routers)):
+        given = {nid: {"decision": {"branch": answer}} for nid, answer in zip(reversed(routers), answers)}
+        branches = plan_branches(graph, order, wires)
+        if branches is None:
+            return []
+        for nid in order:
+            active = branches.active_links(nid, given.get)
+            if not active or not branches.is_routed(nid) or nid in behind_gate:
+                continue
+            issues = competing_input_issues(link for link in active if link in sure)
+            if issues:
+                stuck[nid] = issues[0]
+            else:
+                fine.add(nid)
+    return [issue for nid, issue in stuck.items() if nid not in fine]
+
+
+def unconditional_competing_input_issues(graph, order):
+    """Inputs that are sure to get two values. Branches and optional outputs resolve at run time."""
     links = [link for link in graph.valid_links()
              if graph.node(link.from_node).type in NODE_TYPES and graph.node(link.to_node).type in NODE_TYPES]
     if not competing_input_issues(links):
         return []
+    sure = {link for link in links if _always_brings(graph, link)}
     maybe_skipped = potentially_skipped_nodes(graph, links)
-
-    def guaranteed(link):
-        source = graph.node(link.from_node)
-        # A step that is skipped when it fails can have a fallback on the same input.
-        if source.fields.get("onError") == "skip":
-            return False
-        source_type = source.type
-        if source_type == "model3d" and link.from_port != "model":
-            return False
-        if source_type in ("tvideo", "ivideo", "vedit") and link.from_port != "video":
-            return False
-        # Endpoint output follows its route; indexed extraction can yield fewer frames.
-        return (link.to_node not in maybe_skipped and source_type not in ("endpoint", "vframes")
-                and link.from_port not in _OPTIONAL_OUTPUTS.get(source_type, ()))
-
-    return competing_input_issues(link for link in links if guaranteed(link))
+    return sorted([*competing_input_issues(link for link in sure if link.to_node not in maybe_skipped),
+                   *_broken_joins(graph, order, WireIndex(links), sure)])
 
 
 # Media fields hold a data: or http(s) URL (the editor writes data: URLs; hand-authored
@@ -558,12 +591,12 @@ def materialize(data, warnings=None):
             code, message = problem
             warnings.append(LoadWarning(message, code))
 
-    warnings.extend(LoadWarning(message, "competing-input-wires")
-                    for message in unconditional_competing_input_issues(graph))
     try:
-        topo_order(graph)
+        warnings.extend(LoadWarning(message, "competing-input-wires")
+                        for message in unconditional_competing_input_issues(graph, topo_order(graph)))
     except NanoodleError as error:   # it can still be inspected; run() refuses it
-        warnings.append(LoadWarning(str(error), error.code))
+        if error.code == "cycle":
+            warnings.append(LoadWarning(str(error), error.code))
     return graph
 
 
@@ -601,6 +634,13 @@ def topo_order(graph):
     return order
 
 
+def is_field_wire(node, link):
+    """Does this wire replace a field of the step? The others feed its inputs."""
+    # A text wire selects a 3D generator. A model wire supplies a mesh.
+    model_choice = node.type == "model3d" and link.to_port == "model" and link.from_port == "text"
+    return is_field_target(node, link.to_port) and (model_choice or not is_input_port(node, link.to_port))
+
+
 def classify_inbound(node, links):
     """Split a node's inbound links into media/text INPUT ports vs FIELD OVERRIDES.
 
@@ -610,12 +650,7 @@ def classify_inbound(node, links):
     as {port_or_field: (from_node, from_port)}.
     """
     inputs, overrides = {}, {}
-    for l in links:
-        port = l.to_port
-        # A text wire selects a 3D generator. A model wire supplies a mesh.
-        model_choice = node.type == "model3d" and port == "model" and l.from_port == "text"
-        if is_input_port(node, port) and not model_choice:
-            inputs[port] = (l.from_node, l.from_port)
-        elif is_field_target(node, port):
-            overrides[port] = (l.from_node, l.from_port)
+    for link in links:
+        found = overrides if is_field_wire(node, link) else inputs
+        found[link.to_port] = (link.from_node, link.from_port)
     return inputs, overrides

@@ -288,6 +288,8 @@ def decide_run(f, model, text, imgs, lim, send, fit, together=_one_by_one):
     if branching:
         branch = out["text"]
         out["decision"]["branch"] = branch
+        if not text:
+            out["decision"]["bare"] = True      # its yes or no port has only the answer to pass on (quiet_wires.py)
         out[branch] = text or branch
         return out
     if mode == "yesno" and is_true(f.get("gate")) and out["decision"]["yes"] < 0.5:

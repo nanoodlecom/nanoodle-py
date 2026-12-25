@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.chromium import open_page
+from nanoodle.engine import Engine
 from nanoodle.media import make_data_url
 from nanoodle.page_drawing import _ASSETS, NO_WORDS, TOO_MANY_LETTERS, check_words, draw_texture
 from nanoodle.pictures import resize_crop_image
@@ -156,8 +157,8 @@ class EqualRecipesTest(unittest.TestCase):
     def test_a_waiting_step_draws_when_the_first_is_stopped(self):
         started, stop = threading.Event(), threading.Event()
 
-        class Step(object):
-            drawings = {}
+        class Step:
+            drawings, shared = {}, Engine.shared
 
             def __init__(self, stopped=None):
                 self.stopped = stopped

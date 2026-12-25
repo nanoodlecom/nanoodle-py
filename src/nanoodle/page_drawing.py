@@ -4,7 +4,6 @@ Lettering step cut from cloth, and the picture of a Texture maker recipe. By its
 import contextlib
 import re
 import time
-from concurrent.futures import Future, wait
 from pathlib import Path
 
 from .chromium import LIMIT_S, open_page
@@ -85,34 +84,17 @@ def draw_lettering(fields, pictures, *, fetcher, **limits):
 
 
 def draw_texture(engine, recipe):
-    """The picture of a valid recipe. Equal recipes in a run are drawn once.
-
-    The drawing belongs to the step that asked first. When that one is stopped, a step that still waits draws it.
-    """
-    key, mine = json_text(recipe), Future()
-    while (drawing := engine.drawings.setdefault(key, mine)) is not mine:
-        while not drawing.done():
-            engine.check_cancel()
-            wait([drawing], timeout=0.1)
-        error = drawing.exception()
-        if error is None:
-            return drawing.result()
-        if engine.drawings.get(key) is drawing:
-            raise NanoodleError(str(error), code=getattr(error, "code", None))
-    try:
+    """The picture of a valid recipe. Equal recipes in a run are drawn once."""
+    def drawn():
         with work_folder() as temp, engine.chromium_opts("Texture recipe") as opts:
-            mine.set_result(_draw("Texture recipe", "texture", recipe, {}, temp,
-                                  cancel_check=opts["cancel_check"], deadline=opts["deadline"]))
-    except BaseException as error:
-        if engine.cancelled():
-            del engine.drawings[key]
-        mine.set_exception(error)
-        raise
-    return mine.result()
+            return _draw("Texture recipe", "texture", recipe, {}, temp,
+                         cancel_check=opts["cancel_check"], deadline=opts["deadline"])
+    return engine.shared(engine.drawings, json_text(recipe), drawn)
 
 
 def draw_svg(data, mime, plan, *, cancel_check=None, deadline=None):
-    """An SVG as a data URL of type ``mime``: a PNG, or a JPEG on black.
+    """An SVG as a data URL of type ``mime``. With None it is a PNG when some of the picture is see-through,
+    else a JPEG.
 
     ``plan(width, height)`` gets the size a browser gives the SVG, and answers with a resize_plan: the
     size of the picture, and where on it the SVG goes.

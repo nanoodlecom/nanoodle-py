@@ -16,7 +16,7 @@ from .errors import NanoodleError
 from .fields import json_text, strict_json
 from .graph import REF_AUDIO_PORT_RE, REF_PORT_RE, REF_VIDEO_PORT_RE, Node, is_input_port
 from .inline_images import inline_length
-from .media import MEDIA_INLINE_MAX, as_url
+from .media import MEDIA_INLINE_MAX, as_url, request_too_large
 from .steps import as_dict, port_number
 from .unset import _JS_SPACE, js_number, js_string, js_trim, js_truthy
 
@@ -439,12 +439,12 @@ def check_video_wires(ntype, entry, opts, wired, values):
     inp = {port: values[port] if _is_set(values.get(port)) else "" if _port_type(port) == "text" else "https:"
            for port in wired}
     wires = video_wires(ntype, entry, video_job_opts(ntype, entry, opts, wired), inp, lambda message: None)
-    files = [wire.value for wire in wires if wire.kind != "image"]
-    if ntype == "vedit":
-        files.append(inp.get("video"))
-    if sum(map(inline_length, files)) > MEDIA_INLINE_MAX:
-        raise NanoodleError("the clips and sounds of this step are too large to send in one request (~4 MB limit) — "
-                            "use fewer or shorter ones, or hosted links", code="body-too-large")
+    sizes = {"video": inline_length(inp.get("video")) if ntype == "vedit" else 0}
+    for wire in wires:
+        if wire.kind != "image":
+            sizes[wire.kind] = sizes.get(wire.kind, 0) + inline_length(wire.value)
+    if sum(sizes.values()) > MEDIA_INLINE_MAX:
+        raise request_too_large(sizes)
 
 
 def source_key(kind, url):

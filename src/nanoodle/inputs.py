@@ -13,7 +13,7 @@ from .errors import NanoodleError
 from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
                      strict_json, text_of, timeout_ms, wired_text)
 from .iodef import INPUT_SPECS, SETTING_SPECS
-from .media import MEDIA_INLINE_MAX, MediaRef, is_media_link, make_data_url, media_from_file
+from .media import MEDIA_INLINE_MAX, MediaRef, kind_of_file, make_data_url, media_from_file, request_too_large
 from .models import current_model
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
@@ -127,10 +127,8 @@ def input_value(spec, value, sent_inline=False, options_known=True):
             "media_from_file(%r)." % (spec.key, url[:60]), code="invalid-input")
     # Pictures are made smaller before they are sent; sound and clips cannot be.
     if sent_inline and spec.kind != "image" and url[:5].lower() == "data:" and len(url) > MEDIA_INLINE_MAX:
-        raise NanoodleError(
-            "input %s: media is too large to send inline (~4 MB max). nanoodle "
-            "sends media as base64 in the request body (NanoGPT has no upload "
-            "endpoint) — use a smaller file." % spec.key, code="body-too-large")
+        raise NanoodleError("input %s: %s" % (spec.key, request_too_large({kind_of_file(url): len(url)})),
+                            code="body-too-large")
     return url
 
 
@@ -241,22 +239,3 @@ def wired_field(node, field, value):
 
 def takes_text(node, port):
     return port == "text" or port in JSON_PORTS or port in _TEXT_PORTS.get(node.type, ())
-
-
-def wired_input(node, port, value):
-    """The value a wire puts into an input port. An ``images`` output is a list. Edit sends every
-    picture of it and a custom endpoint gets it as it is; any other step takes the first one."""
-    if takes_text(node, port):
-        return wired_text(value)
-    several = [v for v in (value if isinstance(value, list) else [value]) if not is_blank(v)]
-    for v in several:
-        if isinstance(v, MediaRef):     # a file step hands on whatever its own wire brought
-            v = v.url
-        # A path is a link on the provider's site; the step reads it, or refuses it, itself.
-        if not isinstance(v, str) or not (is_media_link(v) or js_trim(v).startswith("/")):
-            raise NanoodleError("the %s input takes media — the wire brings %s" % (
-                port, "text that is neither a link nor a file" if isinstance(v, str) else kind_name(v)),
-                code="invalid-input")
-    if isinstance(value, list) and node.type in ("edit", "endpoint") and len(several) > 1:
-        return several
-    return several[0] if several else ""

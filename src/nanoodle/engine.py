@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.parse
 import warnings as _warnings
+from concurrent.futures import Future, wait
 from functools import partial
 
 from . import audio_nodes, billing, chat_nodes, content, image_nodes, video_nodes
@@ -21,8 +22,7 @@ from .audio_nodes import AUDIO_ENDPOINT, is_json_type
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
-from .inputs import takes_text
-from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, is_media_link
+from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, inline_sizes, request_too_large
 from .model_settings import not_sent_message
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
 from .steps import WAITING, as_dict, job_status, media_ports, model_of, port_number, text_field
@@ -266,6 +266,7 @@ class Engine(object):
         self._bills = []        # a _Bill per request that can bill
         # What steps left out of their requests or sent otherwise (RunResult.notices).
         self.notices = []
+        self._lost_files = {}   # (node id, port) -> URL, see output_dropped
         self.drawings = {}      # Texture maker recipe -> Future of its picture (page_drawing.py)
         # Which node the calling thread is executing, and that step's own time limit.
         self._tls = threading.local()
@@ -769,10 +770,33 @@ class Engine(object):
     def _post_json(self, path, body):
         payload = json_text(body)
         if (len(payload) if payload.isascii() else len(payload.encode("utf-8"))) > MEDIA_INLINE_MAX:
-            raise NanoodleError(
-                "the request is too large (~4 MB limit) — nanoodle sends media "
-                "inline rather than uploading it; use smaller/shorter media", code="body-too-large")
+            raise request_too_large(inline_sizes(payload))
         return self._post(path, "application/json", payload)
+
+    def shared(self, found, key, make):
+        """What ``make()`` gives, made once for all steps of a run that ask for ``key``; ``found`` keeps it.
+
+        The work belongs to the step that asked first. When that one is stopped, a step that still waits
+        does it.
+        """
+        mine = Future()
+        while (first := found.setdefault(key, mine)) is not mine:
+            while not first.done():
+                self.check_cancel()
+                wait([first], timeout=0.1)
+            error = first.exception()
+            if error is None:
+                return first.result()
+            if found.get(key) is first:
+                raise NanoodleError(str(error), code=getattr(error, "code", None))
+        try:
+            mine.set_result(make())
+        except BaseException as error:
+            if self.cancelled():
+                del found[key]
+            mine.set_exception(error)
+            raise
+        return mine.result()
 
     def together(self, calls):
         """Make independent paid calls at the same time and return their results in
@@ -967,12 +991,20 @@ class Engine(object):
             self.sent_changed(node, "setting-dropped", not_sent_message(entry, model_of(node)))
         return send
 
-    def output_dropped(self, node, message, url):
+    def output_dropped(self, node, message, url, port=None):
         """Say, also in the result, that the step worked but one of its files could not be collected.
-        ``url`` may be signed, so only the result has it."""
+        ``url`` may be signed, so only the result has it. ``port`` is the output that lacks it, "" when that is
+        not known, None when the output still has something."""
+        if port is not None:
+            self._lost_files[node.id, port] = url or ""
         self.notices.append({"code": "download", "message": message,
                              "node_id": node.id, "name": display_name(node), "url": url})
         self.note(node, message)
+
+    def lost_file(self, link):
+        """The URL of the file that ``link`` should bring and that got lost, None when nothing did."""
+        found = self._lost_files.get((link.from_node, link.from_port))
+        return self._lost_files.get((link.from_node, "")) if found is None else found
 
     def download_media(self, url, path, run_bound=False):
         """Stream an https media URL to a local file (fetch_media's disk twin).
@@ -1051,7 +1083,8 @@ class Engine(object):
         if fn is None:
             raise NanoodleError("node type %r cannot be executed" % node.type, code="unknown-node-type")
         filled = [port for port, value in inp.items() if value]
-        check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled)
+        check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
+                   lists={port: len(value) for port, value in inp.items() if isinstance(value, list)})
 
         def on_reply(usd, balance):
             # The amount first: a run that is over does not take it, and must then still know
@@ -1064,11 +1097,6 @@ class Engine(object):
         self._tls.node_id, self._tls.node = node.id, node
         self._tls.on_reply = on_reply
         try:
-            if node.spec().get("network"):
-                # A link typed into a text step has not been through publish.
-                inp = {port: self._readable_link(port, value)
-                       if isinstance(value, str) and not takes_text(node, port) else value
-                       for port, value in inp.items()}
             return content.publish(self, node, inp, fn(self, node, inp, on_reply))
         except _X402CompletionError as exc:
             # A bad 2xx completion can still carry a charge. Keep the amount
@@ -1082,13 +1110,6 @@ class Engine(object):
             raise
         finally:
             self._tls.node_id = self._tls.node = self._tls.on_reply = None
-
-    def _readable_link(self, port, value):
-        url = self.resolve_content_url(value)
-        if url and not is_media_link(url):
-            raise NanoodleError("the %s input takes media — the wire brings text that is neither a link nor a file"
-                                % port, code="invalid-input")
-        return url
 
 
 # ---- local nodes --------------------------------------------------------------

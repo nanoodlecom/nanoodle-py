@@ -186,10 +186,19 @@ def media_type(content_type):
     return None if mime in ("", *GENERIC_MIMES) else mime
 
 
+def _is_json_type(mime):
+    """application/json and its relatives, but not model/gltf+json, which is a file."""
+    return re.fullmatch(r"(?:application|text)/(?:[\w.+-]+\+)?json", mime, re.A) is not None
+
+
 def is_page_type(mime):
-    """A web page or a JSON message: what a server sends when it has no file to give. model/gltf+json is a file."""
-    return bool(mime) and (mime in ("text/html", "application/xhtml+xml")
-                           or re.fullmatch(r"(?:application|text)/(?:[\w.+-]+\+)?json", mime, re.A) is not None)
+    """What a server sends when it has no file to give: a web page or a JSON message."""
+    return bool(mime) and (mime in ("text/html", "application/xhtml+xml") or _is_json_type(mime))
+
+
+def is_no_file(data, mime, json=False):
+    """Did a server answer with no file: with nothing, or with a page? ``json``: the file may be JSON."""
+    return not data or (is_page_type(mime) and not (json and _is_json_type(mime)))
 
 
 def file_type(stated, data, url):
@@ -220,8 +229,8 @@ def clip_type(url):
 
 def sound_format(url):
     """The word that an input_audio part has for a sound's format, "" when it is unknown."""
-    fmt = clip_type(url).partition("/")[2]
-    return {"mpeg": "mp3", "x-wav": "wav", "wave": "wav"}.get(fmt, fmt)
+    fmt = clip_type(url).partition("/")[2].removeprefix("x-")
+    return {"mpeg": "mp3", "wave": "wav", "vnd.wave": "wav"}.get(fmt, fmt)
 
 
 def check_inline_clip(url, what):
@@ -234,6 +243,45 @@ def check_inline_clip(url, what):
     if not clip_type(url):
         raise NanoodleError("cannot tell what kind of %s clip this is — use a file with a known type, such as %s"
                             % (what, "MP3 or WAV" if what == "audio" else "MP4 or WebM"), code="invalid-input")
+
+
+_TOO_LARGE = {
+    "model": "this 3D file is too large to send (%.1f MB, and about 3 MB fits) — use a smaller file, or give the "
+             "3D input a public link to it",
+    "video": "this video is too large to send (~4 MB limit of one request) — use a shorter or smaller clip, or a "
+             "public link to it",
+    "audio": "this audio is too large to send (~4 MB limit of one request) — shorten it with a Trim audio step, or "
+             "use a public link to it",
+    "image": "these pictures are too large to send (~4 MB limit of one request) — use fewer or smaller pictures",
+    "file": "this file is too large to send (~4 MB limit of one request) — use a smaller one",
+    "text": "request body is too large (~4 MB max) — shorten the text",
+}
+
+
+def request_too_large(sizes):
+    """The error for a request over the limit, named after what fills most of it. ``sizes`` are the
+    characters of each kind in _TOO_LARGE. A 3D file always gives the name, because the pictures beside it
+    are made to fit."""
+    kind = "model" if sizes.get("model") else max(
+        ("text", *_TOO_LARGE), key=lambda kind: sizes.get(kind, 0))
+    message = _TOO_LARGE[kind]
+    return NanoodleError(message % (sizes["model"] * 0.75 / 1048576) if kind == "model" else message,
+                         code="body-too-large")
+
+
+def kind_of_file(url):
+    """The word in _TOO_LARGE for what a data: URL holds."""
+    kind = re.match("data:(model|video|audio|image)/", url, re.I)
+    return kind[1].lower() if kind else "file"
+
+
+def inline_sizes(body):
+    """How many characters of each kind of file a JSON body holds, for request_too_large."""
+    sizes = {}
+    for part in re.finditer(r'("model_url":)?"(data:[^"]*)|"input_audio":\{"data":"[^"]*', body):
+        kind = "model" if part[1] else kind_of_file(part[2]) if part[2] else "audio"
+        sizes[kind] = sizes.get(kind, 0) + len(part[0])
+    return sizes
 
 
 def parse_data_url(url):
@@ -249,7 +297,7 @@ def parse_data_url(url):
         except (binascii.Error, ValueError) as e:
             raise NanoodleError("invalid base64 in data: URL (%s)" % e)
     else:
-        from urllib.parse import unquote_to_bytes
+        from urllib.parse import unquote_to_bytes   # a percent sign that starts no escape stands for itself
         data = unquote_to_bytes(payload)
     return mime, data
 

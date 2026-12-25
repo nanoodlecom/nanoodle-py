@@ -5,10 +5,13 @@ Pillow does this work, so a paid request never fails for want of ffmpeg. Only an
 
 import io
 import math
+import re
 
 from .errors import NanoodleError
-from .fields import json_text
-from .media import MEDIA_INLINE_MAX, is_data_url, make_data_url, media_bytes, sniff_mime
+from .fields import json_text, round_half_up
+from .media import MEDIA_INLINE_MAX, is_data_url, make_data_url, media_bytes, request_too_large, sniff_mime
+from .picture_size import header_size, picture_limit
+from .steps import model_of
 
 # Room for the pictures of a request, less some for the rest of it (model id, prompt, options).
 INLINE_IMAGE_BUDGET = MEDIA_INLINE_MAX - 128 * 1024
@@ -17,6 +20,11 @@ FIT_SIDES = (4096, 2896, 2048, 1448, 1024, 724, 512)
 MAX_SIDE = 8192     # the largest picture any step works on
 _JPEG_QUALITIES = (92, 80)      # to try at each size
 _MIN_SHARE = 16 * 1024          # a picture is not worth sending in fewer characters than this
+SVG = "image/svg+xml"
+# The kinds that models read.
+_READ_BY_MODELS = ("image/png", "image/jpeg", "image/webp")
+# A picture of another kind is drawn with at most this long a side, a vector drawing also with at least that.
+_DRAWN_MOST, _DRAWN_LEAST = 4096, 1024
 
 
 def inline_length(url):
@@ -124,6 +132,96 @@ def smallest_length(url):
     return min(len(url), len(picture.written(picture.at(size), picture.qualities[-1])))
 
 
+# ---- as a model takes it ------------------------------------------------------------
+
+def _is_vector(data, url):
+    """Is this a vector drawing, by its bytes or by the type it says it has?"""
+    return sniff_mime(data) == SVG or re.match("data:image/svg", url, re.I) is not None
+
+
+def _drawn_size(size, vector):
+    """The size at which a picture of another kind is drawn."""
+    long = max(size)
+    scale = min(_DRAWN_MOST, max(_DRAWN_LEAST, long) if vector else long) / long
+    return tuple(max(1, round_half_up(side * scale)) for side in size)
+
+
+def _drawn_svg(data, size_for, limits):
+    """(size_for(the size a browser gives an SVG), the SVG drawn at the last of those sizes as a PNG)."""
+    from .page_drawing import draw_svg
+    from .pictures import resize_plan
+    sizes = []
+
+    def plan(width, height):
+        sizes.extend(size_for((width, height)))
+        return resize_plan(width, height, "exact", *sizes[-1])
+    return sizes, draw_svg(data, "image/png", plan, **limits)
+
+
+def model_image(url, limit=None, **limits):
+    """(url, its size before, its size after) of a picture as a model takes it. One given as data that is no
+    PNG, JPEG or WebP is drawn to a PNG, and one over the model's ``limit`` (picture_size.size_limit) is made
+    smaller. Everything else comes back as it is, with None for both sizes."""
+    kind = re.match(r"data:(image/[\w.+-]+)", url, re.I | re.A)
+    if not kind:
+        return url, None, None
+    readable = kind[1].lower().replace("/jpg", "/jpeg") in _READ_BY_MODELS
+    if readable and not limit:
+        return url, None, None
+    data = media_bytes(url)
+    known = readable and header_size(data)
+    if readable and (not known or limit(known) == known):
+        return url, None, None
+
+    def sizes_for(size):
+        before = size if readable else _drawn_size(size, _is_vector(data, url))
+        return before, limit(before) if limit else before
+    try:
+        if _is_vector(data, url):
+            (before, after), made = _drawn_svg(data, sizes_for, limits)
+        else:
+            picture = _Redrawn(url, **limits)
+            before, after = sizes_for(picture.image.size)
+            made = picture.written(picture.at(after), picture.qualities[0] if readable else None)
+    except NanoodleError as error:
+        limits.get("cancel_check", lambda: None)()
+        if readable:    # the model may still take one that is only too large
+            return url, None, None
+        raise NanoodleError("models read PNG, JPEG and WebP pictures, and this one (%s) could not be turned into a "
+                            "PNG (%s) — save it as a PNG first" % (kind[1], error),
+                            code="missing-tool" if error.code == "missing-tool" else "media-failed") from None
+    return (made, before, after) if before != after else (made, None, None)
+
+
+def picture_size(url, fetcher=None, **limits):
+    """Upright (width, height) of the picture behind a link or in a data: URL, None when it cannot be read."""
+    try:
+        data = media_bytes(url, fetcher)
+        size = header_size(data)
+        if size:
+            return size
+        if sniff_mime(data) == SVG:
+            return _drawn_svg(data, lambda size: (size, (1, 1)), limits)[0][0]
+        return _shown_size(data, "the picture")
+    except NanoodleError:
+        limits.get("cancel_check", lambda: None)()
+        return None
+
+
+def model_pictures(engine, node, pictures):
+    """The (url, what it is to the step) of ``pictures`` as the step's model takes them."""
+    limit, limits = picture_limit(engine.catalog, node), engine._local_opts()
+    limits.pop("fetcher")
+    taken = []
+    for url, what in pictures:
+        fitted, before, after = model_image(url, limit, **limits)
+        if before:
+            engine.sent_changed(node, "image-resized", "%s made smaller for %s, which takes no larger one: %d×%d "
+                                "instead of %d×%d" % (what, model_of(node), *after, *before))
+        taken.append((fitted, what))
+    return taken
+
+
 # ---- all pictures of a request ----------------------------------------------------
 
 def _equal_share(lengths, room):
@@ -138,17 +236,18 @@ def _equal_share(lengths, room):
     return math.inf if room >= 0 else room
 
 
-def send_pictures(engine, node, pictures, other, send, refused=lambda cause: None):
-    """Send a request with pictures in it, and return what ``send(urls)`` does.
+def send_pictures(engine, node, given, beside, send, refused=lambda cause: None):
+    """Send a request with pictures in it, as the step's model takes them, and return what ``send(urls)`` does.
 
-    They go out as they are when everything fits. Otherwise the originals are made to fit into
-    the room that the rest of the request leaves, each into the same share of it. ``pictures``
-    is a list of (url, what it is to the step). ``other`` counts the characters of the sound,
-    clips and long texts beside them, which are never made smaller. ``refused(cause)`` may give
-    a better error for files that cannot be made to fit. Nothing was sent then.
+    They go out like that when everything fits. Otherwise they are made to fit into the room that the rest
+    of the request leaves, each into the same share of it. ``given`` is a list of (url, what it is to the
+    step). ``beside`` counts the characters of what else is in the request, by its kind in
+    request_too_large: that is never made smaller. ``refused(cause)`` may give a better error for files that
+    cannot be made to fit. Nothing was sent then.
     """
+    pictures = model_pictures(engine, node, given)
     urls = [url for url, _what in pictures]
-    lengths = [inline_length(url) for url in urls]
+    lengths, other = [inline_length(url) for url in urls], sum(beside.values())
     share, cause = _equal_share(lengths, INLINE_IMAGE_BUDGET - other), None
     if max(lengths, default=0) <= INLINE_IMAGE_BUDGET and (
             not any(lengths) or sum(lengths) + other <= MEDIA_INLINE_MAX):
@@ -160,8 +259,8 @@ def send_pictures(engine, node, pictures, other, send, refused=lambda cause: Non
             if error.code != "body-too-large" or error.status is not None or share == math.inf:
                 raise
             cause = error
-    together = NanoodleError("the files of this step are too large to send in one request (~4 MB limit) — "
-                             "use fewer, smaller or shorter ones, or hosted links", code="body-too-large")
+    # Pictures can be made smaller, so they are only to blame when they have most of the room.
+    together = request_too_large(beside if other > INLINE_IMAGE_BUDGET / 2 else {**beside, "image": math.inf})
     if share < _MIN_SHARE:
         raise refused(cause) or (together if any(lengths) else cause)
     budget = min(share, INLINE_IMAGE_BUDGET)
@@ -206,7 +305,7 @@ def _shown_size(data, what):
 def mask_to_source(mask_url, source_url, fetcher=None, **limits):
     """The mask drawn on black at the source's size: white is repainted, and whatever
     the mask leaves transparent is kept. ``fetcher(url)`` downloads without the key."""
-    from .pictures import SVG, draw, on_black, open_upright
+    from .pictures import draw, on_black, open_upright
     source, mask = media_bytes(source_url, fetcher), media_bytes(mask_url, fetcher)
     if sniff_mime(source) == SVG:
         size = open_upright(source, "the source image", **limits).size

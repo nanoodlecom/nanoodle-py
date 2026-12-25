@@ -10,13 +10,14 @@ import json
 import re
 import urllib.parse
 
-from .catalog import catalog_item
+from .catalog import MODEL3D_IMAGE_DEFAULT, catalog_item, model3d_input_mods
 from .errors import NanoodleError
 from .fields import number_of, round_half_up
 from .graph import EDIT_IMG_RE
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, send_pictures
 from .lora import lora_params
 from .media import as_url
+from .model3d_request import SINGLE_PICTURE_KEYS, model3d_views
 from .model_settings import video_settings
 from .models import MESH_MODE_MODELS
 from .requirements import lipsync_needs_portrait, portrait_room, sound_too_long
@@ -238,9 +239,11 @@ def _send(engine, node, on_cost, prompt, saved, sent, wires, pictures=()):
             own["keyframes"] = [{"time": _keyframe_time(node), "image_url": own["keyframes"]}]
         fitted = [still._replace(value=url) for still, url in zip(stills, urls[len(pictures):])]
         return _submit(engine, node, on_cost, prompt, saved, {**sent, **wire_keys([*others, *fitted]), **own})
-    other = sum(map(inline_length, (*sent.values(), *(wire.value for wire in others))))
+    beside = {"video": sum(map(inline_length, sent.values())), "audio": 0, "text": 0}
+    for wire in others:
+        beside[wire.kind] += inline_length(wire.value)
     all_pictures = [*((url, what) for _key, url, what in pictures), *((s.value, port_name(s.port)) for s in stills)]
-    return _wait(engine, node, send_pictures(engine, node, all_pictures, other, submit))
+    return _wait(engine, node, send_pictures(engine, node, all_pictures, beside, submit))
 
 
 def run_tvideo(engine, node, inp, on_cost):
@@ -378,7 +381,7 @@ def run_lipsync(engine, node, inp, on_cost):
         def send(urls):
             portrait.update(zip(("imageDataUrl",), urls))
             return post(track)
-        return send_pictures(engine, node, pictures, inline_length(track), send, refused)
+        return send_pictures(engine, node, pictures, {"audio": inline_length(track)}, send, refused)
     try:
         run_id = submit(sound, lambda cause: sound_too_long(portrait_room(pictures[0][0]) if pictures else 0, cause))
     except NanoodleError as error:
@@ -410,23 +413,21 @@ def run_lipsync(engine, node, inp, on_cost):
 def _view_images(engine, node, views):
     """(the request key for several ordered views, the views it takes), or None when only the
     first one can be used."""
-    from .estimate import model3d_view_spec
-    spec = model3d_view_spec(engine.catalog, model_of(node))
-    if not spec or len(views) < spec["min"]:
+    spec = model3d_views(catalog_item(engine.catalog, "model3d", model_of(node)))
+    if not spec or len(views) < spec.min:
         engine.input_dropped(node, (
-            "this model needs at least %d views for multi-view — using the first image only" % spec["min"]
+            "this model needs at least %d views for multi-view — using the first image only" % spec.min
             if spec else "extra view image(s) ignored — this model takes a single image"))
         return None
-    if len(views) > spec["cap"]:
+    if len(views) > spec.max:
         engine.input_dropped(node, "dropped %d view image(s) over this model's limit of %d"
-                             % (len(views) - spec["cap"], spec["cap"]))
-    return spec["key"], views[:spec["cap"]]
+                             % (len(views) - spec.max, spec.max))
+    return spec.key, views[:spec.max]
 
 
 def run_model3d(engine, node, inp, on_cost):
-    from .estimate import MODEL3D_IMAGE_DEFAULT, MODEL3D_IMAGE_KEYS, model3d_input_mods
     node.fields["model"] = model_of(node) or MODEL3D_IMAGE_DEFAULT
-    takes = model3d_input_mods(node.fields["model"], engine.catalog)
+    takes = model3d_input_mods(engine.catalog, node.fields["model"])
     prompt = text_field(node, "prompt").strip()
     if prompt and not takes["text"]:
         engine.note(node, "This model takes an image only — the prompt stays, but this run ignores it.")
@@ -450,10 +451,10 @@ def run_model3d(engine, node, inp, on_cost):
 
     saved = as_dict(node.fields.get("modelOpts"))
     if view_key:    # the views are the whole input: no stale image saved under another model
-        saved = {key: value for key, value in saved.items() if key not in MODEL3D_IMAGE_KEYS}
+        saved = {key: value for key, value in saved.items() if key not in SINGLE_PICTURE_KEYS}
 
     def submit(urls):
         sent = {view_key: urls} if view_key else {**dict(zip(("imageDataUrl",), urls)), **wired}
         return _submit(engine, node, on_cost, prompt, saved, sent)
-    other = sum(map(inline_length, wired.values()))
-    return _wait(engine, node, send_pictures(engine, node, pictures, other, submit))
+    beside = {"model": sum(map(inline_length, wired.values()))}
+    return _wait(engine, node, send_pictures(engine, node, pictures, beside, submit))

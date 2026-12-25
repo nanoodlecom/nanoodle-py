@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field as dc_field
 from typing import Any, List, NamedTuple, Optional, Union
 
+from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_word
 from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, display_name, frame_count, locked_node, optional_node,
@@ -255,8 +256,9 @@ def derive_inputs(graph, catalog=None, unlisted=None):
         author_optional = optional_node(node)
         if node.type == "inpaint":
             if not fed("prompt"):
+                alone = not fed("model") and takes_no_prompt(catalog, node.fields.get("model"))
                 out.append(InputSpec("", node.id, "prompt", "textarea", "What to paint in",
-                                     optional=author_optional,
+                                     optional=author_optional or alone,
                                      default=_field_default(node, "prompt", None), node_name=name))
             img_fed, mask_fed = fed("image"), fed("mask")
             if not img_fed:
@@ -301,8 +303,7 @@ def derive_inputs(graph, catalog=None, unlisted=None):
 def _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed):
     """Image and/or prompt, from the model's modalities. Either one is enough
     when the model accepts both; the runner says so if neither is present."""
-    from .estimate import model3d_input_mods
-    mods = model3d_input_mods(node.fields.get("model"), catalog)
+    mods = model3d_input_mods(catalog, node.fields.get("model"))
     if mods["image"] and not fed("image"):
         # Without a catalog most models look as if they take both. The photo is then
         # accepted but not listed, so the step's name addresses the prompt.

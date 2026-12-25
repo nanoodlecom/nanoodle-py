@@ -131,7 +131,8 @@ def load_workflow(args):
             options["timeouts"] = {"submit": args.submit_timeout_ms / 1000 or None}
         if args.poll_interval_ms is not None:
             seconds = args.poll_interval_ms / 1000
-            options["poll_intervals"] = dict.fromkeys(("video", "model3d", "audio", "x402"), seconds)
+            options["poll_intervals"] = dict.fromkeys(
+                ("video", "model3d", "audio", "transcribe", "x402"), seconds)
     try:
         return Workflow.load(args.graph, **options)
     except OSError as error:

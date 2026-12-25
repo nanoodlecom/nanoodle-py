@@ -42,7 +42,7 @@ class Reading(unittest.TestCase):
     def test_a_row_that_lists_nothing_still_says_something(self):
         # An empty list is true in JavaScript: the model is known and takes no aspect.
         node = Node("i", "image", {"model": "m", "aspect": "16:9"})
-        self.assertEqual(image_settings(node, {"supported_parameters": []}), ({"size": "1024x1024"}, []))
+        self.assertEqual(image_settings(node, {"supported_parameters": []}), ({"size": "1024x1024"}, [], None))
         self.assertEqual(image_settings(node, {})[1], [{"field": "aspect", "value": "16:9"}])
 
     def test_the_warning_quotes_values_as_javascript_writes_them(self):

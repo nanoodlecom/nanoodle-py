@@ -9,7 +9,8 @@ Each function for a step returns (send, not_sent): the request keys, and every c
 value that the model will not use as it is, for a warning. {"field", "value"} was left
 out because nothing says that the model takes the setting. {"field", "value", "used"}
 gave way to a value that the model offers. With "copy" the value stood in modelOpts and
-gave way to the step's own; with "filled_in" nobody chose it.
+gave way to the step's own; with "filled_in" nobody chose it. What a step saved for another
+model than the one a wire names is taken out first (wired_model.py).
 """
 
 import math
@@ -22,6 +23,7 @@ from .fields import (is_blank, is_scalar, is_true, is_word, json_text, number_of
                      yes_no)
 from .models import (AIR_MODEL_RE, ASPECT_RATIO_MODELS, AUDIO_FORMAT_MODELS, AUDIO_LANGUAGE_RE, CUSTOM_AIR_MODEL,
                      EXTRA_IMAGE_SIZES, FILLED_IN_LANGUAGES, SAMPLE_COUNT_MODELS, SOUND_EFFECT_RE)
+from .source_shape import is_automatic, sides_of, source_shape
 from .steps import as_dict, model_of
 from .unset import is_unset, js_number, js_parse_float, js_string, js_trim, js_truthy
 
@@ -51,9 +53,8 @@ def _shape_of(text):
     named = _NAMED_SHAPES.get(text.lower())
     if named:
         return named
-    m = re.fullmatch(r"([0-9]+)\s*[xX×*:]\s*([0-9]+)", text)
-    width, height = map(js_number, m.groups()) if m else (0, 0)
-    return width / height if width > 0 and height > 0 else None
+    sides = sides_of(text)
+    return sides and sides[0] / sides[1]
 
 
 def _first_number(text):
@@ -177,11 +178,21 @@ def _texts(values):
     return [v for v in values if isinstance(v, str) and not is_unset(v)] if isinstance(values, list) else []
 
 
-def _aspect_list(params):
-    """The shapes a picture model takes as aspect_ratio beside its size. A list that only repeats the
-    sizes is none."""
+def _image_lists(node, params):
+    """What a picture model lists: its sizes, and the shapes it takes as aspect_ratio beside them, or None.
+    A list that only repeats the sizes is none: then the size carries the shape."""
     sizes, shapes = _texts(params.get("resolutions")), _texts(params.get("aspect_ratio"))
-    return shapes if len(shapes) > 1 and any(shape not in sizes for shape in shapes) else None
+    beside = shapes if len(shapes) > 1 and any(shape not in sizes for shape in shapes) else None
+    return [*sizes, *EXTRA_IMAGE_SIZES.get(model_of(node), ())] if sizes else sizes, beside
+
+
+def leaves_shape_to_model(node, row):
+    """Does a picture step leave the shape to its model? Only the setting that holds the shape counts, and
+    only for a model that the catalog has."""
+    if not row:
+        return False
+    _sizes, shapes = _image_lists(node, as_dict(supported(row)))
+    return is_automatic(node.fields.get("aspect" if shapes else "size"))
 
 
 def _as_chosen(value):
@@ -211,14 +222,14 @@ _IMAGE_KNOBS = (
 )
 
 
-def image_settings(node, row, taken=None):
-    """For a picture step. A size always goes out. ``taken`` are the keys that already go out: modelOpts,
-    LoRA and AIR parameters."""
+def image_settings(node, row, taken=None, source=None):
+    """For a picture step, as (send, not_sent, open). A size always goes out. ``taken`` are the keys that
+    already go out: modelOpts, LoRA and AIR parameters. ``open`` is None, or for an edit with matchSource
+    (key, values): what can go out for that key once the (width, height) of its first picture is known and
+    given as ``source``."""
     fields, params, send, not_sent = node.fields, supported(row), {}, []
-    model, taken = model_of(node), taken or {}
-    sizes = _texts(as_dict(params).get("resolutions"))
-    if sizes:
-        sizes.extend(EXTRA_IMAGE_SIZES.get(model, ()))
+    taken = taken or {}
+    sizes, shapes = _image_lists(node, as_dict(params))
     size = fields.get("size")
     if is_unset(size):
         send["size"] = "1024x1024" if not sizes or "1024x1024" in sizes else sizes[0]
@@ -229,8 +240,7 @@ def image_settings(node, row, taken=None):
 
     aspect, copied = fields.get("aspect"), not is_unset(taken.get("aspect_ratio"))
     if not is_unset(aspect) or not copied:
-        shapes = _aspect_list(params) if params is not None else None
-        own = ASPECT_RATIO_MODELS.get(model) if params is None else None
+        own = ASPECT_RATIO_MODELS.get(model_of(node)) if params is None else None
         if shapes:
             used = shapes[0] if is_unset(aspect) else _from_list(js_string(aspect), shapes, shapes[0])
             send["aspect_ratio"] = used
@@ -240,6 +250,17 @@ def image_settings(node, row, taken=None):
             send["aspect_ratio"] = own if is_unset(aspect) else js_string(aspect)
         elif params is None and not is_unset(aspect) and not copied:
             not_sent.append({"field": "aspect", "value": aspect})
+
+    choice = None
+    if fields.get("matchSource") is True and node.type != "image":
+        field, key, listed = ("aspect", "aspect_ratio", shapes) if shapes else ("size", "size", sizes)
+        chosen = taken.get(key) if send.get(key) is None else send[key]
+        matched, values = source_shape(listed, chosen, source)
+        if matched:
+            send[key] = matched
+            not_sent = [entry for entry in not_sent if entry["field"] != field]
+        elif values:
+            choice = key, values
     not_sent.extend(_overruled(taken, send))
 
     for field, key, read, offer in _IMAGE_KNOBS:
@@ -256,7 +277,7 @@ def image_settings(node, row, taken=None):
             send[key] = fit(value)
             if send[key] != value:
                 not_sent.append({"field": field, "value": value, "used": send[key]})
-    return send, not_sent
+    return send, not_sent, choice
 
 
 # ---- video ----------------------------------------------------------------------

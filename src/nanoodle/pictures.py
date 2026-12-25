@@ -13,10 +13,9 @@ from operator import add, itemgetter
 
 from .errors import NanoodleError
 from .fields import number_of, round_half_up
-from .inline_images import MAX_SIDE, open_shown
+from .inline_images import MAX_SIDE, SVG, open_shown
 from .media import make_data_url, media_bytes, parse_data_url, sniff_mime
 
-SVG = "image/svg+xml"
 _JPEG_QUALITY = 95
 _COLOURS = {"dark": (24, 26, 32, 255), "light": (242, 243, 245, 255)}
 
@@ -139,8 +138,8 @@ def resize_target(width, height):
 
 
 def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None, deadline=None):
-    """A PNG stays a PNG, anything else becomes a JPEG on black. Whether the result fits into
-    a request is up to the step that sends it."""
+    """A PNG stays a PNG. Anything else becomes a JPEG, or a PNG when some of it is see-through. Whether the
+    result fits into a request is up to the step that sends it."""
     from PIL import Image
     target = resize_target(tw, th)
     cancel_check()
@@ -154,7 +153,7 @@ def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None
     kind = sniff_mime(data)
     if kind == SVG:     # at the new size right away, so that its edges stay sharp
         from .page_drawing import draw_svg
-        return draw_svg(data, "image/jpeg", plan_for, cancel_check=cancel_check, deadline=deadline)
+        return draw_svg(data, None, plan_for, cancel_check=cancel_check, deadline=deadline)
     image = open_upright(data)
     plan = plan_for(*image.size)
     size = plan["cw"], plan["ch"]
@@ -165,8 +164,11 @@ def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None
     shown_w, shown_h = image.width * plan["cw"] / plan["dw"], image.height * plan["ch"] / plan["dh"]
     left, top = (image.width - shown_w) / 2, (image.height - shown_h) / 2
     box = (max(0, left), max(0, top), min(image.width, left + shown_w), min(image.height, top + shown_h))
+    made = image.convert("RGB" if image.mode == "L" else image.mode).resize(size, Image.Resampling.BICUBIC, box=box)
+    if made.mode == "RGBA" and made.getextrema()[3][0] < 255:
+        return _png_url(made)
     out = io.BytesIO()
-    on_black(image).resize(size, Image.Resampling.BICUBIC, box=box).save(out, "JPEG", quality=_JPEG_QUALITY)
+    made.convert("RGB").save(out, "JPEG", quality=_JPEG_QUALITY)
     return make_data_url(out.getvalue(), "image/jpeg")
 
 

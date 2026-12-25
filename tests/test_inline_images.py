@@ -199,13 +199,13 @@ class ShareTest(PictureCase):
                     self.assertEqual(len(bodies), 1)
         bodies, _notices, error = send("llm", {"prompt": "a" * 4_700_000}, {})
         self.assertEqual((error.code, bodies), ("body-too-large", []))
-        self.assertRegex(str(error), "^the request is too large", "no picture is to blame")
+        self.assertRegex(str(error), "^request body is too large", "no picture is to blame")
 
     def test_files_that_do_not_fit_however_small_the_pictures_get_are_refused_before_anything_is_sent(self):
         photo, cutout = noise(2400, 1600, "JPEG"), noise(1200, 1100, "PNG", see_through=True)
         for what, kind, inp in (
-                ("files of this step are too large", "vedit", {"video": inline("video/mp4", 4_475_000), "image": photo}),
-                ("files of this step are too large", "edit", {"image%d" % i: cutout for i in range(1, 9)}),
+                ("this video is too large to send", "vedit", {"video": inline("video/mp4", 4_475_000), "image": photo}),
+                ("these pictures are too large to send", "edit", {"image%d" % i: cutout for i in range(1, 9)}),
                 ("couldn't be made smaller", "edit", {"image": inline("image/png", 3_000_000), "image2": photo})):
             with self.subTest(what, kind=kind):
                 bodies, notices, error = send(kind, {}, inp)

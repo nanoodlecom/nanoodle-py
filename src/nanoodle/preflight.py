@@ -12,15 +12,16 @@ from contextlib import contextmanager
 from .branches import plan_branches, potentially_skipped_nodes
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
-from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, optional_node, topo_order,
+from .graph import (NODE_TYPES, classify_inbound, display_name, is_field_wire, locked_node, optional_node, topo_order,
                     unconditional_competing_input_issues, wire_problem)
 from .inputs import input_value, setting_value, tidy_fields
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .media import MEDIA_INLINE_MAX, as_url, is_svg_url
+from .missing_outputs import check_still_render
 from .models import SVG_MODELS
-from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, needed_tools, portrait_room,
-                           sound_too_long)
+from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, needed_tools, planned_pictures,
+                           portrait_room, sound_too_long)
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
@@ -161,8 +162,11 @@ def certain_steps(graph, wires):
 
 def _held_media(graph, wires, source, port=None):
     """What a wire to ``port`` will bring, when that is known now: the clip or picture an upload step
-    already holds, or the list a Text step holds for a video step. None when only the run can tell."""
+    already holds, the list a Text step holds for a video step, or that a cut sound is a file and no link.
+    None when only the run can tell."""
     node = graph.node(source[0])
+    if node.type in ("trim", "extractaudio"):
+        return "data:audio/wav,"
     field = "text" if node.type == "text" and port in JSON_PORTS else UPLOAD_FIELDS.get(node.type)
     return as_url(node.fields.get(field)) if field and not wires.fed(node.id, field) else None
 
@@ -173,15 +177,31 @@ def _brings_nothing(graph, wires, source):
     return bool(field) and not wires.fed(source[0], field) and is_blank(graph.node(source[0]).fields.get(field))
 
 
+def _known_lists(graph, wires, node, catalog):
+    """The ports that a list of pictures is wired to -> how many it will bring, 0 as long as nobody knows."""
+    lists = {}
+    for link in wires.inbound(node.id):
+        # Two sides of a Decide can share the port: then one that nobody knows leaves it open.
+        if link.from_port == "images" and not is_field_wire(node, link) and lists.get(link.to_port) != 0:
+            wired_fields = {inbound.to_port for inbound in wires.inbound(link.from_node)}
+            lists[link.to_port] = planned_pictures(graph.node(link.from_node), wired_fields, catalog)
+    return lists
+
+
 def check_steps(graph, steps, wires, catalog):
     """Refuse what is certain to fail: no model, no media, too few options, too large a clip."""
+    def is_still(nid):
+        node = graph.node(nid)
+        return node.type == "render3d" and not wires.fed(nid, "mode") and node.fields.get("mode") != "video"
+
     for node in steps:
         ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
         blank = {port for port, source in ports.items() if _brings_nothing(graph, wires, source)}
         ports = {port: source for port, source in ports.items() if port not in blank}
         media = {port: _held_media(graph, wires, source, port) for port, source in ports.items()}
         with blamed(node):
-            check_step(node, ports, wired_fields, catalog, media, blank)
+            check_step(node, ports, wired_fields, catalog, media, blank, _known_lists(graph, wires, node, catalog))
+            check_still_render(wires.inbound(node.id), is_still)
             _check_locked_inputs(node, {*ports, *wired_fields})
 
 
@@ -206,13 +226,15 @@ def check_avatar_sounds(graph, steps, wires, supplied):
             raise sound_too_long(PORTRAIT_SHARE if picture is None else portrait_room(picture))
 
 
-def _brings_svg(graph, wires, source):
-    """Is this wire sure to bring an SVG, from an upload step or from a model that makes nothing else?"""
+def _svg_from(graph, wires, source):
+    """Is this wire sure to bring an SVG? "file" when an upload step holds it, "result" when a model makes
+    nothing else, which can come as a link."""
     node, port = graph.node(source[0]), source[1]
     if node.type == "upload":
-        return is_svg_url(_held_media(graph, wires, source))
-    return (node.type in ("image", "edit", "inpaint") and port in ("image", "images")
-            and not wires.fed(node.id, "model") and js_trim(js_string(node.fields.get("model"))) in SVG_MODELS)
+        return "file" if is_svg_url(_held_media(graph, wires, source)) else None
+    makes = (node.type in ("image", "edit", "inpaint") and port in ("image", "images")
+             and not wires.fed(node.id, "model") and js_trim(js_string(node.fields.get("model"))) in SVG_MODELS)
+    return "result" if makes else None
 
 
 def check_programs(graph, steps, wires):
@@ -220,8 +242,8 @@ def check_programs(graph, steps, wires):
     checked = set()
     for node in steps:
         ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
-        svg_ports = [port for port, source in ports.items() if _brings_svg(graph, wires, source)]
-        for tool in needed_tools(node, ports, wired_fields, svg_ports):
+        svg = {port: held for port, source in ports.items() if (held := _svg_from(graph, wires, source))}
+        for tool in needed_tools(node, ports, wired_fields, svg):
             if tool in checked:
                 continue
             checked.add(tool)
@@ -253,7 +275,7 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         _apply_settings(graph, SettingResolver(setting_specs, graph), settings)
     order = topo_order(graph)
     plan_branches(graph, order, graph.wires())
-    issues = unconditional_competing_input_issues(graph)
+    issues = unconditional_competing_input_issues(graph, order)
     if issues:
         raise NanoodleError(issues[0], code="competing-input-wires")
     supplied = apply_inputs(graph, found)
