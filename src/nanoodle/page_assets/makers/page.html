@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Written by scripts/makers-page.mjs in nanoodle-js. Do not edit. What it is and how to use it: README.md -->
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-v/I5xCgIMEhYvkDKJoECHUcydCKQ1Xav96I1MLyWX0A='; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Hu7AeqcX3mVhk4MsxoNOU53KXbn0t6HHfY/efMjkyRg='; require-trusted-types-for 'script'; trusted-types 'none'">
 <script>
 "use strict";
 const modules = {};
@@ -1523,7 +1523,7 @@ async function buildGame({ brief, start, art = {}, images = [], three = null, vi
     else trouble = "\nYour last diff made it worse and was undone:\n" + gameReport(result).split("\n").filter((line) => /^(?:FAIL|error)/.test(line)).join("\n");
   }
   live.end();
-  if (wish) throw new NanoodleError("the change could not be made: " + (stopped || trouble.trim() || "the model sent no edit"), { code: "empty-result" });
+  if (wish) throw new NanoodleError("the change could not be made: " + (stopped || trouble.trim() || "the model sent no edit"), { code: stopped ? "media-failed" : "empty-result" });
   return { ...best, stopped };
 }
 return { get GAME_ROUNDS_MAX() { return GAME_ROUNDS_MAX; }, get GAME_REPAIR_MODEL() { return GAME_REPAIR_MODEL; }, get EMPTY() { return EMPTY; }, get gamePageOf() { return gamePageOf; }, get playtestGame() { return playtestGame; }, get gameFinished() { return gameFinished; }, get gameReport() { return gameReport; }, get applyParts() { return applyParts; }, get buildGame() { return buildGame; } };
@@ -1707,8 +1707,8 @@ async function craft({ kind, brief, start, about = "", art = {}, images = [], pi
     else trouble = "\nYour last diff made it worse and was undone:\n" + craftReport(result, kind).split("\n").filter((line) => /^(?:FAIL|error)/.test(line)).join("\n");
   }
   live.end();
-  if (wish) throw new NanoodleError("the change could not be made: " + (stopped || trouble.trim() || "the model sent no edit"), { code: "empty-result" });
-  if (!best.result.checks.runs) throw new NanoodleError(`the ${k.what} does not run: ` + (best.result.errors[0] || "unknown error"), { code: "empty-result" });
+  if (wish) throw new NanoodleError("the change could not be made: " + (stopped || trouble.trim() || "the model sent no edit"), { code: stopped ? "media-failed" : "empty-result" });
+  if (!best.result.checks.runs) throw new NanoodleError(`the ${k.what} does not run: ` + (best.result.errors[0] || "unknown error"), { code: stopped ? "media-failed" : "empty-result" });
   return { ...best, stopped };
 }
 return { get CRAFT_ROUNDS_MAX() { return CRAFT_ROUNDS_MAX; }, get craftCodeOf() { return craftCodeOf; }, get inspectCraft() { return inspectCraft; }, get craftFinished() { return craftFinished; }, get craftReport() { return craftReport; }, get craft() { return craft; } };

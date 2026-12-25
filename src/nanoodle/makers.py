@@ -141,8 +141,8 @@ class _Host(object):
         self.step = "game" if node.type == "game" else NODE_TYPES[node.type]["title"]
 
     def file(self, port):
-        source = self.files[port]
-        return [source if port == "game" and re.match(r"\s*<", source) else inlined(self.engine, source)]
+        source, page = self.files[port], port == "game"
+        return [source if page and re.match(r"\s*<", source) else inlined(self.engine, source, page)]
 
     def picture(self, port):
         what = "game picture" if self.node.type == "game" else "reference picture"

@@ -14,7 +14,7 @@ from .content import lost_file
 from .endpoint import endpoint_resolve_target
 from .errors import NanoodleError
 from .fields import is_blank
-from .graph import EDIT_IMG_RE, IMG_PORT_RE, display_name
+from .graph import EDIT_IMG_RE, IMG_PORT_RE, MESH_PORT_RE, display_name
 from .media import as_url, is_media_link, make_data_url, sniff_mime
 from .transport import shown_url
 from .unset import js_string, js_trim
@@ -24,14 +24,24 @@ from .web_address import is_local_link
 _LIST_PORTS = {"edit": EDIT_IMG_RE, "llm": IMG_PORT_RE, "decide": IMG_PORT_RE}
 # The steps that take the link to a sound as a setting too -> the links that stand in for a wired sound.
 _LINKED_SOUND_STEPS = {"transcribe": re.compile("https:", re.I), "cleanvoice": re.compile("https?:", re.I)}
-_USUAL_TYPE = {"image": "image/png", "video": "video/mp4", "audio": "audio/mpeg", "model": "model/gltf-binary"}
+_USUAL_TYPE = {"image": "image/png", "video": "video/mp4", "audio": "audio/mpeg", "model": "model/gltf-binary",
+               "text": "text/html"}
+
+
+def _kind_of_port(port):
+    """What a file has to be for a port that takes one: the first part of its type."""
+    if "audio" in port:
+        return "audio"
+    if "vid" in port:
+        return "video"
+    return "model" if port == "model" or MESH_PORT_RE.match(port) else "text" if port == "game" else "image"
 
 
 def file_of_kind(engine, link, kind):
-    """The file behind a link as a data: URL of that kind (image, video, audio or model), or None when it
-    cannot be read or is something else."""
+    """The file behind a link as a data: URL of that kind (image, video, audio, model, or text for a page), or None
+    when it cannot be read or is something else."""
     try:
-        declared, data = engine.read_media(link)
+        declared, data = engine.read_media(link, page=kind == "text")
     except NanoodleError:
         engine.check_cancel()
         return None
@@ -116,8 +126,7 @@ class WiredMedia(object):
             return link
         if not home and is_local_link(self.engine.base_url):
             return link
-        found = re.search("audio|video|^model$", port)
-        kind = found[0] if found else "image"
+        kind = _kind_of_port(port)
 
         def refuse(why, instead):
             error = NanoodleError("NanoGPT can't open %s, which is on your own computer or network, and %s. %s, or use "

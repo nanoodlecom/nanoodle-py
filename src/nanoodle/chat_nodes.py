@@ -19,12 +19,12 @@ CHAT_ENDPOINT = "/api/v1/chat/completions"
 MAKER_REPAIR_MODEL = "tencent/hy4-flash"
 
 
-def inlined(engine, source):
-    """A file as a data: URL. A hosted one is read, without credentials."""
+def inlined(engine, source, page=False):
+    """A file as a data: URL. A hosted one is read, without credentials. ``page``: it may be a web page."""
     url = as_url(source)
     if is_data_url(url):
         return url
-    mime, data = engine.read_media(url)
+    mime, data = engine.read_media(url, page=page)
     return make_data_url(data, mime)
 
 

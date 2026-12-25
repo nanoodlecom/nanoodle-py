@@ -277,6 +277,7 @@ class Engine(object):
         self.drawings = {}      # Texture maker recipe -> Future of its picture (page_drawing.py)
         # A step's id -> the wires that take its results, as [(port, port of the step it leads to, that step's type)].
         self.takers = lambda node_id: ()
+        self.foreign = ()       # the ids of the steps whose output a custom endpoint wrote, see WiredMedia
         # Which node the calling thread is executing, and that step's own time limit.
         self._tls = threading.local()
         # opt-in raw model catalogs (Workflow(catalog=...)) — data only, never fetched.
@@ -1028,9 +1029,10 @@ class Engine(object):
                 error.url = url     # it can be signed, so the message does not have all of it
             raise
 
-    def read_media(self, url, *, json=False, most=None, enough=None):
-        """(mime or None, bytes) of public media the run needs inline. ``json``: the file may be JSON. More than
-        ``most`` bytes are refused as soon as that is known. After ``enough`` bytes the rest is left."""
+    def read_media(self, url, *, json=False, page=False, most=None, enough=None):
+        """(mime or None, bytes) of public media the run needs inline. ``json`` and ``page``: as in
+        ``content.media_of``. More than ``most`` bytes are refused as soon as that is known. After ``enough``
+        bytes the rest is left."""
         def refuse(size):
             if most and size > most:
                 raise NanoodleError("%s is too large" % shown_url(url), code="body-too-large")
@@ -1042,7 +1044,7 @@ class Engine(object):
             raise NanoodleError("media must be a data: or http(s) URL", code="invalid-input")
         try:
             mime, data = content.media_of(self._read_public(
-                url, True, answered=announced, enough=enough or most and most + 1), url, json)
+                url, True, answered=announced, enough=enough or most and most + 1), url, json, page)
             refuse(len(data))
             return mime, data
         except NanoodleError as error:

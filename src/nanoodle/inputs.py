@@ -24,7 +24,8 @@ MEDIA_KINDS = ("image", "audio", "video", "model3d")
 def _field_kinds():
     """(node type, field) -> kind, for every field that holds one text or one number."""
     kinds = {("inpaint", "prompt"): "textarea", ("model3d", "prompt"): "textarea",
-             ("choice", "options"): "textarea", ("endpoint", "system"): "textarea",
+             ("choice", "options"): "textarea", ("choice", "selected"): "textarea", ("endpoint", "system"): "textarea",
+             ("upload", "url"): "textarea", ("aupload", "url"): "textarea", ("vupload", "url"): "textarea",
              ("edit", "negativePrompt"): "textarea", ("inpaint", "negativePrompt"): "textarea",
              ("inpaint", "image"): "image", ("inpaint", "mask"): "image", ("model3d", "image"): "image"}
     for specs in (INPUT_SPECS, SETTING_SPECS):
@@ -177,7 +178,7 @@ def setting_value(spec, value, stored):
             return option
         raise NanoodleError("invalid choice %r for setting %s — options: %s"
                             % (value, spec.key, ", ".join(options)), code="invalid-setting")
-    return value
+    return js_string(value)     # as the editor saves it
 
 
 # ---- stored and wired fields -----------------------------------------------------
@@ -212,7 +213,7 @@ def tidy_fields(node, wires):
 def defaults_of(node, fields):
     """The defaults of those ``fields`` whose wire brings nothing and that hold nothing either."""
     return {row[0]: row[4] for row in INPUT_SPECS.get(node.type, ())
-            if row[0] in fields and is_blank(node.fields.get(row[0])) and not is_blank(row[4])}
+            if row[0] in fields and node.fields.get(row[0]) in (None, "") and not is_blank(row[4])}
 
 
 def wired_field(node, field, value):

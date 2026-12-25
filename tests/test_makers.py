@@ -632,6 +632,18 @@ class BrowserStartTest(unittest.TestCase):
             flags, _, environ = seen.read_text().partition("\n")
             return step, flags.split(), environ
 
+    def test_one_that_cannot_be_reached_is_as_good_as_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder, "chrome")    # it goes on, but not at the other end of the pipes
+            program.write_text("#!/bin/sh\nexec sleep 20 3>&- 4>&-\n")
+            program.chmod(0o755)
+            with patch.dict(os.environ, NANOODLE_CHROME=str(program)):
+                for kind, title in (("game", "game"), ("draw2d", "Draw 2D"), ("build3d", "Build 3D")):
+                    with self.subTest(kind):
+                        step = Played(kind=kind)
+                        self.assertEqual((step.code, step.chats), ("missing-tool", []))
+                        self.assertRegex(step.error, "^%s: Chromium did not start" % title)
+
     def test_the_sandbox_is_on_unless_told_otherwise(self):
         step, flags, environ = self.start()
         self.assertNotIn("--no-sandbox", flags)
@@ -735,13 +747,14 @@ class StoppedStepTest(unittest.TestCase):
                 asked.clear()
                 self.assertLess(self.stopped(page, answer, when, limit), 3.5)
 
-    def killed(self, victim, after, **fields):
-        """A game that hangs, while ``victim()`` is killed so many seconds after the model wrote it."""
+    def killed(self, victim, after, said=None, **fields):
+        """A game that hangs, while ``victim()`` is killed so many seconds after the model wrote it. ``said``: what
+        the model writes instead."""
         def answer(_body):
             timer = threading.Timer(after, os.kill, (victim(), signal.SIGKILL))
             self.addCleanup(timer.join)
             timer.start()
-            return fenced(ENDLESS)
+            return said or fenced(ENDLESS)
         with patch("tempfile.tempdir", self.temp), patch.dict(os.environ, TMPDIR=self.temp):
             step = Played(chat=answer, **fields)
         self.assertEqual((step.run.cost_usd, len(step.chats)), (0.5, 1))
@@ -756,6 +769,15 @@ class StoppedStepTest(unittest.TestCase):
                     step = self.killed(victim, after)
                     self.assertRegex(step.out["report"], "(?s)^not finished.*\nstopped early: game: Chromium disconnected$")
                     self.assertIn("while (scene", step.out["game"].bytes().decode())
+
+    def test_what_was_never_seen_or_not_changed_yet_fails(self):
+        for said, message, fields in (
+                (fenced(DRAWING).replace("html", "js"), "the drawing does not run", {"kind": "draw2d"}),
+                (DIFF, "the change could not be made", {"game": GOOD})):
+            with self.subTest(message):
+                step = self.killed(lambda: browsers()[-1], 0, said, **fields)
+                self.assertEqual(step.code, "media-failed")
+                self.assertRegex(step.error, "%s: .*Chromium disconnected" % message)
 
     def test_the_browser_of_the_loop_page_ends(self):
         for after in (0, 1):

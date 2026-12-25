@@ -3,10 +3,13 @@ into an input step, or that a custom endpoint on this network returned. Any othe
 paid for. Twin of nanoodle-js tests/local-links.test.mjs."""
 
 import json
+import os
 import re
+import shutil
 import time
 import unittest
 import warnings
+from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
@@ -20,6 +23,8 @@ PNG = parse_data_url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYA
                      "AABJRU5ErkJggg==")[1]
 PNG_URL = make_data_url(PNG, "image/png")
 MP3 = b"ID3\x04"
+GLB = b"glTF\x02\0\0\0\x0c\0\0\0"
+MP4 = b"\0\0\0\x18ftypmp42"
 CAMERA = "http://192.168.1.10/camera.png"
 TALK = "https://192.168.1.10/talk.mp3"
 AT_HOME = "http://127.0.0.1:9000/make"
@@ -51,6 +56,9 @@ def transcribe(**fields):
     return {"id": "s", "type": "transcribe", "fields": {"model": "m", **fields}}
 
 
+NODES = json.loads(Path(__file__).parents[1].joinpath("conformance", "nodes.json").read_text("utf-8"))["nodes"]
+# A program that is there and is no Chromium.
+NO_CHROMIUM = {"NANOODLE_CHROME": shutil.which("false") or ""}
 LOOK = {"id": "v", "type": "vision", "fields": {"model": "m"}}
 RESIZE = {"id": "r", "type": "resize", "fields": {"width": "10"}}
 
@@ -142,6 +150,26 @@ class PaidStepTest(unittest.TestCase):
         self.assertEqual(run.error.result.errors[0]["url"], link)
         self.assertNotIn("secret", str(run.error))
 
+    @mock.patch.dict(os.environ, NO_CHROMIUM)
+    @mock.patch("nanoodle.chromium.require_browser", mock.Mock())
+    def test_a_file_is_read_as_what_its_port_takes(self):
+        link = "http://192.168.1.5/file"
+        for ntype, port, source, out, content in (
+                ("game", "image", "upload", "image", (PNG, "image/png")),
+                ("game", "audio", "aupload", "audio", (MP3, "audio/mpeg")),
+                ("game", "vid1", "vupload", "video", (MP4, "video/mp4")),
+                ("game", "mesh", "mupload", "model", (GLB, "model/gltf-binary")),
+                ("build3d", "mesh", "mupload", "model", (GLB, "model/gltf-binary"))):
+            with self.subTest(step=ntype, port=port):
+                run = Run([{"id": "f", "type": source, "fields": {out: link}},
+                           {"id": "g", "type": ntype, "fields": {"model": "m", "prompt": "p"}}],
+                          [("f." + out, "g." + port)], link, content)
+                self.assertEqual(run.opened[:1], [link])
+                self.assertNotEqual(run.code, "download")   # the step ends later, without Chromium
+        # A link in a text may have come from a model, so it is not opened.
+        game = {"id": "g", "type": "game", "fields": {"model": "m", "prompt": "p"}}
+        self.assertEqual(Run([text("t", link), game], [("t.text", "g.game")], link), ([], [], "download"))
+
     def test_a_link_that_another_step_wrote_is_never_opened(self):
         for link in ("http://127.0.0.1:8080/admin.png", "http://169.254.169.254/x.png", "http://nas.local/pic.png"):
             with self.subTest(link=link):
@@ -194,6 +222,34 @@ class EndpointTest(unittest.TestCase):
     def test_no_local_step_opens_it_either(self):
         self.assertEqual(Run([endpoint("a"), RESIZE, LOOK], [("a.image", "r.image"), ("r.image", "v.image")]), STOPPED)
 
+    @mock.patch.dict(os.environ, NO_CHROMIUM)
+    @mock.patch("nanoodle.chromium.require_browser", mock.Mock())
+    def test_every_port_that_takes_a_file_checks_who_wrote_the_link(self):
+        def kind(port):
+            return "audio" if "audio" in port else "video" if re.search("vid|clip", port) else "image"
+        files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
+        texts = ("a", "b", "text", "multi_prompt", "keyframes", "element_list")
+        fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
+        catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}]}
+        for ntype, step in NODES.items():
+            if ntype == "endpoint":     # it opens no file
+                continue
+            fixed = [port for port in step["inputPorts"] if port not in texts]
+            many = [re.search("[a-z]+", family)[0] for family in step["inputPortFamilies"]]
+            for port in (*fixed, *(name + number for name in many for number in ("2", "3", "12"))):
+                # Once alone, and once beside a file on each other port.
+                beside, codes = [name for name in (*fixed, *(name + "4" for name in many)) if name != port], []
+                for names in ([], beside):
+                    run = Run([endpoint("a", mode=kind(port)), {"id": "s", "type": ntype, "fields": fields},
+                               *(text("t%d" % i, files[kind(name)]) for i, name in enumerate(names))],
+                              [("a." + kind(port), "s." + port), *(("t%d.text" % i, "s." + name) for i, name in enumerate(names))],
+                              catalog=catalog)
+                    with self.subTest(step=ntype, port=port, beside=names):
+                        self.assertEqual(run.opened, [])
+                    codes.append(run.code)
+                with self.subTest(step=ntype, port=port):
+                    self.assertIn("download", codes)
+
     def test_a_sound_that_goes_into_a_chat_is_not_opened_for_an_endpoint(self):
         nodes = [endpoint("a", mode="audio"), endpoint("b", mode="chat")]
         self.assertEqual(Run(nodes, [("a.audio", "b.audio")], link="http://192.168.1.10/room.mp3"), STOPPED)
@@ -231,6 +287,20 @@ class EndpointTest(unittest.TestCase):
         self.assertEqual(Run([chat, LOOK], [("a.text", "v.image")], words=True), ([], [asked], "download"))
         self.assertEqual(Run([chat, endpoint("b")], [("a.text", "b.image")], words=True).opened, [])
         self.assertEqual(Run([chat, RESIZE], [("a.text", "r.image")], words=True), ([CAMERA], [asked], None))
+
+    def test_the_key_never_opens_what_an_endpoint_wrote(self):
+        link = "https://nano-gpt.com/api/images/content?runId=abc"
+        for passed_on in ([], [upload("")]):
+            wires = [("a.text", "p.image"), ("p.image", "v.image")] if passed_on else [("a.text", "v.image")]
+            with self.subTest(passed_on=bool(passed_on)):
+                run = Run([endpoint("a", mode="chat"), *passed_on, LOOK], wires, link=link, words=True)
+                self.assertEqual((run.opened, run.asked, run.code), ([], [link], None))
+
+    def test_an_answer_with_words_or_spaces_before_the_link_is_no_link(self):
+        for said in (" https://pictures.example/pic.png", "Here: https://pictures.example/pic.png"):
+            with self.subTest(said=said):
+                run = Run([endpoint("a", mode="chat"), LOOK], [("a.text", "v.image")], link=said, words=True)
+                self.assertEqual((run.asked, run.code), ([], "invalid-input"))
 
     def test_a_decide_passes_a_link_on_as_it_came(self):
         decide = {"id": "d", "type": "decide", "fields": {"model": "m", "mode": "yesno", "question": "?", "branch": True}}
@@ -336,7 +406,8 @@ class FileKindTest(unittest.TestCase):
         for kind, mime, data, found in (
                 ("image", "image/webp", PNG, "image/webp"), ("image", "text/plain", PNG, "image/png"),
                 ("image", "application/octet-stream", bytes(9), "image/png"), ("audio", "video/webm", bytes(9), "video/webm"),
-                ("audio", "image/png", PNG, None), ("image", "text/html", PNG, None), ("image", "image/png", b"", None)):
+                ("audio", "image/png", PNG, None), ("image", "text/html", PNG, None), ("image", "image/png", b"", None),
+                ("text", "text/html", b"<p>", "text/html"), ("text", "application/json", b"{}", None)):
             with self.subTest(kind=kind, mime=mime):
                 engine = Engine("k", "https://nano-gpt.com", mock.Mock(return_value=file(data, mime)))
                 url = file_of_kind(engine, "http://localhost/f", kind)

@@ -212,6 +212,7 @@ class GraphRun(object):
         self.waiting_for = {nid: len(wires.inbound(nid)) for nid in order}
         self.branches = plan_branches(graph, order, wires)
         self.media = WiredMedia(self.engine, graph, order, wires, self.runs)
+        self.engine.foreign = self.media.foreign
         self.off_route = set()    # steps that did not run because an endpoint gave another kind of result
         self.unsettled = len(order)
         self.ready = [self.position[nid] for nid in order if not self.waiting_for[nid]]   # a heap

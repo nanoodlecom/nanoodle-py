@@ -315,13 +315,18 @@ class EndedBrowserTest(unittest.TestCase):
             Workflow.from_dict({"nodes": nodes, "links": links}, api_key="").run()
         return caught.exception.result.nodes["x"]
 
-    def test_one_that_does_not_start_is_as_good_as_missing(self):
-        with patch.dict(os.environ, NANOODLE_CHROME=shutil.which("false")):
-            for name, step in self.STEPS.items():
-                with self.subTest(name):
-                    failed = self.failure(*step)
-                    self.assertEqual(failed.code, "missing-tool")
-                    self.assertRegex(str(failed.error), "^%s: Chromium did not start. This step needs Chromium" % name)
+    @unittest.skipIf(os.name == "nt", "a shell script stands in for Chromium")
+    def test_one_that_does_not_start_or_cannot_be_reached_is_as_good_as_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            deaf = Path(folder, "chromium")     # it goes on, but not at the other end of the pipes
+            deaf.write_text("#!/bin/sh\nexec sleep 20 3>&- 4>&-\n")
+            deaf.chmod(0o755)
+            for program in (shutil.which("false"), str(deaf)):
+                for name, step in self.STEPS.items():
+                    with self.subTest(name, program=program), patch.dict(os.environ, NANOODLE_CHROME=program):
+                        failed = self.failure(*step)
+                        self.assertEqual(failed.code, "missing-tool")
+                        self.assertRegex(str(failed.error), "^%s: Chromium did not start. This step needs Chromium" % name)
 
     def test_one_that_ends_in_the_middle(self):
         def killed(answer):

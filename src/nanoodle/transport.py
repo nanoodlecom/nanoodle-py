@@ -22,7 +22,7 @@ from urllib.parse import quote, urljoin, urlsplit
 from . import http_pool
 from .errors import NanoodleError
 from .http_pool import origin_of
-from .unset import js_string, js_trim
+from .unset import js_string, js_trim, well_formed
 from .web_address import is_local_link, web_address
 
 # Characters left as they are in a URL; the rest (spaces, accents) is escaped,
@@ -603,7 +603,7 @@ def encode_multipart(fields, file_field, filename, file_bytes, file_mime):
         lines.append(b"--" + boundary.encode("ascii"))
         lines.append(('Content-Disposition: form-data; name="%s"' % name).encode("utf-8"))
         lines.append(b"")
-        lines.append(js_string(value).encode("utf-8"))
+        lines.append(well_formed(js_string(value)).encode("utf-8"))
     lines.append(b"--" + boundary.encode("ascii"))
     lines.append(('Content-Disposition: form-data; name="%s"; filename="%s"'
                   % (file_field, filename)).encode("utf-8"))

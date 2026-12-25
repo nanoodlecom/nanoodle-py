@@ -26,6 +26,13 @@ Views = namedtuple("Views", "key min max named sides")
 PicturePlan = namedtuple("PicturePlan", "image key views reference left")
 
 
+def mesh_for(model, url):
+    """The wired 3D file as this model takes it. Meshy refuses a data URL that names a 3D type."""
+    if not model.startswith("meshy/"):
+        return url
+    return re.sub(r"\Adata:[^,]*?(;base64)?,", r"data:application/octet-stream\1,", url, flags=re.I)
+
+
 def _params(row):
     params = as_dict(as_dict(row).get("supported_parameters"))
     return params["parameters"] if isinstance(params.get("parameters"), dict) else params

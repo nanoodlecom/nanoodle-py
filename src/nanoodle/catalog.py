@@ -8,7 +8,7 @@ graph has it. Only what the catalog states about the model changes a request.
 import re
 
 from .fields import number_of
-from .unset import js_trim, js_truthy
+from .unset import js_string, js_trim, js_truthy
 
 
 def catalog_item(catalog, kind, model_id):
@@ -96,7 +96,7 @@ def model3d_input_mods(catalog, model_id):
     # A row that names no kind this package knows says nothing.
     if isinstance(stated, list) and any(kind in stated for kind in ("image", "text", "3d")):
         return {"image": "image" in stated, "text": "text" in stated, "mesh": "3d" in stated}
-    image, text, mesh = _MODEL3D_INPUTS.get(js_trim(model_id or ""), (True, True, None))
+    image, text, mesh = _MODEL3D_INPUTS.get(js_trim(js_string(model_id or "")), (True, True, None))
     return {"image": image, "text": text, "mesh": mesh}
 
 

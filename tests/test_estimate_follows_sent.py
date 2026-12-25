@@ -520,6 +520,10 @@ class EstimateFollowsSentTest(unittest.TestCase):
         up = {"id": "u", "type": "mupload", "fields": {}}
         self.assertEqual(priced(m3, mesh, [{"from": {"node": "u", "port": "model"}, "to": {"node": "m", "port": "model"}}],
                                 [up])["strict"]["basis"], "catalog")
+        by_input = {"model3d": [{"id": "m/one", "pricing": {"per_run_by_variant": {"text:default": 0.1, "image:default": 0.2}}}]}
+        for node, port, is_mesh in ((text, "text", False), (up, "model", True)):
+            wire = {"from": {"node": node["id"], "port": port}, "to": {"node": "m", "port": "model"}}
+            self.assertEqual(has(priced(m3, by_input, [wire], [node]), "takes the mesh"), is_mesh)
 
     def test_another_name_for_a_length_or_size_in_a_free_form_setting_is_a_guess_where_the_price_follows_it(self):
         video = {"video": [

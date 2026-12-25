@@ -7,6 +7,7 @@ import unittest
 from nanoodle import NanoodleError, Workflow
 from nanoodle.graph import materialize, parse_graph_json, topo_order
 from nanoodle.inputs import setting_value
+from nanoodle.steps import port_number
 
 IMG = "data:image/png;base64,iVBORw0KGgo="
 
@@ -64,6 +65,15 @@ class LoadTest(unittest.TestCase):
         with self.assertRaisesRegex(NanoodleError, r"First \(z\), Join \(b\)"):
             wf.run()
 
+    def test_a_numbered_port_has_the_digits_0_to_9(self):
+        for ntype, port in (("llm", "img"), ("edit", "image"), ("combine", "clip"), ("tvideo", "ref"), ("model3d", "image")):
+            for number, issues in (("2", 0), ("\u0663", 1), ("2\n", 1)):
+                with self.subTest(ntype=ntype, number=number):
+                    graph = materialize({"nodes": [{"id": "p", "type": "upload"}, {"id": "n", "type": ntype}],
+                                         "links": [{"from": {"node": "p", "port": "image"}, "to": {"node": "n", "port": port + number}}]})
+                    self.assertEqual(len(graph.warnings), issues)
+        self.assertGreater(port_number("image" + "9" * 5000), port_number("image3"))
+
     def test_fields_a_wire_can_set(self):
         for ntype, port in (("image", "negativePrompt"), ("edit", "aspect"), ("join", "timeoutMs")):
             with self.subTest(ntype=ntype, port=port):
@@ -74,6 +84,16 @@ class LoadTest(unittest.TestCase):
 
 
 class InterfaceTest(unittest.TestCase):
+    def test_a_number_where_the_model_of_a_3d_step_belongs(self):
+        wf = Workflow.from_dict({"nodes": [{"id": "n", "type": "model3d", "fields": {"model": 5}}]}, api_key="")
+        self.assertEqual([spec.field for spec in wf.inputs], ["prompt"])
+
+    def test_a_list_as_the_picked_option_is_refused_before_the_run(self):
+        wf = Workflow.from_dict({"nodes": [{"id": "c", "type": "choice", "fields": {"options": "a", "selected": ["a"]}}]}, api_key="")
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run()
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("invalid-input", "c"))
+
     def test_old_inpaint_label_still_works(self):
         wf = Workflow.from_dict({"nodes": [{"id": "n", "type": "inpaint", "fields": {"model": "m", "prompt": "p"}}]},
                                 api_key="")
