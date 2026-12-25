@@ -34,6 +34,13 @@ class MediaPlaceholderTest(unittest.TestCase):
         self.assertIn('--input "<key>=@file"', g.warnings[0])
         self.assertIn("a non-string value (dict)", g.warnings[4])
 
+    def test_spaces(self):
+        wf = Workflow.from_dict({"nodes": [{"id": "blank", "type": "upload", "fields": {"image": "  "}},
+                                           {"id": "u", "type": "upload", "fields": {"image": " %s\n" % PNG}}]}, api_key="")
+        self.assertEqual([w.code for w in wf.warnings], ["media-placeholder"], "only spaces are no file")
+        self.assertEqual([s.default for s in wf.inputs], [None, " %s\n" % PNG], "a saved link is listed as it is written")
+        self.assertEqual(wf.run({"blank.image": PNG}).nodes["u"].out["image"].url, PNG)
+
     def test_real_media_urls_untouched(self):
         g = materialize({
             "nodes": [

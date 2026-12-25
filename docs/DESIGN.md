@@ -181,7 +181,7 @@ The specs, `conformance/nodes.json` and the cases are shared, so the step begins
 2. In nanoodle-js: `node conformance/sync.mjs --to ../nanoodle-py`. The new cases now fail here. The next steps repeat in Python what `nodes.json` says.
 3. `NODE_TYPES` in `graph.py`: title, `outputs` with the main port first, `static` input ports, `dynamic` patterns for numbered ports, and `network` when it calls the provider. `_WIRE_FIELDS` lists the fields that take a wire.
 4. `INPUT_SPECS` and `SETTING_SPECS` in `iodef.py`, with defaults and limits.
-5. `requirements.py`: `_MEDIA` for ports that must be there, `_LOCAL_CHECKS` for settings that cannot work, `_TOOLS` for programs. These checks run before anything is paid for.
+5. `requirements.py`: `_MEDIA` for ports that must be there, `_NO_PROMPT` for a prompt that must, `_LOCAL_CHECKS` for settings that cannot work, `_TOOLS` for programs. These checks run before anything is paid for.
 6. A function in `engine.py` or in the file of its kind, and its entry in `_EXECUTORS` in `engine.py`.
 7. When it costs money: `PRICE_KIND` in `estimate.py`, and the price rules if they are new.
 8. `node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle"` until it passes.

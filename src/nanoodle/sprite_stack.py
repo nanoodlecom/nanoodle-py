@@ -1,10 +1,9 @@
 """Local sprite slicing, orthographic projection and turntable rendering."""
-import json
 import math
 from itertools import chain
 
 from .errors import NanoodleError
-from .fields import is_true, number_within, round_half_up
+from .fields import is_true, json_text, number_within, round_half_up
 from .media import make_data_url, media_bytes
 from .mesh_file import open_mesh
 
@@ -155,7 +154,7 @@ def run_sprite(engine, node, inp, on_cost):
         else:
             data = encode_png(width, height, first)
         out["sheet"] = media(data, "image/png")
-        out["layout"] = json.dumps(layout, separators=(",", ":"), allow_nan=False)
+        out["layout"] = json_text(layout)
         view = _Projection((width, height, first), {})
         yaw = 35
     else:

@@ -1,8 +1,8 @@
 """The files that a finished video or 3D job names: what kind each is, and the output port it goes to."""
 
-import json
 import re
 
+from .fields import json_text
 from .steps import as_dict
 
 _ENDINGS = (("model3d", "glb|gltf|fbx|obj|stl|ply|usdz|3mf"), ("image", "png|jpe?g|webp|gif|avif"),
@@ -65,7 +65,7 @@ def asset_outputs(engine, assets, primary_url, media_kind, picture=None, report=
     ``report`` says that the model writes reports: a file with one is in ``text``, still to be read."""
     if not assets:
         return {}
-    out = {"assets": json.dumps(assets, separators=(",", ":"), ensure_ascii=False)}
+    out = {"assets": json_text(assets)}
     taken = set()
 
     def claim(role, test):

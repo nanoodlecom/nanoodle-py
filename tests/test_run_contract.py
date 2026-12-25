@@ -96,6 +96,15 @@ class PreflightTest(RunCase):
             with self.subTest(ntype=ntype):
                 self.refuse("missing-input", text, [step("b", ntype, model="m", prompt="p", q="q")])
 
+    def test_a_prompt_of_spaces(self):
+        """The step says so itself, after what else it misses. In the other executors too."""
+        for ntype, text in (("llm", "no prompt"), ("image", "no prompt"), ("tvideo", "no prompt"),
+                            ("music", "describe the track"), ("tts", "something to say")):
+            with self.subTest(ntype=ntype):
+                self.refuse("missing-input", text, [step("b", ntype, model="m", prompt=" \n")])
+        self.refuse("no-model", "pick a model first (node c)",
+                    [step("c", "image", model="", prompt="p"), step("b", "image", model="m", prompt=" ")])
+
     def test_choice_without_options(self):
         self.refuse("missing-input", "no options", [step("c", "choice", options=" \n")])
 

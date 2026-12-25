@@ -138,6 +138,14 @@ class WorkflowTest(MockedTest):
         self.assertEqual(out["cutout"].url, CUTOUT)
         self.assertEqual(len(json.loads(out["assets"])), 2)
 
+    def test_an_avatar_has_only_its_video(self):
+        nodes = [{"id": "a", "type": "aupload", "fields": {"audio": "data:audio/mpeg;base64,SUQz"}},
+                 {"id": "e", "type": "lipsync", "fields": {"model": "avatar"}}]
+        links = [{"id": "l1", "from": {"node": "a", "port": "audio"}, "to": {"node": "e", "port": "audio"}}]
+        catalog = {"video": [{"id": "avatar", "capabilities": {"image_to_video": False}}]}
+        out = self._run(nodes, links, ALPHAGEN_OUT, catalog).nodes["e"].out
+        self.assertEqual(list(out), ["video"])
+
     def test_model3d_convert_single_asset_no_roles(self):
         nodes = [
             {"id": "u", "type": "mupload", "fields": {"model": "https://cdn.example/in.glb"}},

@@ -79,6 +79,8 @@ def _wait(engine, node, run_id):
     url = _video_status_url(reply_of(answer))
     if not url:
         raise NanoodleError("completed but no video url", code="empty-result")
+    if node.type == "lipsync":      # an avatar has no ports for the files that can come with a video
+        return {"video": engine._media_ref(url)}
     return {"video": engine._media_ref(url), **asset_outputs(engine, status_assets(answer), url, "video")}
 
 

@@ -75,6 +75,22 @@ class InputDerivationTest(unittest.TestCase):
         self.assertEqual(choice.options, ["red", "blue", "green"])
         self.assertEqual(choice.default, "blue")
 
+    def test_choice_whose_options_arrive_on_a_wire(self):
+        graph = {"nodes": [{"id": "o", "type": "text", "fields": {"text": "red\nblue"}},
+                           {"id": "c", "type": "choice", "name": "Color", "fields": {"options": "old", "selected": "old"}}],
+                 "links": [{"id": "1", "from": {"node": "o", "port": "text"}, "to": {"node": "c", "port": "options"}}]}
+        wf = Workflow.from_dict(graph, api_key="", http=tripwire_http)
+        choice = next(s for s in wf.inputs if s.kind == "choice")
+        self.assertEqual((choice.optional, choice.options, choice.default), (True, [], "old"),
+                         "they are not known yet, so nothing can be offered")
+        self.assertEqual(wf.run({"Color": "blue"})["Color"], "blue")
+
+    def test_an_input_is_listed_as_text(self):
+        wf = Workflow.from_dict({"nodes": [{"id": "a", "type": "text", "fields": {"text": 7.0}},
+                                           {"id": "b", "type": "text", "fields": {"text": True}},
+                                           {"id": "c", "type": "text", "fields": {"text": []}}]}, api_key="")
+        self.assertEqual([s.default for s in wf.inputs], ["7", "true", None])
+
     def test_custom_name_single_required_input_names_it(self):
         wf = Workflow.load(fixture("field-override.json"), api_key="k")
         keys = {s.key for s in wf.inputs}

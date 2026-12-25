@@ -96,14 +96,11 @@ def apply_inputs(graph, found):
     not fill an explicit blank.
     """
     paid, wires = needs_network(graph), graph.wires()
-    # Options that come by wire are not known yet: the saved ones say nothing about a choice.
-    wired_options = {link.to_node for link in graph.links if link.to_port == "options"}
     supplied = set()
     for spec, value in found:
         target = graph.node(spec.node_id)
         with blamed(target):
-            target.fields[spec.field] = input_value(spec, value, paid and _has_to_fit(graph, spec, wires),
-                                                    spec.node_id not in wired_options)
+            target.fields[spec.field] = input_value(spec, value, paid and _has_to_fit(graph, spec, wires))
         supplied.add(id(spec))
     return supplied
 
@@ -142,17 +139,17 @@ def apply_defaults(graph, specs, supplied):
         node = graph.node(spec.node_id)
         fields = node.fields
         value = fields.get(spec.field)
-        # Spaces saved in a Text step are its output, and a QR code says itself that they are too little; a
-        # prompt of spaces is no prompt, and spaces from the caller supply nothing.
-        saved_spaces = node.type in ("text", "qr") and isinstance(spec.default, str) and spec.default != ""
-        if not is_blank(value) or (saved_spaces and value and id(spec) not in supplied):
+        # Spaces that are saved are the output of a Text step. Other steps say themselves that they are too
+        # little. Spaces from the caller supply nothing.
+        saved = spec.default is not None and spec.default != ""
+        if not is_blank(value) or (saved and value and id(spec) not in supplied):
             continue
         # an EXPLICIT empty value clears an optional input (e.g. run with
         # no system prompt) — the default only backfills when the key
         # wasn't supplied at all (the app's prefilled textarea)
         if spec.optional and id(spec) in supplied:
             continue
-        if saved_spaces or not is_blank(spec.default):
+        if saved:
             fields[spec.field] = spec.default
         elif not spec.optional and spec.kind != "choice":   # check_step reports a choice with no options
             missing.append((spec, node))

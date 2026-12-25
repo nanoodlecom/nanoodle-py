@@ -476,18 +476,16 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
     # a file URL under that key, so only that node scrubs a prose placeholder.
     keys = _MEDIA_FIELD_KEYS + (("model",) if ntype == "mupload" else ())
     for key in keys:
-        v = fields.get(key)
-        if isinstance(v, str):
-            v = v.strip()
-            fields[key] = v
+        saved = fields.get(key)
+        v = saved.strip() if isinstance(saved, str) else saved
         # The editor serializes its built-in samples relative to its own origin.
         if isinstance(v, str) and re.fullmatch(r"examples/[A-Za-z0-9_./-]+", v) and ".." not in v:
             fields[key] = "https://nanoodle.com/" + v
             continue
-        if v is None or v == "" or (isinstance(v, str) and _MEDIA_URL_RE.match(v)):
+        if saved is None or saved == "" or (isinstance(v, str) and _MEDIA_URL_RE.match(v)):
             continue
         if isinstance(v, str):
-            shown = '"%s"' % (v if len(v) <= 60 else v[:57] + "…")
+            shown = '"%s"' % (saved if len(saved) <= 60 else saved[:57] + "…")
         else:
             shown = "a non-string value (%s)" % type(v).__name__
         fields[key] = ""

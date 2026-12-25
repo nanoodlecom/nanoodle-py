@@ -7,7 +7,7 @@ from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
-from .fields import choice_options, chosen_option, is_word
+from .fields import choice_options, chosen_option, is_scalar, is_word
 from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
                     topo_order, wired_frames_floor)
 from .steps import sound_ports
@@ -284,7 +284,7 @@ def _mix_settings(port):
 
 def _field_default(node, field, spec_default):
     v = node.fields.get(field)
-    return spec_default if v is None or v == "" else v
+    return spec_default if v is None or js_string(v) == "" else v
 
 
 # A renamed label that callers may still use as an input key.
@@ -331,10 +331,13 @@ def derive_inputs(graph, catalog=None, unlisted=None):
                                      default=_field_default(node, "mask", None), node_name=name))
             continue
         if node.type == "choice":
-            opts = choice_options(node.fields.get("options"))
+            # Options that arrive on a wire are not known yet, so neither is the choice.
+            wired = fed("options")
+            opts = [] if wired else choice_options(node.fields.get("options"))
+            saved = _field_default(node, "selected", None)
             out.append(InputSpec("", node.id, "selected", "choice", "Choice",
-                                 optional=author_optional,
-                                 default=chosen_option(opts, node.fields.get("selected")),
+                                 optional=author_optional or wired,
+                                 default=saved if wired else chosen_option(opts, saved),
                                  options=opts, node_name=name))
             continue
         if node.type == "model3d":
@@ -351,6 +354,9 @@ def derive_inputs(graph, catalog=None, unlisted=None):
             out.append(InputSpec("", node.id, field, kind, label,
                                  optional=optional or author_optional,
                                  default=_field_default(node, field, spec_def), node_name=name))
+    for spec in out:
+        if spec.default is not None and is_scalar(spec.default):
+            spec.default = js_string(spec.default)      # an input is text: a saved 7 is listed as "7"
     _assign_input_keys(out, graph.links)
     for spec in unlisted:
         spec.key = "%s.%s" % (spec.node_id, spec.field)

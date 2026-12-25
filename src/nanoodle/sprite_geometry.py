@@ -427,14 +427,10 @@ def slice_sequence(model_bytes, fields, palette_image, decode_image, *, check_ca
     # Fit all sampled poses together and keep just one additional pose resident.
     grid = _Grid(kind, chain(first, chain.from_iterable(later_poses())), axis, size, layers)
 
-    # Keep integer coordinates in the same JSON spelling as saved JS layouts.
-    def json_number(value):
-        return int(value) if abs(value) < 1e21 and int(value) == value else value
-
     layout = {"version": 1, "order": "bottom-to-top", "columns": layers, "rows": 1,
               "tileWidth": size, "tileHeight": size, "upAxis": axis, "source": kind,
-              "bounds": {"min": [json_number(x) for x in grid.low], "max": [json_number(x) for x in grid.high]},
-              "pixelSize": json_number(grid.unit), "layerHeight": json_number(grid.step)}
+              "bounds": {"min": list(grid.low), "max": list(grid.high)},
+              "pixelSize": grid.unit, "layerHeight": grid.step}
     if count > 1:
         layout["animation"] = {"clip": clip, "frames": count, "duration": duration,
                                "times": [start + i * duration / count for i in range(count)]}

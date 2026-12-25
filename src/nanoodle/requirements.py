@@ -60,6 +60,17 @@ _MEDIA = {
     "sprite-stack-render": (("sheet", "Wire sheet into sprite-stack-render."),),
 }
 
+# type -> the message when its prompt is empty. Edit has more to look at.
+_NO_PROMPT = {
+    "llm": "no prompt",
+    "image": "no prompt",
+    "tvideo": "no prompt",
+    "inpaint": "no prompt — say what to paint into the masked area",
+    "music": "no prompt — describe the track",
+    "tts": "no text — give the Speech node something to say",
+    "remix": "no prompt — describe the cover / extension first",
+}
+
 _UPLOADS = {
     "upload": ("image", "no image provided — supply it as a run input"),
     "aupload": ("audio", "no audio provided — supply it as a run input"),
@@ -204,10 +215,14 @@ def _check_model3d(node, ports, wired_fields, catalog, blank):
 
 
 def _missing_text(node, wired_fields, catalog):
-    if node.type != "edit" or "prompt" in wired_fields or not is_blank(node.fields.get("prompt")):
+    if "prompt" in wired_fields or not is_blank(node.fields.get("prompt")):
         return None
     model = node.fields.get("model")
-    if "model" in wired_fields or re.search(r"upscal", model or "", re.I) or takes_no_prompt(catalog, model):
+    if node.type in _NO_PROMPT:
+        alone = node.type == "inpaint" and "model" not in wired_fields and takes_no_prompt(catalog, model)
+        return None if alone else _NO_PROMPT[node.type]
+    if node.type != "edit" or "model" in wired_fields or re.search(r"upscal", model or "", re.I) or takes_no_prompt(
+            catalog, model):
         return None   # an upscaler runs with no instruction
     convert = image_model_opts(node.fields.get("modelOpts")).get("vector_operation") == "convert"
     if "modelOpts" in wired_fields or (model == "ideogram/vector" and convert):

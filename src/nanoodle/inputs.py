@@ -25,7 +25,8 @@ def _field_kinds():
     """(node type, field) -> kind, for every field that holds one text or one number."""
     kinds = {("inpaint", "prompt"): "textarea", ("model3d", "prompt"): "textarea",
              ("choice", "options"): "textarea", ("endpoint", "system"): "textarea",
-             ("edit", "negativePrompt"): "textarea", ("inpaint", "negativePrompt"): "textarea"}
+             ("edit", "negativePrompt"): "textarea", ("inpaint", "negativePrompt"): "textarea",
+             ("inpaint", "image"): "image", ("inpaint", "mask"): "image", ("model3d", "image"): "image"}
     for specs in (INPUT_SPECS, SETTING_SPECS):
         for ntype, rows in specs.items():
             kinds.update({(ntype, row[0]): row[2] for row in rows})
@@ -99,17 +100,16 @@ def _media_url(value, key):
     return js_trim(value)
 
 
-def input_value(spec, value, sent_inline=False, options_known=True):
+def input_value(spec, value, sent_inline=False):
     """Check one run input and return the field value. None and "" leave it empty.
 
-    ``sent_inline``: it has to fit into a request, unless it is a picture. ``options_known``: the
-    options of a choice are those in the file.
+    ``sent_inline``: it has to fit into a request, unless it is a picture.
     """
     if value is None:
         return None
     if spec.kind == "choice":
         choice = text_of(value, "input %s" % spec.key)
-        if options_known and spec.options and choice not in spec.options:
+        if spec.options and choice not in spec.options:
             raise NanoodleError("invalid choice %r for %s — options: %s"
                                 % (choice, spec.key, ", ".join(spec.options)), code="invalid-input")
         return choice
@@ -185,7 +185,7 @@ def setting_value(spec, value, stored):
 def tidy_fields(node, wires):
     """Read the stored fields the way every runner should see them.
 
-    Text is text in JavaScript's spelling, a model id is trimmed, and a number
+    Text is text in JavaScript's spelling, a model id and a link are trimmed, and a number
     or color is one; one that cannot be read counts as not set, so the step's default
     applies. A yes/no value and a choice get the spelling the steps compare. A list or
     object where text belongs is refused, or counts as not set under a wire. The stored
@@ -205,6 +205,8 @@ def tidy_fields(node, wires):
             node.fields[field] = current_model(node.type, text) if kind == "model" else text
         elif kind in _READERS:
             node.fields[field] = _READERS[kind][0](value)
+        elif isinstance(value, str):    # a file
+            node.fields[field] = js_trim(value)
 
 
 def defaults_of(node, fields):
