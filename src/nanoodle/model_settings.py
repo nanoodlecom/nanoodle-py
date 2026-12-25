@@ -8,19 +8,20 @@ two cannot differ.
 Each function for a step returns (send, not_sent): the request keys, and every chosen
 value that the model will not use as it is, for a warning. {"field", "value"} was left
 out because nothing says that the model takes the setting. {"field", "value", "used"}
-gave way to a value that the model offers.
+gave way to a value that the model offers. With "copy" the value stood in modelOpts and
+gave way to the step's own; with "filled_in" nobody chose it.
 """
 
-import json
 import math
 import re
 from collections import namedtuple
 from decimal import ROUND_HALF_UP, Context, Decimal
 
 from .catalog import supported
-from .fields import (is_blank, is_scalar, is_true, is_word, number_of, round_half_up, tidy_number, yes_no)
+from .fields import (is_blank, is_scalar, is_true, is_word, json_text, number_of, round_half_up, tidy_number,
+                     yes_no)
 from .models import (AIR_MODEL_RE, ASPECT_RATIO_MODELS, AUDIO_FORMAT_MODELS, AUDIO_LANGUAGE_RE, CUSTOM_AIR_MODEL,
-                     EXTRA_IMAGE_SIZES, SAMPLE_COUNT_MODELS, SOUND_EFFECT_RE)
+                     EXTRA_IMAGE_SIZES, FILLED_IN_LANGUAGES, SAMPLE_COUNT_MODELS, SOUND_EFFECT_RE)
 from .steps import as_dict, model_of
 from .unset import is_unset, js_number, js_parse_float, js_string, js_trim, js_truthy
 
@@ -81,7 +82,7 @@ def _closest(text, options):
 def _is_same(value, other):
     """The same text, or the same number ("3.0" is 3)?"""
     n = number_of(value)
-    return js_trim(js_string(value)) == js_string(other) or (n is not None and n == number_of(other))
+    return js_trim(js_string(value)) == js_trim(js_string(other)) or (n is not None and n == number_of(other))
 
 
 def _from_list(value, options, default):
@@ -139,6 +140,12 @@ def _choice_of(param):
     return default, lambda value: _from_list(value, listed, default)
 
 
+def _overruled(copies, send):
+    """The entries of not_sent for values in modelOpts that give way to what the step itself sends."""
+    return [{"field": key, "value": copies[key], "used": used, "copy": True} for key, used in send.items()
+            if not is_unset(copies.get(key)) and not _is_same(copies[key], used)]
+
+
 # ---- chat -----------------------------------------------------------------------
 
 def chat_settings(node, row):
@@ -158,7 +165,7 @@ def chat_settings(node, row):
 # ---- pictures -------------------------------------------------------------------
 
 def _texts(values):
-    return [v for v in values if isinstance(v, str) and v] if isinstance(values, list) else []
+    return [v for v in values if isinstance(v, str) and not is_unset(v)] if isinstance(values, list) else []
 
 
 def _aspect_list(params):
@@ -224,6 +231,7 @@ def image_settings(node, row, taken=None):
             send["aspect_ratio"] = own if is_unset(aspect) else js_string(aspect)
         elif params is None and not is_unset(aspect) and not copied:
             not_sent.append({"field": "aspect", "value": aspect})
+    not_sent.extend(_overruled(taken, send))
 
     for field, key, read, offer in _IMAGE_KNOBS:
         value = read(fields.get(field))
@@ -281,6 +289,7 @@ def video_settings(node, row):
         send[samples.key] = samples.default
     if samples.warning and (samples.count is not None or samples.key not in copies):
         not_sent.append(samples.warning)
+    not_sent.extend(_overruled(copies, send))
     return send, not_sent
 
 
@@ -400,15 +409,28 @@ def audio_settings(node, row):
         elif chosen != "mp3":
             send["response_format"] = chosen
 
+    # Until December 2026 the editor filled in the first language of the list where the row names no
+    # default, or says that the model detects the language by itself: "ar" for HeyGen. Nobody chose that
+    # one, and an English text must not be read as Arabic. So it goes out only when it was picked: the
+    # editor saves a picked language as languagePicked too, and a wire or a setting counts.
     def put_language():
-        chosen, values = fields.get("language"), _word_list(as_dict(known.get("language")).get("values"))
-        if not _filled(chosen) or (not unlisted and not values):
+        chosen = js_trim(fields["language"]) if isinstance(fields.get("language"), str) else ""
+        listed = as_dict(known.get("language"))
+        values, default = _word_list(listed.get("values")), listed.get("default")
+        if not chosen or (not unlisted and not values) or chosen == default:
             return
         if values:
-            put_listed("language", "language", values, known["language"].get("default"),
-                       lambda value: is_word(value, "auto"))
-        elif is_word(chosen, "auto"):
+            filled_in = values[0] if default is None or listed.get("autodetect_when_omitted") is True else None
+        else:
+            filled_in = _rule_for(FILLED_IN_LANGUAGES, model)
+        mark = fields.get("languagePicked")
+        picked = chosen != filled_in or (mark is not None and js_trim(js_string(mark)) == chosen)
+        if is_word(chosen, "auto") and (not values or not picked):
             return
+        if not picked:
+            not_sent.append({"field": "language", "value": chosen, "filled_in": True})
+        elif values:
+            put_listed("language", "language", values, default, lambda value: is_word(value, "auto"))
         elif AUDIO_LANGUAGE_RE.search(model):
             send["language"] = chosen
         else:
@@ -457,13 +479,20 @@ def audio_settings(node, row):
 def not_sent_message(entry, model):
     """The warning for one entry of not_sent. A "used" that is None is the model's own default, which
     the catalog does not name."""
-    field = entry["field"]
+    def quoted(value):
+        return json_text(js_string(value))
+    field, used, shown = entry["field"], entry.get("used"), quoted(js_string(entry["value"])[:60])
+    # A step has no field that sends a language against the list.
+    by_hand = (' To ask for it all the same, put {"language": %s} into extraJson.' % quoted(entry["value"])
+               if field == "language" else "")
+    if entry.get("filled_in"):
+        return "%s %s was not sent, because the editor used to fill it in by itself. %s detects the language.%s" % (
+            field, shown, model, by_hand)
     if "used" not in entry:
         return ("%s was not sent, because nothing says that %s takes it. "
-                "Pass a model catalog that has this model with --catalog." % (field, model))
-
-    def quoted(value):
-        return json.dumps(js_string(value), ensure_ascii=False)
-    used = "its default" if entry["used"] is None else quoted(entry["used"])
-    return "%s %s is not offered by %s, so %s is used. Change or clear the setting." % (
-        field, quoted(js_string(entry["value"])[:60]), model, used)
+                "Pass a model catalog that has this model with --catalog.%s" % (field, model, by_hand))
+    if entry.get("copy"):
+        return "%s %s in modelOpts gave way to %s, the step's own value. Remove it there, or change the step." % (
+            field, shown, quoted(used))
+    return "%s %s is not offered by %s, so %s is used. Change or clear the setting.%s" % (
+        field, shown, model, "its default" if used is None else quoted(used), by_hand)

@@ -6,6 +6,7 @@ from .catalog import catalog_item, image_limit
 from .errors import NanoodleError
 from .fields import number_of
 from .graph import EDIT_IMG_RE
+from .inline_images import send_pictures
 from .lora import air_params, lora_params
 from .media import MEDIA_INLINE_MAX, as_url, b64_image_mime
 from .model_settings import image_settings
@@ -67,12 +68,13 @@ def _images(answer):
     return found
 
 
-def _generate(engine, node, on_cost, prompt, n=1, **sources):
+def _generate(engine, node, on_cost, prompt, own, n=1, **sources):
+    """``own`` are the _settings of the step. Ask for them once: each one that is not used is reported."""
     body = {"model": model_of(node), "n": n, "response_format": "b64_json"}
     if prompt:
         body["prompt"] = prompt  # omit when blank — upscalers run with no instruction
     body.update(sources)
-    body.update(_settings(engine, node))
+    body.update(own)
     return _images(engine._billed_json(engine._post_json(IMG_ENDPOINT, body), on_cost))
 
 
@@ -92,7 +94,8 @@ def run_image(engine, node, inp, on_cost):
     prompt = prompt_of(node, "no prompt")
     count = asked_variations(node.fields.get("variations"))
     most = image_limit(catalog_item(engine.catalog, "image", model_of(node)), "max_output_images")
-    images = _generate(engine, node, on_cost, prompt, n=count if most is None else min(count, most))
+    images = _generate(engine, node, on_cost, prompt, _settings(engine, node),
+                       n=count if most is None else min(count, most))
     refs = [engine._media_ref(url) for url, _layer in images]
     chosen = int(number_of(node.fields.get("sel")) or 0)
     return {"image": refs[min(max(0, chosen), len(refs) - 1)], "images": refs}
@@ -105,12 +108,10 @@ def run_edit(engine, node, inp, on_cost):
         # A graph can hold more references than the model it was switched to takes.
         engine.input_dropped(node, "dropped %d image(s) over this model's limit of %d" % (len(images) - most, most))
         images = images[:most]
-    images = [engine.fit_image(node, url) for url in images]
-    if sum(map(len, images)) > MEDIA_INLINE_MAX:
-        raise NanoodleError("reference images too large (~4 MB combined limit) — use fewer or smaller images",
-                            code="body-too-large")
-    return _all_images(engine, _generate(engine, node, on_cost, js_trim(text_field(node, "prompt")),
-                                         imageDataUrl=images if len(images) > 1 else images[0]))
+    prompt, own = js_trim(text_field(node, "prompt")), _settings(engine, node)
+    return _all_images(engine, send_pictures(
+        engine, node, [(url, "source image") for url in images], 0,
+        lambda urls: _generate(engine, node, on_cost, prompt, own, imageDataUrl=urls if len(urls) > 1 else urls[0])))
 
 
 def run_inpaint(engine, node, inp, on_cost):
@@ -122,4 +123,5 @@ def run_inpaint(engine, node, inp, on_cost):
         raise NanoodleError("the image to repaint is too large to send (~4 MB max) — use a smaller one",
                             code="body-too-large")
     mask = mask_to_source(mask, source, **engine._local_opts())
-    return _all_images(engine, _generate(engine, node, on_cost, prompt, imageDataUrl=source, maskDataUrl=mask))
+    return _all_images(engine, _generate(engine, node, on_cost, prompt, _settings(engine, node),
+                                         imageDataUrl=source, maskDataUrl=mask))

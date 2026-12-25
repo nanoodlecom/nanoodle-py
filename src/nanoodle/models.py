@@ -112,6 +112,9 @@ AUDIO_FORMAT_MODELS = (
 # Speech models that take a language. For a run without a catalog row.
 AUDIO_LANGUAGE_RE = re.compile(r"qwen[^/]*tts|seed-(?:speech-)?tts|^async/tts-pro|^heygen/heygen-voice",
                                re.I | re.ASCII)
+# Of those -> the language that the editor used to fill in by itself. The others have a default, which is
+# "Auto" or blank.
+FILLED_IN_LANGUAGES = ((re.compile(r"heygen/heygen-voice", re.I | re.ASCII), "ar"),)
 # Keys that order more than one track. The steps keep one, so none is ever sent.
 SONG_COUNT_RE = re.compile(
     r"n|number_of_songs|.*(?:generation_count|num_?songs|song_?count).*", re.I | re.ASCII | re.S)

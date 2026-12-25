@@ -69,6 +69,9 @@ class LipsyncAudioLimitTest(JobTest):
         self.assertAlmostEqual((len(cut) - 44) / 2 / 24000, 4.9, delta=0.01)
         # The first request may have been billed: it was refused without a price.
         self.assertEqual((result.cost_usd, result.cost_exact), (0.5, False))
+        (notice,) = result.notices
+        self.assertEqual((notice["code"], notice["node_id"]), ("audio-trimmed", "v"))
+        self.assertRegex(notice["message"], r"first 4\.9 s .* at most 5 s")
 
     def test_nothing_is_sent_again_after_a_job_id(self):
         self.mock.script("POST", SUBMIT, {"status": 200, "json": {"runId": "r", "cost": 0.5}})

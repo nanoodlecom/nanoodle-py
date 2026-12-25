@@ -888,13 +888,17 @@ class EstimateFollowsSentTest(unittest.TestCase):
                 self.near(priced(step, cats, link, [before])["strict"]["usd"], made * 0.1, "%s after %s" % (ntype, asked))
 
     def test_a_saved_length_that_the_step_before_may_not_make_is_no_certain_length(self):
-        # nanoodle-js prices these from the saved length, in strict mode too.
         listed = {"parameters": {"duration": {"default": "5", "options": [{"value": "5"}, {"value": "10"}]}}}
         cats = {"audio": [{"id": "a/flat", "supported_parameters": {}, "pricing": {"per_generation": 0.05}},
                           {"id": "a/ranged", "supported_parameters": {"min_duration": 5, "max_duration": 60},
                            "pricing": {"per_second": 0.01}},
+                          {"id": "a/silent", "pricing": {"per_generation": 0.05}},
                           {"id": "a/clean", "pricing": {"per_second": 0.1}}],
                 "video": [{"id": "v/plain", "supported_parameters": {"parameters": {}}, "pricing": {"per_second": 0.1}},
+                          {"id": "v/makes5", "supported_parameters": {"parameters": {}},
+                           "pricing": {"per_video": 0.4, "supported_durations": [5]}},
+                          {"id": "v/makes8", "supported_parameters": {"parameters": {}},
+                           "pricing": {"per_video": 0.4, "supported_durations": [8]}},
                           {"id": "v/listed", "supported_parameters": listed, "pricing": {"per_second": 0.1}},
                           {"id": "v/source", "supported_parameters": {"parameters": {}}, "pricing": {
                               "unit": "input_video_second", "per_second_by_output_resolution": {"720p": 0.1},
@@ -917,7 +921,11 @@ class EstimateFollowsSentTest(unittest.TestCase):
                 (avatar, "audio", step("music", "a/ranged"), "duration"),       # a wire replaces it
                 (avatar, "audio", step("music", "a/ranged", extraJson='{"duration":60}')),
                 (avatar, "audio", step("music", "a/unlisted")),
+                (avatar, "audio", step("music", "a/silent")),                   # nothing says whether it does
                 (edit, "video", step("tvideo", "v/plain")),                     # may be ignored
+                (edit, "video", step("ivideo", "v/makes8")),
+                (edit, "video", step("vedit", "v/makes5")),                     # not sent
+                (edit, "video", step("tvideo", "v/listed"), "model"),
                 (edit, "video", step("tvideo", "v/listed", modelOpts={"seconds": 60})),
                 (edit, "video", step("lipsync", "v/listed")),                   # may follow its voice
                 (edit, "video", step("render3d"), "duration"),
@@ -928,6 +936,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
             self.assertIn("which is not known", " ".join(line["loose"]["guesses"]), args)
             self.assertIsNone(line["strict"]["usd"], args)
         for args in ((avatar, "audio", step("music", "a/ranged")), (edit, "video", step("tvideo", "v/listed", modelOpts={"generate_audio": True})),
+                     (edit, "video", step("ivideo", "v/makes5")), (by_source, "video", step("tvideo", "v/listed", duration="7")),
                      (edit, "video", step("render3d")), (by_source, "video", step("vupload"))):
             self.near(after(*args)["strict"]["usd"], 0.5, args)
         # The sound goes out where both are wired, so the length of the clip says nothing.
@@ -936,6 +945,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
         line = priced(clean, cats, both, [{"id": "a", "type": "aupload", "fields": {}},
                                           {"id": "v", "type": "vupload", "fields": {"duration": 5}}])
         self.assertIsNone(line["strict"]["usd"])
+        self.near(line["loose"]["usd"], 3, "30 s are assumed")
 
     def test_a_decide_mode_in_another_case_is_priced_as_the_mode_it_is_read_as(self):
         rows = [{"id": "d", "pricing": {"prompt": 1, "completion": 0, "unit": "per_million_tokens"}}]
@@ -980,6 +990,30 @@ class EstimateFollowsSentTest(unittest.TestCase):
             p = priced(song(model, {key: long}), chars(model))
             self.assertIsNone(p["strict"]["usd"], what)
             self.assertEqual(p["loose"]["basis"], "guess", what)
+
+    def test_the_frame_rate_of_a_video_step_is_priced_as_it_is_sent(self):
+        def cats(key):
+            rate = {key: {"options": ["24", "60"], "default": "24"}} if key else {}
+            return {"video": [{"id": "x/fps", "pricing": {"per_second": 0.02, "high_fps_threshold": 30, "high_fps_multiplier": 2},
+                               "supported_parameters": {"parameters": {"duration": {"options": [5, 10], "default": 5}, **rate}}}]}
+
+        def step(fps, options=None):
+            return {"id": "v", "type": "tvideo", "fields": {"model": "x/fps", "prompt": "a fox", "duration": "5", "fps": fps,
+                                                            **({"modelOpts": options} if options else {})}}
+
+        def usd(key, node):
+            return priced(node, cats(key))["loose"]["usd"]
+        for key, fps, options in (("fps", "60", None), ("frames_per_second", "60", None), ("fps", "60", {"fps": "24"}),
+                                  ("fps", "24", {"fps": "60"}), ("fps", "", {"fps": "60"}), ("fps", "", None),
+                                  (None, "60", None)):
+            what = "%s %s %s" % (key, fps, options)
+            body = sent_body(step(fps, options), cats(key))
+            rate = body.get("fps", body.get("frames_per_second"))
+            self.assertEqual(rate, (fps or (options or {}).get("fps") or "24") if key else None, what)
+            self.near(usd(key, step(fps, options)), usd(key, step("", {key: rate} if rate else None)), what)
+        self.assertGreater(usd("fps", step("", {"fps": "60"})), usd("fps", step("24")), "this price depends on the rate")
+        # It is a setting of the step, so strict mode prices it too.
+        self.assertIsNotNone(priced(step("60"), cats("fps"))["strict"]["usd"])
 
 
 # One step of every billable type, each the catalog's price with no free-form settings.

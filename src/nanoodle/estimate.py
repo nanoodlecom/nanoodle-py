@@ -46,6 +46,7 @@ import threading
 from collections.abc import Hashable, Mapping
 from typing import Any, Optional, Union
 
+from .catalog import supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_PORT_RE, Graph, Node, is_input_port
@@ -376,19 +377,27 @@ class _Wiring(object):
         return None
 
     def keeps_length(self, source):
-        """Whether what a step hands on is sure to be as long as its ``duration`` says."""
+        """Whether what a step hands on is sure to be as long as its ``duration`` says: an upload, a
+        render3d, or a step that sends the length to a model whose row takes one."""
         ntype, f = _ntype(source), _fields(source)
         kind, _model_id, entries = _listed(source, self._by_kind)
         if any(self.feeds(source, port) for port in ("duration", "model", "modelOpts", "extraJson")):
             return False
+        if kind is None:
+            return ntype in ("aupload", "vupload", "render3d")
+        # An avatar can last as long as its voice instead.
+        if not entries or kind not in ("audio", "video") or ntype == "lipsync":
+            return False
+        row, step = entries[0], _as_step(source)
         if kind == "audio":
-            return (bool(entries) and _empty_free_form(f.get("extraJson"), True)
-                    and "duration" in audio_settings(_as_step(source), entries[0])[0])
-        if kind == "video":
-            # An avatar can last as long as its voice instead.
-            return (bool(entries) and ntype != "lipsync" and _lists_a_length(entries[0])
-                    and not any(_is_length_key(k) or _snake_key(k) == "model" for k in _opts(f)))
-        return ntype in ("aupload", "vupload", "render3d")
+            return (supported(row) is not None and _empty_free_form(f.get("extraJson"), True)
+                    and "duration" in audio_settings(step, row)[0])
+        sent, params = video_settings(step, row)[0], _dict(_dict(row.get("supported_parameters")).get("parameters"))
+        length, made = _first(sent.get("duration"), sent.get("seconds")), _dict(row.get("pricing")).get("supported_durations")
+        return (length is not None
+                and (_truthy(params.get("duration")) or _truthy(params.get("seconds"))
+                     or _num(length) in map(_num, made if isinstance(made, list) else ()))
+                and not any(_is_length_key(k) or _snake_key(k) == "model" for k in _opts(f)))
 
 
 # ---- guesses and read tracking ---------------------------------------------------
@@ -1430,7 +1439,7 @@ def _flux3_rate(p, f, node_type, rp):
     opts = _opts(f)
     q = str(opts.get("quality") if opts.get("quality") is not None else "full").lower()
     # A video edit, or a mode or task that names extending, bills the extend rates.
-    extend = (node_type in ("vedit", "lipsync")
+    extend = (node_type == "vedit"
               or any(re.search("extend", str(opts.get(key) or ""), re.I) for key in ("mode", "task")))
     mode_key = "extend" if extend else "standard"
     # read: the quality the request picks decides between these tables
@@ -1443,6 +1452,7 @@ def _flux3_rate(p, f, node_type, rp):
             return None
         if table.get(mode_key) is not None:
             return table[mode_key]
+        _guess("the catalog lists no %s rate" % mode_key)
         if table.get("standard") is not None:
             return table["standard"]
         keys = _js_keys(table)

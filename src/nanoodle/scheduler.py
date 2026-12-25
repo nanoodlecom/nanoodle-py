@@ -406,6 +406,8 @@ class GraphRun(object):
                 ports[to] = wired_input(node, to, brought)
             elif to in overrides:
                 wired[to] = wired_field(node, to, brought)
+                if to == "language":
+                    wired["languagePicked"] = wired[to]     # a choice (audio_settings)
         fields = {**fields, **wired}
         if node.type == "vframes":
             # The count can come from a wire; every wired frame must stay reachable. Nothing else

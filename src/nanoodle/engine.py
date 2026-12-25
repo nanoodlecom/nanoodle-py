@@ -263,7 +263,7 @@ class Engine(object):
         # abandoned step must still say which job it started.
         self._run_ids = {}
         self._bills = []        # a _Bill per request that can bill
-        # What steps left out of their requests (RunResult.notices).
+        # What steps left out of their requests or sent otherwise (RunResult.notices).
         self.notices = []
         self.drawings = {}      # Texture maker recipe -> Future of its picture (page_drawing.py)
         # Which node the calling thread is executing, and that step's own time limit.
@@ -944,34 +944,26 @@ class Engine(object):
                 error.url = url     # it can be signed, so the message does not have all of it
             raise
 
-    def fit_image(self, node, url):
-        """An image that fits into a request: inline ones over the limit are made smaller."""
-        from .inline_images import fit_image_inline
-        fitted = fit_image_inline(url, self.check_cancel, self._deadline_now())
-        if fitted is not url:
-            self.note(node, "an image was made smaller to fit the ~4 MB send limit")
-        return fitted
-
     def note(self, node, message):
         """Say that a request differs from what the graph asks for."""
         self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node), "message": message})
         disclose("node %s: %s" % (node.id, message))
 
+    def sent_changed(self, node, code, message):
+        """Say, also in the result, that something else went out than what was wired or set."""
+        self.notices.append({"code": code, "message": message, "node_id": node.id, "name": display_name(node)})
+        self.note(node, message)
+
     def input_dropped(self, node, message):
         """Say, also in the result, that wired media is left out because the model does not take it."""
-        self.notices.append({"code": "input-dropped", "message": message,
-                             "node_id": node.id, "name": display_name(node)})
-        self.note(node, message)
+        self.sent_changed(node, "input-dropped", message)
 
     def own_settings(self, node, settings):
         """The request keys of model_settings' answer, after saying, also in the result, which of the
         step's settings its model does not use."""
         send, not_sent = settings
         for entry in not_sent:
-            message = not_sent_message(entry, model_of(node))
-            self.notices.append({"code": "setting-not-sent", "message": message,
-                                 "node_id": node.id, "name": display_name(node)})
-            self.note(node, message)
+            self.sent_changed(node, "setting-dropped", not_sent_message(entry, model_of(node)))
         return send
 
     def output_dropped(self, node, message, url):

@@ -153,10 +153,10 @@ in a row, add `--set frames.stride=1`.
 
 ### Use the selected video settings
 
-Each video model has its own names for length and resolution. Save
+Each video model has its own names for length, resolution and frame rate. Save
 [NanoGPT’s list](https://nano-gpt.com/api/v1/video-models) as `video-models.json` and
-pass it along. Without it the resolution is left out, and the provider may use a more
-expensive one. Inspecting is free, running is not.
+pass it along. Without it the resolution and the frame rate are left out, and the provider
+may use a more expensive one. Inspecting is free, running is not.
 
 ```sh
 nanoodle-py inspect film.json --catalog video-models.json
@@ -166,6 +166,8 @@ nanoodle-py run film.json --catalog video-models.json --out ./film
 In code, pass `catalog={"video": models["data"]}` to `Workflow.load`, where `models` is
 the parsed file. Lists for chat, image, audio, 3D and decision models
 [work too](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#catalogs).
+Most settings of pictures and sound, such as `aspect` and the language of speech, need the
+image and the audio list in the same way.
 
 ### Load an editor link
 
@@ -295,7 +297,8 @@ wf.run({"Image": raw_bytes})                           # bytes
 ```
 
 Files travel inside the request, so they are limited to about 4.4 MB (3.5 MB for
-Transcribe). Larger pictures are made smaller. Other files are refused before paying.
+Transcribe). Larger pictures are compressed, and made smaller only when that is not enough.
+`result.notices` then has both sizes. Other files are refused before paying.
 
 ### Progress and errors
 

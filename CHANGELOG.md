@@ -6,8 +6,8 @@
 - **The Lettering step runs.** `lettering` cuts words from cloth or from a wired picture and sews them onto cloth or another picture. It is free and local, and needs the extra `render3d` and Chromium like `render3d`. Its pictures are the editor's, because the editor's own module draws them.
 - **An image input can hold a Texture maker recipe in place of a picture.** Such a graph used to end with `missing-input`, for example one from a share link, which carries only the recipe. Now the step draws the picture when it runs. That is free, needs Chromium, and happens once for equal recipes in one run. A saved picture, `inputs` and a wire win over the recipe. `wf.inputs` and `inspect` show the recipe as the input's default, which is then a dict.
 - **An SVG works in `resize`, `inpaint`, `composite`, `depthshift` and `decide`.** It is drawn at the size the editor gives it, which needs the extra `render3d` and Chromium. Scripts in it do not run, and nothing is fetched for it.
-- **The settings that only some models take reach the model, as in the editor.** Pictures send `aspect`, `negativePrompt`, `steps`, `guidance` and `promptExpansion`, video sends `fps` and `num_samples`, Music sends `num_samples` and Speech sends `language`. Most need the model catalog. `wf.settings` and `inspect` list them, and `settings`, `--set` and wires can change them. On `edit` and `inpaint` that holds for `aspect` only, and the others go out as saved.
-- **A setting that the model does not get as chosen is reported** in `result.notices`, and in `warnings` of the report, with the new code `setting-not-sent`. It names the setting and the model.
+- **More settings that only some models take reach the model, as in the editor.** Pictures send `negativePrompt`, `steps`, `guidance` and `promptExpansion` beside `aspect`. Video and Music send `num_samples`. Most need the model catalog. `wf.settings` and `inspect` list them, and `settings`, `--set` and wires can change them. On `edit` and `inpaint` that holds for `aspect` only, and the others go out as saved.
+- **Every setting that the model does not get as chosen is reported** in `result.notices`, and in `warnings` of the report, with the code `setting-dropped`. In 0.10.1 only a language was. The message names the setting and the model.
 - Settings have a new kind, `color`: six hexadecimal digits, with or without `#`.
 - **A video can be wired into an LLM step.** An `https` link goes out as it is, any other clip inline, up to about 4 MB. With `catalog`, a model that cannot watch video is refused before anything is paid.
 - `catalog` takes a sixth list, `decision`. A Decide step reads its picture limits there first, then under `chat`, and the estimate finds its price there. A text-only model in that list is refused before anything is paid.
@@ -16,7 +16,9 @@
 - **Everything that a step returned is saved, not only its main output.** A run used to pay for four variations and keep one. The other pictures, the matte, cutout and maps that come with a video or 3D model, the layout and preview of `slice-3d`, the picture and scores of `decide` and the layer notes of `edit` are now in `extraOutputs`, and with `--save-step` in `stepFiles`. One that cannot be saved fails the run with `output-save-failed` and its link.
 - **The type of a hosted file is known once it was read.** `MediaRef.mime` of a 3D result is `None` until `bytes()` or `save()`. It used to be `model/gltf-binary` whatever the file was. `suggested_extension()` goes by the ending of the link until then.
 - An LLM step with a wired sound or clip is a guess in the estimate, because it is billed by its length. With `strict` it is `unpriced`.
-- **With a catalog, a value that the model does not offer goes out as one that it does**, as in the editor. For a video that is the default, for a number of samples and for the length of Music and Remix the nearest one. It used to go out as it was. A blank `resolution` of a video goes out as the default too. The size of a picture becomes the first one that the model offers, and a `reasoningEffort` becomes `medium`, or the first one offered.
+- **With a catalog, a value that the model does not offer goes out as one that it does**, as in the editor. For a video that is the default, for a number of samples and for the length of Music and Remix the nearest one. It used to go out as it was, `fps` too. A blank `resolution` or `fps` of a video goes out as the default. The size and the `aspect` of a picture become the first one that the model offers, `aspect` also when it is blank, and a `reasoningEffort` becomes `medium`, or the first one offered.
+- **The step's own `fps` and picture `aspect` win over a copy in `modelOpts`**, as its length and resolution did before. In 0.10.1 the copy won. A warning names a copy that is not used.
+- Speech sends its `language` without a catalog too, to the model families that are known to take one. The `ar` that the editor used to fill in for HeyGen still stays out unless somebody picked it. `auto` goes out to a model that lists it and has another default.
 - **With a catalog, a LoRA goes only to a video model that lists one**, and a `reasoningEffort` only to a model that reasons, as in the editor.
 - **A song model that needs lyrics and has none stops the run before it starts**: Mureka Generate Song and Yue2, in Music and Remix. The provider used to refuse the request, after the steps before it were paid.
 - **An `inpaint` or `model3d` whose only picture is an empty `optional` upload stops the run before it starts**, also when a picture is saved in the step. The check before a run used to count the saved one.
@@ -28,7 +30,7 @@
 - **`vframes`, `combine` and `soundtrack` read uneven clips, screen and browser recordings, and clips that do not state their length.** They used to fail, drop or repeat pictures, or take an earlier picture than the last. Counting back from the end takes the picture that is on screen at that time.
 - `vframes` and `combine` show clips with wide or narrow pixels, such as DV, in their real shape.
 - `combine`, `soundtrack` and `vframes` work with ffmpeg 4.4 to 5.0, as in Ubuntu 22.04, and with ffmpeg 9.
-- `resize` makes see-through parts of a WebP, GIF or AVIF black, as in the editor. They used to show the colors stored under them. A picture that is too large to send is made smaller in the same way.
+- `resize` makes see-through parts of a WebP, GIF or AVIF black, as in the editor. They used to show the colors stored under them.
 - A WebP is no longer turned by the rotation that a camera stored in it, because browsers ignore it.
 - `decide` reads an animated WebP, and no longer squeezes a photo that was taken with the camera turned.
 - A mask that is a 16-bit gray PNG keeps its grays in `inpaint`. They used to become white.
@@ -36,15 +38,19 @@
 - FBX, OBJ, STL, USDZ, 3MF and PLY models, AVIF, BMP and icon pictures, MKV clips and more kinds of sound are saved with their own ending instead of `.bin`, or `.glb` for a 3D model. Without a usable type from the server, the first bytes count, then the ending of the link.
 - An LLM step and a custom endpoint in chat mode are told the real format of a sound, also when its type is missing. The endpoint now gets a sound of any size.
 - A custom endpoint needs no prompt when a picture, sound or clip is wired into it. A wired address or mode of only spaces counts as empty, so the saved one is used.
+- A blank wired into the `image` of a 3D model means that there is no picture. With a prompt the step still sent the picture that was saved in it.
 - A mesh wired to a 3D model that nobody knows is sent. `hyper3d/lowpoly` also builds from a prompt or a picture. Both were refused or lost the mesh.
 - The retired Decide model `perplexity/pplx-decider-v1.1-27b` is replaced by its successor `perplexity/pplx-decider-v1.2`, as in the editor.
 - More than 255 labels in a Decide step end with the code `invalid-setting`, as in JavaScript. The code was `invalid-input`.
 - Very small numbers in a text made from JSON, such as the cost in `decision`, are written as `0.000004`. They were `4e-06`.
 - A `render3d` video with a `transparent` background has soft edges on black. They were jagged.
 - **Mirelo SFX makes the number of samples that is saved in the step.** Music and video steps used to make, and bill, two. The file type goes out under the name the model knows, and sound effect models no longer get lyrics or `instrumental`.
-- **The estimate of a video step follows its `fps` and `num_samples`.** A 60 fps upscale was priced at half its cost.
-- **The estimate no longer gives a fixed price for an avatar or a video edit whose length nobody states.** It took the default length of the list, often 5 seconds or 1, also with `strict`. A length saved in the step before counts as known only when that step makes a clip of it. A video edit whose size follows the source clip is a guess too, and so is a model that bills references by tokens.
+- **The estimate of a video step follows its `num_samples`**, and the `fps` that goes out for a blank one.
+- **The estimate no longer gives a fixed price for an avatar or a video edit whose length nobody states.** It took the default length of the list, often 5 seconds or 1, also with `strict`. A video edit whose size follows the source clip is a guess too, and so is a model that bills references by tokens.
 - Transcribe and Clean voice are priced by the length of the recording when the step before has a `duration`. Without one the price is a guess, and with `strict` it is `unpriced`. It was always one minute or 30 seconds.
+- **With `strict` the estimate trusts the length of the step before only when that step surely makes it**: an upload, a `render3d`, or a step that sends the length to a model that takes one. It used to call a price certain that followed a length nobody sent, a wired one, or the one saved in an avatar.
+- Clean voice with a sound and a clip wired is priced by the sound, which is what it sends.
+- FLUX.3 is priced at the standard rate for an avatar, as in the editor. It was the rate for extending a clip.
 - The estimate uses the rate for a reference video in a video edit (SkyReels V4, PixVerse V6, MiniMax H3 Max). It was priced at about half.
 - A picture, clip or voice that goes to a video model with only a minimum in the list, such as Grok Imagine Video 1.5 Lite, makes its price a guess, because it can cost extra.
 - Meshy T3 Preview estimates use the catalog entry for the selected textures, rigging and animation.
@@ -56,6 +62,20 @@
 - `render3d` left a folder named `org.chromium.Chromium.*` in the temporary folder when full Chromium was stopped with Ctrl-C.
 - `render3d` could leave folders named `playwright-artifacts-*` and `playwright_chromiumdev_profile-*` when a time limit came while Chromium started. The program now waits up to five seconds for a stopped Chromium before it exits.
 - A file step whose wire brings only blank text counts as empty. It fails with `missing-input`, or hands on nothing when it is optional. It used to end with `output-save-failed`.
+
+## 0.10.1 (2026-12-25)
+
+The same changes as in nanoodle for JavaScript 0.17.2.
+
+### Fixed
+- **Settings that were saved in a workflow but never sent now go out**, to the models that list them in the `--catalog`:
+  - the language of Speech. Auto, an empty one and the model's own default are left out as before. So is the first language of a model that names no default (`ar` for HeyGen), because the editor used to fill that in by itself. A warning says so. It does go out when somebody picked it: the editor now marks that, and a wire counts too. `extraJson` always sends it.
+  - the frame rate of all video steps, as `fps` or `frames_per_second`. The forecast prices the rate that is sent. Some models cost more at 60.
+  - the shape of a picture for models that take a size like `2k` and an `aspect_ratio`, in Image, Edit and Inpaint. An `aspect_ratio` in `modelOpts` wins.
+- **Avatar no longer cuts the sound to 15 seconds** when it does not fit into the request together with the portrait. The portrait is made smaller instead. If that is not enough, the step fails before anything is sent, and says how many seconds fit. A sound given for the run that no request can carry is still refused before any step is paid for.
+- When the provider refuses a sound as too long and names the longest length, the sound is still cut to that and sent once more. `result.notices` and the report now have the warning `audio-trimmed`. A refusal that only says "too large" is not answered with another request.
+- **A picture that is too large to send keeps its size if it can.** Without see-through pixels it becomes a JPEG at full resolution first, and loses pixels only when that is still too large. A see-through picture stays a PNG. When pixels are lost, there is the warning `image-resized` with both sizes.
+- **Several pictures that do not fit into one request together share the room**, instead of being refused. So does a picture beside a clip, a sound or a long text. This holds for Edit, LLM, Vision, Image to video with an end frame, Video edit and the views of a 3D model.
 
 ## 0.10.0 (2026-12-22)
 

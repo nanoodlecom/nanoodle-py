@@ -187,14 +187,23 @@ class EstimateSettingsTest(unittest.TestCase):
         self.unpriced(item("vedit", plain, architecture={"input_modalities": ["text", "image"]}))
 
     def test_flux_3_bills_an_extension_at_its_own_rate(self):
-        # nanoodle-js has no price for these tables, only a guess.
-        row = {"id": "flux-3", "supported_parameters": {"parameters": {"duration": _select("5", "5", "10")}},
-               "pricing": {"full_per_second_by_mode_and_resolution": {"standard": {"720p": 0.17}, "extend": {"720p": 0.41}},
+        row = {"id": "flux-3", "supported_parameters": {"parameters": {
+                   "duration": _select("5", "5", "6"), "resolution": _select("720p", "720p", "1080p"),
+                   "quality": _select("full", "full", "draft")}},
+               "pricing": {"full_per_second_by_mode_and_resolution": {"standard": {"720p": 0.17, "1080p": 0.29},
+                                                                      "extend": {"720p": 0.41, "1080p": 0.53}},
                            "draft_per_second_by_mode": {"standard": 0.06, "extend": 0.12}, "enhance_per_second": 0.29,
                            "default_duration": 5, "default_resolution": "720p"}}
-        self.near(line(("tvideo", {}), "video", row), 0.85)
-        for opts in ({"mode": "extend"}, {"task": "extend"}):
-            self.near(line(("ivideo", {"modelOpts": opts}), "video", row, strict=False), 2.05, opts)
+        longer = {"duration": "6", "resolution": "1080p"}
+        for step, usd in ((("tvideo", {}), 0.85), (("ivideo", longer), 1.74), (("vedit", {"duration": "6"}), 2.46),
+                          (("vedit", longer), 3.18)):
+            self.near(line(step, "video", row), usd, step)
+        for ntype, opts, usd in (("tvideo", {"quality": "draft"}, 0.3), ("vedit", {"quality": "draft"}, 0.6),
+                                 ("tvideo", {"quality": "enhance"}, 1.45), ("ivideo", {"mode": "extend"}, 2.05),
+                                 ("ivideo", {"task": "extend"}, 2.05)):
+            self.near(line((ntype, {"modelOpts": opts}), "video", row, strict=False), usd, opts)
+        # An avatar makes a new clip. Nothing in it is extended.
+        self.near(line(("lipsync", {}), "video", row, strict=False), 0.85)
 
     def test_media_beside_a_measured_rate_can_cost_more(self):
         # The catalog gives only a minimum, and this package prices it from measured quotes for words alone.

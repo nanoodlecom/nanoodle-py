@@ -7,6 +7,7 @@ from .decide import DECIDE_ENDPOINT, DecideGateClosed, decide_image_limits, deci
 from .errors import NanoodleError
 from .fields import is_true, number_of
 from .graph import IMG_PORT_RE
+from .inline_images import inline_length, send_pictures, text_length
 from .media import MediaRef, as_url, check_inline_clip, clip_type, is_data_url, make_data_url, sound_format
 from .model_settings import chat_settings
 from .models import FIXED_SAMPLING_MODELS
@@ -93,14 +94,15 @@ def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=Non
 def run_llm(engine, node, inp, on_cost):
     fields = node.fields
     prompt = prompt_of(node, "no prompt")
-    parts = [_image_part(engine.fit_image(node, url)) for url in media_ports(inp, IMG_PORT_RE)]
+    pictures = [(url, "wired image") for url in media_ports(inp, IMG_PORT_RE)]
+    clips, taken = [], 0        # what goes out beside the pictures, and the characters it takes
     if inp.get("audio"):
-        parts.append(_audio_input(engine, inp["audio"]))
+        clips.append(_audio_input(engine, inp["audio"]))
+        taken += len(clips[-1]["input_audio"]["data"])
     if inp.get("video"):
-        parts.append(_video_input(engine, inp["video"]))
+        clips.append(_video_input(engine, inp["video"]))
+        taken += inline_length(clips[-1]["video_url"]["url"])
     system = js_trim(text_field(node, "system"))
-    messages = [{"role": "system", "content": system}] if system else []
-    messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})
     temperature, max_tokens = number_of(fields.get("temperature")), number_of(fields.get("maxTokens"))
     options = engine.own_settings(node, chat_settings(node, catalog_item(engine.catalog, "chat", model_of(node))))
     if temperature is not None:
@@ -110,15 +112,27 @@ def run_llm(engine, node, inp, on_cost):
     # A model without structured output bills the JSON format and answers nothing.
     if fields.get("format") == "JSON" and chat_model_can(engine.catalog, model_of(node), "structured_output"):
         options["response_format"] = {"type": "json_object"}
-    answer = _chat(engine, node, on_cost, messages, **options)
+
+    def send(urls):
+        parts = [*map(_image_part, urls), *clips]
+        messages = [{"role": "system", "content": system}] if system else []
+        messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})
+        return _chat(engine, node, on_cost, messages, **options)
+
+    # A chat model reads whole documents, so here the text needs room of its own.
+    answer = send_pictures(engine, node, pictures, taken + text_length(prompt) + text_length(system), send)
     return {"text": _reply_text(answer, show_thinking=is_true(fields.get("showThinking")))}
 
 
 def run_vision(engine, node, inp, on_cost):
     question = js_trim(text_field(node, "q")) or "Describe this image."
-    image = engine.fit_image(node, as_url(inp["image"]))
-    messages = [{"role": "user", "content": [{"type": "text", "text": question}, _image_part(image)]}]
-    return {"text": _reply_text(_chat(engine, node, on_cost, messages))}
+
+    def send(urls):
+        content = [{"type": "text", "text": question}, *map(_image_part, urls)]
+        return _chat(engine, node, on_cost, [{"role": "user", "content": content}])
+
+    pictures = [(as_url(inp["image"]), "image")]
+    return {"text": _reply_text(send_pictures(engine, node, pictures, text_length(question), send))}
 
 
 def decide_limits(catalog, model_id):
