@@ -112,7 +112,7 @@ An `http` function returns `HttpResponse(status, headers, body)` from `nanoodle.
 | `result.get(name, default=None)` | The same without an exception. |
 | `outputs` | All outputs, by name and by step id. Text is a `str`, a file is a `MediaRef`. |
 | `nodes` | Every step by id: `status`, `out` (values by port), `error`, `code`, `cost_usd`, `ms`, `run_id`, `skip_reason`, `gated_by`, `gate`. |
-| `notices` | Media or files that a step left out: `code`, `message`, `node_id`, `name`. |
+| `notices` | Media, files or settings that a step left out or changed: `code`, `message`, `node_id`, `name`. |
 | `errors`, `gated`, `prompt_trims`, `payments`, `cost_usd`, `cost_exact`, `remaining_balance` | As in [the report](SPEC-report.md#the-run-report), with underscores. |
 
 A `MediaRef` has `url`, `mime`, `bytes()`, `save(path)` and `suggested_extension()`. `save` replaces an existing file and adds no extension:
@@ -146,7 +146,7 @@ Every file in `src/nanoodle/`, by task:
 | `workflow.py`, `preflight.py`, `scheduler.py`, `branches.py` | Prepare a run, check it, schedule steps, routes and gates |
 | `graph.py`, `share.py` | Step types and wires, load graphs and links |
 | `iodef.py`, `inputs.py`, `fields.py`, `unset.py` | Inputs, outputs, settings and how values are read |
-| `requirements.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, and what single models need |
+| `requirements.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
 | `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
 | `transport.py`, `http_pool.py`, `content.py`, `billing.py`, `x402.py` | Requests, redirects, open connections, links to results, prices, payments |

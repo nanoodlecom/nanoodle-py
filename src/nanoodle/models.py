@@ -10,9 +10,14 @@ import re
 # reasoning_effort are left out rather than sent and refused.
 FIXED_SAMPLING_MODELS = frozenset(("google/gemini-4-carbon",))
 
+# ---- images ----
 # Image models that take their shape as aspect_ratio beside a size in
-# megapixels: id -> the shape sent when the step has none.
+# megapixels: id -> the shape sent when the step has none. Only for a run
+# without a catalog row, and only these: a leftover aspect must not go to any
+# other model.
 ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
+# Sizes that a picture model takes beside the resolutions in its catalog row.
+EXTRA_IMAGE_SIZES = {"gpt-image-2.6-flare": ("960x960",), "gpt-image-2.6-sunburst": ("960x960",)}
 
 # ---- LoRA ----
 # Model ids by the parameters they take their LoRAs in. The first row whose
@@ -52,6 +57,13 @@ AIR_MODEL_RE = re.compile(r"(?:persona|civitai|runware):", re.I | re.ASCII)
 # 107 krea, 111 SRPO, 160 Flex.1, 400 FLUX.2 and klein.
 AIR_NO_NEGATIVE_RE = re.compile(r"runware:(?:100|101|103|104|106|107|111|160|400)@", re.I | re.ASCII)
 
+# ---- video and music ----
+# Models that bill every sample they make -> the key of the number of samples,
+# its limits and its default, for a run without a catalog row.
+SAMPLE_COUNT_MODELS = (
+    (re.compile(r"mirelo-ai/sfx2", re.I | re.ASCII), {"key": "num_samples", "min": 1, "max": 4, "default": 2}),
+)
+
 # ---- audio ----
 # Native music endpoints take the text as prompt (lyrics stay separate) ...
 AUDIO_PROMPT_MODEL_RE = re.compile(
@@ -68,6 +80,20 @@ def audio_dropped_keys(model):
     return ("input", "prompt") if AUDIO_STYLE_MODEL_RE.search(model) else ()
 
 
+# Song models that refuse a request without lyrics.
+AUDIO_LYRICS_MODEL_RE = re.compile(r"/generate-song$|yue2-3b/(?:text|music)-to-music$", re.I | re.ASCII)
+# Sound effect models, told by their id or their name in the catalog. Nothing is
+# sung there: lyrics and instrumental are left out.
+SOUND_EFFECT_RE = re.compile(r"(?:^|[/\s._-])sfx|sound[\s_-]?effects?", re.I | re.ASCII)
+# Models with their own key for the file type -> that key, the types they take and
+# the one they make without it. For a run without a catalog row.
+AUDIO_FORMAT_MODELS = (
+    (re.compile(r"mirelo-ai/sfx2", re.I | re.ASCII),
+     {"key": "upload_audio_format", "values": ("wav", "mp3", "aac", "flac"), "default": "wav"}),
+)
+# Speech models that take a language. For a run without a catalog row.
+AUDIO_LANGUAGE_RE = re.compile(r"qwen[^/]*tts|seed-(?:speech-)?tts|^async/tts-pro|^heygen/heygen-voice",
+                               re.I | re.ASCII)
 # Keys that order more than one track. The steps keep one, so none is ever sent.
 SONG_COUNT_RE = re.compile(
     r"n|number_of_songs|.*(?:generation_count|num_?songs|song_?count).*", re.I | re.ASCII | re.S)

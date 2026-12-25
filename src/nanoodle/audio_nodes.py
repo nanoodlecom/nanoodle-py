@@ -1,21 +1,21 @@
 """Music, Speech, Remix and Clean voice (POST /api/v1/audio/speech, answered at once
 or by a job to poll) and Transcribe (POST /api/v1/audio/transcriptions)."""
 
-import json
 import urllib.parse
 
 from .billing import cost_from_headers
-from .catalog import catalog_item, supported
+from .catalog import catalog_item
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL, clean_voice_error, clean_voice_extra, clean_voice_source
 from .errors import NanoodleError
-from .fields import is_blank, is_true, number_of
+from .fields import is_blank, strict_json
 from .http_pool import origin_of
 from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef, as_url, is_data_url, is_page_type,
                     make_data_url, media_type, parse_data_url)
+from .model_settings import audio_settings
 from .models import AUDIO_URL_MODELS, SONG_COUNT_RE, audio_dropped_keys
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, model_of, prompt_of, text_field
 from .transport import encode_multipart
-from .unset import is_unset, js_number, js_string, js_trim
+from .unset import js_string, js_trim
 
 AUDIO_ENDPOINT = "/api/v1/audio/speech"
 AUDIO_STATUS = "/api/tts/status"
@@ -23,86 +23,35 @@ TRANSCRIBE_ENDPOINT = "/api/v1/audio/transcriptions"
 
 _FORMAT_MIME = {"mp3": "audio/mpeg", "opus": "audio/ogg", "aac": "audio/aac",
                 "flac": "audio/flac", "wav": "audio/wav", "pcm": "audio/wav"}
-_DEFAULT_FORMAT = "mp3"
-
-# The fields that are plain text, by step type.
-_TEXT_FIELDS = {"music": ("lyrics", "negative_prompt"), "tts": ("instructions",), "remix": ("lyrics",)}
 
 
 def is_json_type(mime):
     return mime is not None and (mime in ("application/json", "text/json") or mime.endswith("+json"))
 
 
-def _sends_length(node, item, params):
-    """Whether a Music or Remix length may go out, as the estimate prices it.
-
-    A model listed with parameters gets one only when its row gives a duration
-    range, and a Remix model only when it also bills per second. Any other such
-    model makes its own default length.
-    """
-    if params is None:
-        return True
-    if params.get("min_duration") is None or params.get("max_duration") is None:
-        return False
-    return node.type != "remix" or js_number(as_dict(item.get("pricing")).get("per_second")) > 0
-
-
-def _format_param(node, params):
-    """The file type under the name the model takes it by; {} for its default."""
-    fmt = js_trim(text_field(node, "response_format"))
-    listed = as_dict(as_dict(params).get("output_format"))
-    values = listed.get("values") if isinstance(listed.get("values"), list) else None
-    if not fmt or (node.type == "remix" and params is not None and not values):
-        return {}
-    if values is not None:
-        default = listed.get("default") or _DEFAULT_FORMAT
-        return {"output_format": fmt} if fmt in values and fmt != default else {}
-    return {} if fmt == _DEFAULT_FORMAT else {"response_format": fmt}
-
-
 def extra_json(node):
+    """The advanced parameters, the author's own request keys. Raises on what cannot be sent, so
+    asking before the run finds it before anything is paid."""
     extra = node.fields.get("extraJson")
-    if is_blank(extra):
+    if not extra or is_blank(extra):
         return {}
     try:
-        parsed = json.loads(extra) if isinstance(extra, str) else extra
-    except ValueError:
+        parsed = strict_json(extra) if isinstance(extra, str) else extra
+    except (ValueError, RecursionError):
         parsed = None
     if not isinstance(parsed, dict):
         raise NanoodleError("advanced params: extraJson must be a JSON object", code="invalid-setting")
     return parsed
 
 
-def audio_params(node, catalog=None):
-    """What the step's own fields add to a request. Raises on advanced parameters
-    that cannot be sent, so asking before the run finds it before anything is paid."""
-    fields, kind = node.fields, node.type
-    item = catalog_item(catalog, "audio", model_of(node))
-    params = supported(item)
-    body = {}
-    for field in _TEXT_FIELDS[kind]:
-        if not is_blank(fields.get(field)):
-            body[field] = text_field(node, field)
-    if kind == "music":
-        if is_true(fields.get("instrumental")):
-            body["instrumental"] = True
-        seed = number_of(fields.get("seed"))
-        if seed is not None:
-            body["seed"] = seed
-    if kind == "tts":
-        voices = as_dict(params).get("voices")
-        if not is_blank(fields.get("voice")) and (params is None or (isinstance(voices, list) and voices)):
-            body["voice"] = text_field(node, "voice")
-        speed = number_of(fields.get("speed"))
-        if speed not in (None, 1):
-            body["speed"] = speed
-    elif not is_unset(fields.get("duration")):
-        length = number_of(fields.get("duration"))
-        if length is not None and _sends_length(node, item, params):
-            body["duration"] = length
-    body.update(_format_param(node, params))
-    body.update(extra_json(node))
-    if kind != "tts":
+def audio_params(engine, node):
+    """What a Music, Speech or Remix request sends: the step's own settings, and the advanced
+    parameters over them."""
+    extra = extra_json(node)
+    send, not_sent = audio_settings(node, catalog_item(engine.catalog, "audio", model_of(node)))
+    not_sent = [entry for entry in not_sent if entry.get("key", entry["field"]) not in extra]
+    body = {**engine.own_settings(node, (send, not_sent)), **extra}
+    if node.type != "tts":
         # The step keeps one track, so more must never be ordered: without a count
         # the model makes one.
         body = {k: v for k, v in body.items() if not SONG_COUNT_RE.fullmatch(js_string(k))}
@@ -165,22 +114,22 @@ def _generate(engine, node, on_cost, text, extra):
     if not resp.body or is_page_type(mime):
         raise NanoodleError("no audio in response", code="empty-result")
     if mime is None:    # unnamed bytes have the format that was asked for
-        asked = body.get("output_format") or body.get("response_format")
+        asked = body.get("upload_audio_format") or body.get("output_format") or body.get("response_format")
         mime = _FORMAT_MIME.get(js_string(asked), "audio/mpeg")
     return MediaRef(make_data_url(resp.body, mime), mime=mime, fetcher=engine.fetch_media)
 
 
 def run_music(engine, node, inp, on_cost):
     return {"audio": _generate(engine, node, on_cost, prompt_of(node, "no text"),
-                               audio_params(node, engine.catalog))}
+                               audio_params(engine, node))}
 
 
-run_tts = run_music     # the same request; audio_params knows which fields each has
+run_tts = run_music     # the same request; audio_settings knows which fields each has
 
 
 def run_remix(engine, node, inp, on_cost):
     text = prompt_of(node, "no prompt — describe the cover / extension first")
-    extra = audio_params(node, engine.catalog)
+    extra = audio_params(engine, node)
     source = as_url(inp["audio"])
     hosted = origin_of(source) is not None
     if model_of(node).lower() in AUDIO_URL_MODELS and (hosted or not is_blank(extra.get("audio_url"))):

@@ -1607,9 +1607,8 @@ def audio_unit_usd(pricing, chars=None, seconds=None, by_length=False):
 
 def _audio_sent_length(sp, fields, node_type, pricing):
     """The length a Music or Remix step's own duration field sends
-    (audio_nodes.audio_params), or None when it sends none. The runner asks
-    the catalog entry first, with the same test as here
-    (audio_nodes._sends_length): Music sends the length when
+    (model_settings.audio_settings), or None when it sends none. The runner asks
+    the catalog entry first, with the same test as here: Music sends the length when
     supported_parameters gives min_duration and max_duration, Remix only when
     the model also bills per second, and both send it unchecked when the entry
     has no supported_parameters (missing, or None, False, 0 or ""). Neither
@@ -2391,7 +2390,7 @@ _NOT_PLAIN = "the catalog does not say how the provider reads a length that is n
 
 
 def _video_request_fields(model, f, node_type):
-    """The resolution and duration a video request sends (video_nodes._video_dims):
+    """The resolution and duration a video request sends (model_settings.video_settings):
     fields.resolution only when the catalog lists a resolution parameter, else a
     modelOpts copy, else nothing, and the provider bills its default. A blank
     duration goes out as the duration parameter's default; a shorter one than
@@ -2533,19 +2532,19 @@ def _video_request_fields(model, f, node_type):
 def _video_free_form(node, m, wiring, lp, dims0):
     """The check of a video step's modelOpts (_free_form_guesses), to call with
     whether the length matters. Keys that never go out as saved are no media:
-    the dims the runner sends over a modelOpts copy (video_nodes._video_dims), wired
+    the settings the runner sends over a modelOpts copy (model_settings.video_settings), wired
     reference images under the key the runner sends them by
     (video_nodes._video_references), and on a video edit the background image or
     keyframes it drops where its entry does not take them, or replaces with a
     wired one, and the character image a wire replaces (video_nodes.run_vedit).
     Each is read from the entry as the runner reads it."""
-    from .video_nodes import _video_dims
+    from .model_settings import video_settings
     f = _fields(node)
     ntype = _ntype(node)
     sp_run = m.get("supported_parameters") or {}
     params_run = (sp_run.get("parameters") or sp_run) if isinstance(sp_run, dict) else {}
     pp_run = _dict(params_run)
-    gone = set(_video_dims(Node(_nid(node), ntype, f), {"video": [m]}))
+    gone = set(video_settings(Node(_nid(node), ntype, f), m)[0])
     if ntype in ("tvideo", "vedit") and wiring.ports(node, REF_PORT_RE):
         key = next((k for k in _VIDEO_REFERENCE_KEYS if k in pp_run), None)
         modes = _dict(pp_run.get("mode")).get("options")
@@ -3062,8 +3061,8 @@ def _field_applies(node, model, wiring):
         # A variant table applies only to a request whose modelOpts selects it. A
         # LoRA price applies when modelOpts sends a LoRA, or the node's LoRA rows
         # do (lora.lora_params sends them to a model that takes one).
-        from .lora import model_takes_lora
-        rows_go = video_lora_on(f) and model_takes_lora("image", f.get("model"))
+        from .lora import takes_lora
+        rows_go = video_lora_on(f) and takes_lora(Node(_nid(node), ntype, f))
 
         def image_applies(k):
             selected = _image_variant_selected(p.get(k), opts)

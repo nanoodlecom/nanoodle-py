@@ -5,7 +5,7 @@ from math import ceil, exp, floor, inf, isfinite
 from struct import iter_unpack
 
 from .errors import NanoodleError
-from .fields import number_within
+from .fields import is_word, number_within
 from .sprite_model import read_model_poses
 
 _AXES = {"x": (1, 2, 0, -1), "y": (0, 2, 1, 1), "z": (0, 1, 2, -1)}
@@ -378,7 +378,7 @@ _CHARACTER = {"resolution": 128, "slices": 80, "palette": 0, "outline": True}
 
 def preset_fields(fields):
     """Apply the character defaults while preserving authored values, including zero/false."""
-    if fields.get("preset") != "character":
+    if not is_word(fields.get("preset"), "character"):
         return fields
     return {**_CHARACTER, **{k: v for k, v in fields.items() if v is not None and v != ""}}
 

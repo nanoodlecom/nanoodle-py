@@ -17,9 +17,9 @@ from .fields import number_of
 from .graph import EDIT_IMG_RE, REF_PORT_RE
 from .lora import lora_params
 from .media import MEDIA_INLINE_MAX, MODEL_FILE_MIMES, as_url
+from .model_settings import video_settings
 from .requirements import lipsync_needs_portrait
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, media_ports, model_of, prompt_of, text_field
-from .unset import is_unset
 
 VIDEO_SUBMIT = "/api/generate-video"
 VIDEO_STATUS = "/api/video/status"
@@ -27,49 +27,11 @@ VIDEO_STATUS = "/api/video/status"
 
 # ---- settings the catalog decides about ---------------------------------------
 
-def _js_truthy(v):
-    """Whether JavaScript reads a catalog value as true: None, False, 0, NaN
-    and blank are false; anything else, an empty dict or list too, is true."""
-    if v is None or v is False or v == "":
-        return False
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return v == v and v != 0
-    return True
-
-
-def _lists_param(params, key):
-    """Whether the catalog lists a parameter, tested as JavaScript does: an
-    entry that is None, False, 0 or blank lists nothing (an empty dict does).
-    The estimate reads the catalog the same way, so it prices what goes out."""
-    return _js_truthy(params.get(key))
-
-
-def _video_dims(node, catalog=None):
-    """Resolution, shape and length under the names the model lists.
-
-    Shape and length also go to a model nobody described, because a video step
-    always shows them. Anything else that is not listed is a leftover from
-    another model and stays here. The estimate prices what this sends.
-    """
+def _own_settings(engine, node):
+    """The request keys of the step's own settings. Ask once per step: each one that is not used is reported."""
     if node.type == "model3d":
         return {}
-    model = catalog_item(catalog, "video", model_of(node)) or {}
-    params = as_dict(as_dict(model.get("supported_parameters")).get("parameters"))
-    soft = node.type in ("tvideo", "ivideo")
-    f, out = node.fields, {}
-    # A blank, False or zero dim is no setting (is_unset): it takes the
-    # catalog's default, and never goes out.
-    if _lists_param(params, "resolution") and not is_unset(f.get("resolution")):
-        out["resolution"] = f["resolution"]
-    for field, keys in (("aspect", ("aspect_ratio", "orientation", "resolution_ratio")),
-                        ("duration", ("duration", "seconds"))):
-        key = next((key for key in keys if _lists_param(params, key)), keys[0])
-        value = f.get(field)
-        if is_unset(value):
-            value = as_dict(params.get(key)).get("default")
-        if (soft or _lists_param(params, key)) and not is_unset(value):
-            out[key] = value
-    return out
+    return engine.own_settings(node, video_settings(node, catalog_item(engine.catalog, "video", model_of(node))))
 
 
 def _known_parameters(engine, node):
@@ -204,23 +166,23 @@ def _asset_outputs(engine, assets, primary_url, media_kind):
 
 # ---- the job --------------------------------------------------------------------
 
-def _submit(engine, node, on_cost, prompt, sources, wired=None, drop_opts=()):
+def _submit(engine, node, on_cost, prompt, sources, own, wired=None, drop_opts=()):
     """Send one paid job and return its id.
 
-    ``sources`` are the media a stored modelOpts may override; ``wired`` ones win over it.
+    ``sources`` are the media a stored modelOpts may override; ``wired`` ones win over it, as do
+    ``own``, the step's own settings.
     """
     is_3d = node.type == "model3d"
     body = {"model": model_of(node)}
     # 3D omits an empty prompt so an image-only model isn't sent a blank string.
     if prompt or not is_3d:
         body["prompt"] = prompt
-    dims = _video_dims(node, engine.catalog)
     body.update(sources)
     if node.type in ("tvideo", "ivideo", "vedit"):
-        body.update(lora_params(node))
+        body.update(lora_params(node, catalog_item(engine.catalog, "video", model_of(node))))
     options = as_dict(node.fields.get("modelOpts"))
     body.update({k: v for k, v in options.items() if k not in drop_opts})
-    body.update(dims)       # the step's own settings win over stale modelOpts keys
+    body.update(own)
     body.update(wired or {})
     answer = as_dict(engine._billed_json(engine._post_json(VIDEO_SUBMIT, body), on_cost))
     run_id = answer.get("runId") or answer.get("id")
@@ -255,7 +217,8 @@ def _wait(engine, node, run_id):
 
 
 def _generate(engine, node, on_cost, prompt, sources, wired=None, drop_opts=()):
-    return _wait(engine, node, _submit(engine, node, on_cost, prompt, sources, wired, drop_opts))
+    own = _own_settings(engine, node)
+    return _wait(engine, node, _submit(engine, node, on_cost, prompt, sources, own, wired, drop_opts))
 
 
 def _video_status_url(output):
@@ -325,9 +288,8 @@ def run_tvideo(engine, node, inp, on_cost):
 
 def run_ivideo(engine, node, inp, on_cost):
     sources = {"imageDataUrl": engine.fit_image(node, as_url(inp["image"]))}
-    if inp.get("endframe"):
-        sources["last_image"] = engine.fit_image(node, as_url(inp["endframe"]))
-    return _generate(engine, node, on_cost, text_field(node, "prompt").strip(), sources)
+    wired = {"last_image": engine.fit_image(node, as_url(inp["endframe"]))} if inp.get("endframe") else {}
+    return _generate(engine, node, on_cost, text_field(node, "prompt").strip(), sources, wired)
 
 
 def _keyframe_time(node):
@@ -442,8 +404,9 @@ def run_lipsync(engine, node, inp, on_cost):
             sources["imageDataUrl"] = engine.fit_image(node, as_url(inp["image"]))
         else:
             engine.input_dropped(node, "portrait image ignored — the catalog doesn't say this model animates one")
+    own = _own_settings(engine, node)
     try:
-        run_id = _submit(engine, node, on_cost, prompt, {**sources, **_source("audio", inp["audio"])})
+        run_id = _submit(engine, node, on_cost, prompt, {**sources, **_source("audio", inp["audio"])}, own)
     except NanoodleError as error:
         # The one request that is sent again: nothing was started, and this time it is a different one.
         seconds = _shorter_track(error)
@@ -458,7 +421,7 @@ def run_lipsync(engine, node, inp, on_cost):
             raise advice from None
         engine.note(node, "the model takes no more than %ds of audio here — trimming the track" % round(seconds))
         track = _trimmed_track(engine, as_url(inp["audio"]), seconds)
-        run_id = _submit(engine, node, on_cost, prompt, {**sources, "audioDataUrl": track})
+        run_id = _submit(engine, node, on_cost, prompt, {**sources, "audioDataUrl": track}, own)
     return _wait(engine, node, run_id)
 
 

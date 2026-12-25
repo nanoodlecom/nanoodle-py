@@ -832,7 +832,8 @@ class EstimateFollowsSentTest(unittest.TestCase):
             return {"audio": [{"id": model, "pricing": {"per_thousand_chars": 0.1}}]}
 
         def song(model, extra):
-            return {"id": "a", "type": "music", "fields": {"model": model, "prompt": "a fox", "extraJson": json.dumps(extra)}}
+            return {"id": "a", "type": "music", "fields": {"model": model, "prompt": "a fox", "lyrics": "la",
+                                                           "extraJson": json.dumps(extra)}}
         long = "z" * 3000
         # A model that takes its text as prompt gets no input (engine._gen_audio).
         self.assertNotIn("input", sent_body(song("x/prompt-to-song", {"input": long}), chars("x/prompt-to-song")))

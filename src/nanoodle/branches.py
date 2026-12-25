@@ -1,7 +1,7 @@
 """Conditional routing, in parity with nanoodle-js src/branches.mjs."""
 
 from .errors import NanoodleError
-from .fields import is_true
+from .fields import is_true, is_word
 
 PORTS = ("yes", "no")
 
@@ -13,7 +13,7 @@ def potentially_skipped_nodes(graph, links):
         node.id for node in graph.nodes.values()
         if node.type == "decide" and node.fields.get("branch") is not True
         and (is_true(node.fields.get("gate")) or (node.id, "gate") in fed)
-        and (node.fields.get("mode") == "yesno" or (node.id, "mode") in fed)
+        and (is_word(node.fields.get("mode"), "yesno") or (node.id, "mode") in fed)
     }
     downstream = {}
     skipped = set()

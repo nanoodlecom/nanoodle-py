@@ -30,6 +30,36 @@ def is_scalar(value):
     return value is None or isinstance(value, (str, bool, int, float))
 
 
+# What a yes/no setting understands, in the spelling the steps compare.
+BOOLEAN_WORDS = {**dict.fromkeys(("true", "1", "yes", "on"), "true"),
+                 **dict.fromkeys(("false", "0", "no", "off"), "false")}
+
+
+def _folded(value):
+    return js_trim(js_string(value)).lower()
+
+
+def known_word(words, value):
+    """``value`` in the spelling the steps compare; ``words`` maps lower case to it. Blank is not
+    set (None), and what fits nothing stays as it is."""
+    if is_blank(value):
+        return None
+    if not is_scalar(value):
+        return value
+    return words.get(_folded(value), value)
+
+
+def is_word(value, word):
+    """Whether a saved choice, which may be in any case, is ``word``."""
+    return is_scalar(value) and _folded(value) == word
+
+
+def yes_no(value):
+    """A yes/no value from the graph as True or False, None when it is neither."""
+    word = known_word(BOOLEAN_WORDS, value)
+    return word == "true" if word in ("true", "false") else None
+
+
 def kind_name(value):
     """What a refused value is, in words for an error message."""
     if isinstance(value, (list, tuple, set)):
@@ -52,6 +82,13 @@ def text_of(value, what):
     if is_scalar(value):
         return js_string(value)
     raise NanoodleError("%s expects text — got %s" % (what, kind_name(value)), code="invalid-input")
+
+
+def strict_json(text):
+    """``text`` read as JSON. NaN and Infinity, which Python would take, are none."""
+    def refuse(name):
+        raise ValueError("%s is not valid JSON" % name)
+    return json.loads(text, parse_constant=refuse)
 
 
 def indented_json(value, indent=""):

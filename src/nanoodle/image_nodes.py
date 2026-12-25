@@ -8,9 +8,9 @@ from .fields import number_of
 from .graph import EDIT_IMG_RE
 from .lora import air_params, lora_params
 from .media import MEDIA_INLINE_MAX, as_url, b64_image_mime
-from .models import ASPECT_RATIO_MODELS
+from .model_settings import image_settings
 from .steps import media_ports, model_of, prompt_of, text_field
-from .unset import is_unset, js_string, js_trim
+from .unset import js_string, js_trim
 
 IMG_ENDPOINT = "/v1/images/generations"          # note: NOT /api/v1
 
@@ -33,17 +33,16 @@ def asked_variations(value):
     return max(1, int(number_of(value) or 1))
 
 
-def image_extras(node):
-    """What the step's own fields add to a request. Raises on a setting that cannot
-    be sent, so asking before the run finds it before anything is paid."""
-    fields, model = node.fields, model_of(node)
+def _settings(engine, node):
+    """What the step's own fields add to a request."""
+    fields = node.fields
     body = {**image_model_opts(fields.get("modelOpts")), **lora_params(node)}
     seed = number_of(fields.get("seed"))
     if seed is not None:
         body["seed"] = seed
     body.update(air_params(node))
-    if model in ASPECT_RATIO_MODELS:    # no other model gets an aspect left over from one that did
-        body["aspect_ratio"] = js_trim(text_field(node, "aspect")) or ASPECT_RATIO_MODELS[model]
+    row = catalog_item(engine.catalog, "image", model_of(node))
+    body.update(engine.own_settings(node, image_settings(node, row, body)))
     return body
 
 
@@ -69,15 +68,11 @@ def _images(answer):
 
 
 def _generate(engine, node, on_cost, prompt, n=1, **sources):
-    size = node.fields.get("size")
-    # A blank or zero size (is_unset: " ", "0") is no size: the default goes
-    # out, as the estimate prices it.
-    body = {"model": model_of(node), "size": "1024x1024" if is_unset(size) else size,
-            "n": n, "response_format": "b64_json"}
+    body = {"model": model_of(node), "n": n, "response_format": "b64_json"}
     if prompt:
         body["prompt"] = prompt  # omit when blank — upscalers run with no instruction
     body.update(sources)
-    body.update(image_extras(node))
+    body.update(_settings(engine, node))
     return _images(engine._billed_json(engine._post_json(IMG_ENDPOINT, body), on_cost))
 
 
@@ -123,10 +118,6 @@ def run_inpaint(engine, node, inp, on_cost):
     prompt = prompt_of(node, "no prompt — say what to paint into the brushed area")
     # The saved picture stands in for a wire that brought nothing, not for a blank one.
     source, mask = (as_url(node.fields.get(port) if inp.get(port) is None else inp[port]) for port in ("image", "mask"))
-    if not source:
-        raise NanoodleError("no image — supply the image to repaint", code="missing-input")
-    if not mask:
-        raise NanoodleError("no mask — supply the area to repaint", code="missing-input")
     if len(source) > MEDIA_INLINE_MAX:
         raise NanoodleError("the image to repaint is too large to send (~4 MB max) — use a smaller one",
                             code="body-too-large")

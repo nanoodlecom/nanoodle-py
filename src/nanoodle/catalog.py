@@ -6,7 +6,7 @@ graph has it. Only what the catalog states about the model changes a request.
 """
 
 from .fields import number_of
-from .unset import js_trim
+from .unset import js_trim, js_truthy
 
 
 def catalog_item(catalog, kind, model_id):
@@ -23,7 +23,7 @@ def supported(item):
     params = item.get("supported_parameters") if item else None
     if isinstance(params, dict):
         return params
-    return {} if params else None
+    return {} if js_truthy(params) else None
 
 
 def chat_model_can(catalog, model_id, capability):
