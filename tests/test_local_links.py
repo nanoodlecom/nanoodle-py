@@ -4,6 +4,7 @@ paid for. Twin of nanoodle-js tests/local-links.test.mjs."""
 
 import json
 import re
+import time
 import unittest
 import warnings
 from unittest import mock
@@ -153,6 +154,17 @@ class PaidStepTest(unittest.TestCase):
         run = Run([text("t", "http://127.0.0.1/a.png"), upload(mine), LOOK, {**LOOK, "id": "w"}],
                   [("t.text", "v.image"), ("p.image", "w.image")], link=mine)
         self.assertEqual(run, ([mine], [VISION + ": file"], "download"))
+
+    def test_a_step_that_runs_out_of_time_does_not_end_the_read_for_another(self):
+        real = Run.answer
+
+        def slow(run, method, *args, **more):
+            time.sleep(0.6 if method == "GET" else 0)
+            return real(run, method, *args, **more)
+        hasty = {**LOOK, "id": "w", "fields": {"model": "m", "timeoutMs": 200, "onError": "skip"}}
+        with mock.patch.object(Run, "answer", slow):
+            run = Run([upload(CAMERA), hasty, LOOK], [("p.image", "w.image"), ("p.image", "v.image")])
+        self.assertEqual(run, ([CAMERA], [VISION + ": file"], None))
 
 
 class LinkFieldTest(unittest.TestCase):
