@@ -112,7 +112,7 @@ An `http` function returns `HttpResponse(status, headers, body)` from `nanoodle.
 | `result.get(name, default=None)` | The same without an exception. |
 | `outputs` | All outputs, by name and by step id. Text is a `str`, a file is a `MediaRef`. |
 | `nodes` | Every step by id: `status`, `out` (values by port), `error`, `code`, `cost_usd`, `ms`, `run_id`, `skip_reason`, `gated_by`, `gate`. |
-| `notices` | Media or files that a step left out: `code`, `message`, `node_id`, `name`. |
+| `notices` | What a step left out or sent otherwise than wired or set: `code`, `message`, `node_id`, `name`. The codes are `input-dropped`, `setting-dropped`, `image-resized` and `audio-trimmed`, and `download` for a lost file. |
 | `errors`, `gated`, `prompt_trims`, `payments`, `cost_usd`, `cost_exact`, `remaining_balance` | As in [the report](SPEC-report.md#the-run-report), with underscores. |
 
 A `MediaRef` has `url`, `mime`, `bytes()`, `save(path)` and `suggested_extension()`. `save` replaces an existing file and adds no extension:

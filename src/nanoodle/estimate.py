@@ -2530,7 +2530,16 @@ def _video_request_fields(model, f, node_type):
     return out
 
 
-def _video_free_form(node, m, wiring, lp, dims0):
+def _with_frame_rate(node, m):
+    """The step's fields with its frame rate where the prices read it. It goes out under the
+    model's name for it, unless modelOpts has one (video_nodes._submit)."""
+    from .video_nodes import frame_rate
+    f, opts = _fields(node), _opts(_fields(node))
+    rate = frame_rate(Node(_nid(node), _ntype(node), f), {"video": [m]})
+    return dict(f, modelOpts={**rate, **opts}) if rate else f
+
+
+def _video_free_form(node, f, m, wiring, lp, dims0):
     """The check of a video step's modelOpts (_free_form_guesses), to call with
     whether the length matters. Keys that never go out as saved are no media:
     the dims the runner sends over a modelOpts copy (video_nodes._video_dims), wired
@@ -2540,7 +2549,6 @@ def _video_free_form(node, m, wiring, lp, dims0):
     wired one, and the character image a wire replaces (video_nodes.run_vedit).
     Each is read from the entry as the runner reads it."""
     from .video_nodes import _video_dims
-    f = _fields(node)
     ntype = _ntype(node)
     sp_run = m.get("supported_parameters") or {}
     params_run = (sp_run.get("parameters") or sp_run) if isinstance(sp_run, dict) else {}
@@ -2610,7 +2618,7 @@ def _node_unit_usd(node, m, wiring):
     kind = PRICE_KIND.get(ntype)
     if not kind:
         return None
-    f = _fields(node)
+    f = _with_frame_rate(node, m) if kind == "video" and m else _fields(node)
     model_id = f.get("model")
     if not model_id or not m:
         return None
@@ -2673,7 +2681,7 @@ def _node_unit_usd(node, m, wiring):
         # _free_form_guesses for the rest.
         lp = _dict(untracked(pricing))
         dims0 = sp.get("parameters") if isinstance(sp.get("parameters"), dict) else None
-        free_form = _video_free_form(node, m, wiring, lp, dims0)
+        free_form = _video_free_form(node, f, m, wiring, lp, dims0)
         mode = _first(opts.get("mode"), _dict(sp.get("defaults")).get("mode"), _dict(pp.get("mode")).get("default"), "auto")
         if (pg.get("duration_meter") == "requested_whole_seconds"
                 and (_truthy(pg.get("text_to_video_per_duration")) or _truthy(pg.get("image_to_video_per_duration")))

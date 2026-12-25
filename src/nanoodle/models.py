@@ -10,8 +10,10 @@ import re
 # reasoning_effort are left out rather than sent and refused.
 FIXED_SAMPLING_MODELS = frozenset(("google/gemini-4-carbon",))
 
-# Image models that take their shape as aspect_ratio beside a size in
-# megapixels: id -> the shape sent when the step has none.
+# Image models that take their shape as aspect_ratio beside the size, also when no
+# catalog says so: id -> the shape sent when the step has none. For the others see
+# catalog.lists_aspect_ratio: a leftover aspect must not go to a model that is not
+# known to take it.
 ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
 
 # ---- LoRA ----

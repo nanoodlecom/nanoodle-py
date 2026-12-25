@@ -77,18 +77,18 @@ class LipsyncTest(unittest.TestCase):
                            for n, port in (("i", "image"), ("a", "audio"))]}
         return outcome(load(graph, http=http, poll_intervals={"video": 0.001}).run)
 
-    def test_the_words_of_a_refusal_are_read_whole(self):
+    def test_it_is_sent_again_only_when_a_refusal_names_the_longest_length(self):
         for message, submits in (
-                ("the payload is too large", 2), ("FUNCTION_PAYLOAD_TOO_LARGE", 2), ("MEDIA_INLINE limit", 2),
-                ("over the ~4 MB limit", 2), ("INVALID_AUDIO_DURATION: up to 10 seconds", 2),
-                ("cannot enlarge the face", 1), ("send it largely unchanged", 1), ("inlined media is not allowed", 1),
-                ("the 14 MB file has a bad header", 1)):
+                ("INVALID_AUDIO_DURATION: up to 10 seconds", 2), ("audio duration must be up to 9.5 seconds", 2),
+                ("the payload is too large", 1), ("FUNCTION_PAYLOAD_TOO_LARGE", 1), ("MEDIA_INLINE limit", 1),
+                ("over the ~4 MB limit", 1), ("the audio duration is too long", 1), ("video of up to 10 seconds", 1),
+                ("cannot enlarge the face", 1)):
             with self.subTest(message=message):
                 self.lipsync(lambda _url, message=message: reply({"error": message}, 400))
                 self.assertEqual(self.submits, submits)
 
     def test_only_a_refusal_that_started_nothing_is_sent_again(self):
-        large = {"error": "too large"}
+        large = {"error": "audio duration may be up to 10 seconds"}
 
         def moved(url):
             return reply(large, 400) if url.endswith("/next") else HttpResponse(307, {"location": "/next"}, b"")
@@ -106,7 +106,8 @@ class LipsyncTest(unittest.TestCase):
 
     def test_a_track_that_cannot_be_downloaded_to_trim_keeps_its_link(self):
         link = "https://cdn.invalid/song.wav?sig=s3cret"
-        result, error = self.lipsync(lambda _url: reply({"error": "too large"}, 400), track=link)
+        refusal = {"error": "audio duration may be up to 10 seconds"}
+        result, error = self.lipsync(lambda _url: reply(refusal, 400), track=link)
         entry = result.errors[0]
         self.assertEqual((entry["code"], entry["url"], self.submits), ("download", link, 1))
         self.assertNotIn("s3cret", str(error))

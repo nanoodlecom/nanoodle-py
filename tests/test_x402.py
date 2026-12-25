@@ -750,7 +750,7 @@ class PaidOnceTest(unittest.TestCase):
                  {"id": "n1", "type": "lipsync", "fields": {"model": "avatar", "prompt": "hi"}}]
         result = self.run_step(lambda kind, n: {
             "complete": json_resp(200, self.SETTLED),
-            "replay": json_resp(400, {"error": "audio too large"})}.get(kind), nodes)
+            "replay": json_resp(400, {"error": "INVALID_AUDIO_DURATION: up to 2 seconds"})}.get(kind), nodes)
         self.assertEqual(len(self.paid), 1)
         self.assertEqual(result.nodes["n1"].code, "x402")
         self.assertIn("Trim audio", result.nodes["n1"].error)

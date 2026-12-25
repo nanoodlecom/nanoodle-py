@@ -851,6 +851,29 @@ class EstimateFollowsSentTest(unittest.TestCase):
             self.assertIsNone(p["strict"]["usd"], what)
             self.assertEqual(p["loose"]["basis"], "guess", what)
 
+    def test_the_frame_rate_of_a_video_step_is_priced_as_it_is_sent(self):
+        def cats(key):
+            rate = {key: {"options": ["24", "60"], "default": "24"}} if key else {}
+            return {"video": [{"id": "x/fps", "pricing": {"per_second": 0.02, "high_fps_threshold": 30, "high_fps_multiplier": 2},
+                               "supported_parameters": {"parameters": {"duration": {"options": [5, 10], "default": 5}, **rate}}}]}
+
+        def step(fps, options=None):
+            return {"id": "v", "type": "tvideo", "fields": {"model": "x/fps", "prompt": "a fox", "duration": "5", "fps": fps,
+                                                            **({"modelOpts": options} if options else {})}}
+
+        def usd(key, node):
+            return priced(node, cats(key))["loose"]["usd"]
+        for key, fps, options in (("fps", "60", None), ("frames_per_second", "60", None), ("fps", "60", {"fps": "24"}),
+                                  ("fps", "24", {"fps": "60"}), ("fps", "", None), (None, "60", None)):
+            what = "%s %s %s" % (key, fps, options)
+            body = sent_body(step(fps, options), cats(key))
+            rate = body.get("fps", body.get("frames_per_second"))
+            self.assertEqual(rate, options["fps"] if options else fps if key and fps else None, what)
+            self.near(usd(key, step(fps, options)), usd(key, step("", {key: rate} if rate else None)), what)
+        self.assertGreater(usd("fps", step("", {"fps": "60"})), usd("fps", step("24")), "this price depends on the rate")
+        # It is a setting of the step, so strict mode prices it too.
+        self.assertIsNotNone(priced(step("60"), cats("fps"))["strict"]["usd"])
+
 
 # One step of every billable type, each the catalog's price with no free-form settings.
 EVERY_CATS = {

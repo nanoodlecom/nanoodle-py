@@ -125,7 +125,7 @@ NODE_TYPES = {
 _LORA_FIELDS = ("loras", "loraUrl", "loraStrength")
 _IMAGE_FIELDS = ("model", "prompt", "size", "seed", "modelOpts", "customCivitaiAir", "aspect",
                  "negativePrompt", *_LORA_FIELDS)
-_VIDEO_FIELDS = ("model", "prompt", "resolution", "aspect", "duration", "modelOpts")
+_VIDEO_FIELDS = ("model", "prompt", "resolution", "aspect", "duration", "fps", "modelOpts")
 _AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
 _WIRE_FIELDS = {
     "text": ("text",),
@@ -161,7 +161,7 @@ _WIRE_FIELDS = {
     "soundtrack": ("loop",),
     "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "negative_prompt", "seed"),
     "remix": (*_AUDIO_FIELDS, "lyrics", "duration"),
-    "tts": (*_AUDIO_FIELDS, "voice", "speed", "instructions"),
+    "tts": (*_AUDIO_FIELDS, "voice", "language", "speed", "instructions"),
     "trim": ("start", "length"),
     "extractaudio": ("start", "length"),
     "transcribe": ("model", "language"),

@@ -8,7 +8,7 @@ from .billing import cost_from_headers
 from .catalog import catalog_item, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL, clean_voice_error, clean_voice_extra, clean_voice_source
 from .errors import NanoodleError
-from .fields import is_blank, is_true, number_of
+from .fields import is_blank, is_true, json_text, number_of
 from .http_pool import origin_of
 from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef, as_url, is_data_url, is_page_type,
                     make_data_url, media_type, parse_data_url)
@@ -73,6 +73,33 @@ def extra_json(node):
     return parsed
 
 
+def speech_language(node, catalog):
+    """(the language a Speech step sends, why a filled-in one stays out). Either can be None.
+
+    It goes out only to a model whose row lists languages. Until December 2026 the editor filled
+    in the first one of the list where the row names no default, or says that the model detects
+    the language by itself: "ar" for HeyGen. Nobody chose that one, and an English text must not
+    be read as Arabic. So there the first one goes out only when it was picked: the editor saves a
+    picked language as ``languagePicked`` too, and a wire or a setting counts.
+    """
+    listed = as_dict(as_dict(supported(catalog_item(catalog, "audio", model_of(node)))).get("language"))
+    values, stored = listed.get("values"), node.fields.get("language")
+    language = js_trim(stored) if isinstance(stored, str) else ""
+    if (not isinstance(values, list) or not values or language.lower() in ("", "auto")
+            or language == listed.get("default")):
+        return None, None
+    by_hand = 'To ask for it, put {"language": %s} into extraJson.' % json_text(language)
+    if language not in values:
+        return None, 'the language "%s" was not sent, because this model does not list it. %s' % (language, by_hand)
+    mark = node.fields.get("languagePicked")
+    picked = mark is not None and js_trim(js_string(mark)) == language
+    if language == values[0] and not picked and (
+            listed.get("default") is None or listed.get("autodetect_when_omitted") is True):
+        return None, ('the language "%s" was not sent, because the editor used to fill it in by itself. '
+                      "The model detects the language. %s" % (language, by_hand))
+    return language, None
+
+
 def audio_params(node, catalog=None):
     """What the step's own fields add to a request. Raises on advanced parameters
     that cannot be sent, so asking before the run finds it before anything is paid."""
@@ -96,6 +123,9 @@ def audio_params(node, catalog=None):
         speed = number_of(fields.get("speed"))
         if speed not in (None, 1):
             body["speed"] = speed
+        language, _why_not = speech_language(node, catalog)
+        if language:
+            body["language"] = language
     elif not is_unset(fields.get("duration")):
         length = number_of(fields.get("duration"))
         if length is not None and _sends_length(node, item, params):
@@ -175,7 +205,12 @@ def run_music(engine, node, inp, on_cost):
                                audio_params(node, engine.catalog))}
 
 
-run_tts = run_music     # the same request; audio_params knows which fields each has
+def run_tts(engine, node, inp, on_cost):
+    prompt_of(node, "no text")
+    _language, why_not = speech_language(node, engine.catalog)
+    if why_not and "language" not in extra_json(node):
+        engine.sent_changed(node, "setting-dropped", why_not)
+    return run_music(engine, node, inp, on_cost)    # audio_params knows which fields each has
 
 
 def run_remix(engine, node, inp, on_cost):
