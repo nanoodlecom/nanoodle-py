@@ -157,7 +157,8 @@ def _overruled(copies, send):
 # ---- chat -----------------------------------------------------------------------
 
 def chat_settings(node, row):
-    """For an llm step. A blank effort is left to the provider."""
+    """For an llm step. A blank effort is left to the provider, and thinking is never switched off for want of the
+    chosen effort."""
     saved, row = node.fields.get("reasoningEffort"), as_dict(row)
     value = js_trim(js_string(saved)) if saved is not None and is_scalar(saved) else ""
     denied = js_truthy(row.get("capabilities")) and not js_truthy(as_dict(row["capabilities"]).get("reasoning"))
@@ -165,8 +166,10 @@ def chat_settings(node, row):
         return {}, []
     listed = row.get("reasoning_efforts")
     efforts = [js_string(e) for e in listed] if isinstance(listed, list) and listed else [value]
-    used = _from_list(value, efforts, "medium" if "medium" in efforts else efforts[0])
-    return ({"reasoning_effort": used},
+    instead = next((effort for effort in (as_dict(row.get("reasoning")).get("default_effort"), "medium")
+                    if effort in efforts), None if efforts[0] == "none" else efforts[0])
+    used = next((effort for effort in efforts if _is_same(value, effort)), instead)
+    return ({} if used is None else {"reasoning_effort": used},
             [] if used == value else [{"field": "reasoningEffort", "value": value, "used": used}])
 
 

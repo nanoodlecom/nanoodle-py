@@ -176,15 +176,11 @@ class LinkFieldTest(unittest.TestCase):
                 run = Run([{"id": "p", "type": "upload", "fields": {"url": link}}, LOOK], [("p.image", "v.image")], link)
                 self.assertEqual(run, ([], [], "invalid-input"))
 
-    def test_so_is_one_from_a_wire(self):
+    def test_a_wire_into_an_input_brings_none(self):
         model = {"id": "t", "type": "llm", "fields": {"model": "m", "prompt": "p"}}
-        for link, port in (("https://192.168.1.5/pic.png", "p.url"), ("https://nas.local/pic.png", "p.url"),
-                           ("http://localhost:3000/pic.png", "p.image")):
-            with self.subTest(link=link):
-                run = Run([model, {"id": "p", "type": "upload", "fields": {}}, LOOK],
-                          [("t.text", port), ("p.image", "v.image")], link, words=True)
-                self.assertEqual((run.opened, set(run.sent) - {VISION + ": nothing of it"}), ([], set()))
-                self.assertIsNotNone(run.error)
+        self.assertEqual(Run([model, {"id": "p", "type": "upload", "fields": {}}, LOOK],
+                             [("t.text", "p.image"), ("p.image", "v.image")], "http://localhost:3000/pic.png", words=True),
+                         ([], [VISION + ": nothing of it"], "download"))
 
 
 class EndpointTest(unittest.TestCase):

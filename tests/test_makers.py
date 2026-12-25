@@ -3,7 +3,9 @@
 What its cases can't see: that the driver refuses what the loop page may not ask for, that neither that page nor a game
 gets out of its browser, what the remarks about a step hold, and that a step that is stopped at any moment leaves nothing.
 """
+import asyncio
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -24,6 +26,7 @@ from nanoodle.chat_stream import ChatStream
 from nanoodle.cli.run import _Progress
 from nanoodle.makers import _chat_limit
 from nanoodle.media import make_data_url
+from nanoodle.sealed_browser import SealedBrowser
 from nanoodle.transport import HttpResponse
 from tests.test_cli import run_cli
 from tests.test_vlettering import HAS_FFMPEG, SRC, alive, started_by
@@ -165,7 +168,8 @@ class LoopPageTest(unittest.TestCase):
         info = {"stage": "write", "type": "node-done", "node_id": "other", "lines": "x", "code": "a", "round": True,
                 "usual": [60, 240], "checks": 3, "picture": "https://example.com/a.png"}
         step = Played(asking(OPEN, CHAT, {"type": "picture", "port": "image", "id": 3}, {"type": "live", "info": info},
-                             {"type": "live", "info": {"picture": PNG, "label": "won"}},
+                             {"type": "live", "info": {"stage": "look", "picture": PNG, "label": "won"}},
+                             {"type": "live", "info": {"stage": "look", "usual": {"secret": "s"}}},
                              {"type": "live", "info": {"stage": "look", "usual": ["a", "b"]}},
                              {"type": "live", "info": {"stage": "look", "usual": [60], "round": [1]}},
                              {"type": "progress", "message": "playing it…"}),
@@ -177,8 +181,8 @@ class LoopPageTest(unittest.TestCase):
         self.assertEqual([json.loads(text) for text in answers],
                          [{"value": None}, {"error": {"code": "network"}}, {"value": [PNG]}])
         self.assertEqual(step.heard("node-live"), [
-            {"stage": "write", "code": "a", "usual": [60, 240], "checks": 3}, {"picture": PNG, "label": "won"},
-            {"stage": "look"}, {"stage": "look"}])
+            {"stage": "write", "code": "a", "usual": [60, 240], "checks": 3},
+            {"stage": "look", "picture": PNG, "label": "won"}, *[{"stage": "look"}] * 3])
         self.assertEqual(step.heard("node-note"), [{"message": "playing it…"}])
 
     def test_a_mark_becomes_the_words_of_the_error(self):
@@ -216,6 +220,8 @@ class LoopPageTest(unittest.TestCase):
             "a sound as a picture": ([{"type": "picture", "port": "audio", "id": 1}], 0),
             "stills of an address": ([{"type": "stills", "video": {"text": 2, "length": 20}, "id": 1}], 0),
             "a second browser": ([OPEN, {**OPEN, "id": 2}], 0),
+            "a chat after a browser that did not start": ([{**OPEN, "size": 90_000_000}, CHAT], 0),
+            "a play after a browser that did not start": ([{**OPEN, "size": 90_000_000}, play()], 0),
             "a browser of an unknown kind": ([{**OPEN, "three": "yes"}], 0),
             "a play before a browser": ([play()], 0),
             "another method": ([OPEN, play(method="constructor")], 0),
@@ -229,7 +235,8 @@ class LoopPageTest(unittest.TestCase):
             "a kind that is no text": ([{"type": {}, "id": 1}], 0),
             "a question without a number": ([{**OPEN, "id": "1"}], 0),
             "a remark that is no text": ([{"type": "progress", "message": {}}], 0),
-            "a live remark that is no object": ([{"type": "live", "info": "a"}], 0),
+            "a live report of nothing": ([{"type": "live"}], 0),
+            "a live report without a stage": ([{"type": "live", "info": {"label": "won"}}], 0),
             "another output": ([end(secrets="x")], 0),
             "an address as an output": ([end(image={"text": 2, "length": 20})], 0),
             "a page as a picture": ([end(image={"text": 0, "length": 26})], 0),
@@ -262,6 +269,9 @@ class LoopPageTest(unittest.TestCase):
         floods = """<!doctype html><script>window.__makers = { start() {}, next: async () =>
             JSON.stringify(Array(30000).fill({ type: "progress", message: "a" })) };</script>"""
         self.assertRegex(Played(floods).error, "too much")
+        # Messages first, so that a few pieces of a text are too many.
+        drips = asking([{"type": "progress", "message": "a"}] * 99_990, end(report="", game={"text": 0, "length": 200}))
+        self.assertRegex(Played(drips.replace("take: (n, from) => texts[n].slice(from)", 'take: () => "A"')).error, "too much")
         for name, news in {"nothing, for ever": "[]", "half a list": "[", "lists in lists": "[" * 99_999, "no JSON": "[NaN]",
                            "a long number": "[%s]" % ("1" * 5000), "no list": '{"type":"end"}'}.items():
             with self.subTest(name):
@@ -516,6 +526,11 @@ class ClosedPageTest(unittest.TestCase):
         for server in (tcp, udp):
             threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
             self.addCleanup(server.shutdown)
+        # Nor through a proxy, and what the driver itself fetches from this computer does not go there either.
+        proxy = "http://127.0.0.1:%d" % tcp.server_address[1]
+        self.enterContext(patch.dict(os.environ, {
+            **{name: proxy for kind in ("http", "https", "all") for name in (kind + "_proxy", kind.upper() + "_PROXY")},
+            "NO_PROXY": "", "no_proxy": ""}))
         self.escapes = ESCAPES % {"port": tcp.server_address[1], "udp": udp.server_address[1]}
 
     def test_the_loop_page(self):
@@ -543,6 +558,40 @@ class ClosedPageTest(unittest.TestCase):
         self.assertEqual([name for name, how in came.items() if how == "IN"], [])
         self.assertIn("error", json.loads(away))        # the page went away with its answer
         self.assertEqual(json.loads(works), {"value": "7"})
+        self.assertEqual(self.seen, [])
+
+    def test_a_held_page_has_one_address_and_only_for_a_moment(self):
+        answers = {}
+
+        async def look():
+            with tempfile.TemporaryDirectory(prefix="nn-", dir="/tmp") as folder:
+                browser = SealedBrowser("game", folder)
+                try:
+                    await browser.started
+                    get = browser._fetcher.get
+
+                    async def fetch(url, **options):
+                        host, _, name = url.removeprefix("http://").partition("/")
+                        for method, address in (("GET", "/"), ("GET", "/index.html"), ("GET", "/" + name[1:]), ("POST", "/" + name),
+                                                ("GET", "/%2e%2e/" + name), ("GET", "/" + name)):
+                            caller = http.client.HTTPConnection(host, timeout=10)
+                            caller.request(method, address)
+                            answers[method + address.replace(name, "NAME").replace(name[1:], "AME")] = caller.getresponse().status
+                            caller.close()
+                        answers["at"] = host
+                        return await get(url, **options)
+                    with patch.object(browser._fetcher, "get", fetch):
+                        page = await browser.hold(b"<title>held</title>")
+                    self.assertEqual(await page.body(), b"<title>held</title>")
+                finally:
+                    await browser.close()
+        with patch.dict(os.environ, OUR_PAGES):
+            asyncio.run(look())
+        host, port = answers.pop("at").split(":")
+        self.assertEqual(answers, {"GET/": 404, "GET/index.html": 404, "GET/AME": 404, "POST/NAME": 404, "GET/%2e%2e/NAME": 404,
+                                   "GET/NAME": 200})
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection((host, int(port)), 5)
         self.assertEqual(self.seen, [])
 
     def test_a_download_does_not_reach_the_disk(self):
@@ -603,7 +652,13 @@ class BrowserStartTest(unittest.TestCase):
 
 def helpers():
     """Playwright's helper programs, one for each browser."""
-    return [pid for pid in started_by(os.getpid()) if os.readlink("/proc/%d/exe" % pid).endswith("/node")]
+    return [pid for pid in sorted(started_by(os.getpid())) if os.readlink("/proc/%d/exe" % pid).endswith("/node")]
+
+
+def browsers():
+    """The main program of each Chromium: first that of the loop page, then that of the plays."""
+    lines = {pid: Path("/proc/%d/cmdline" % pid).read_bytes() for pid in sorted(started_by(os.getpid()))}
+    return [pid for pid, line in lines.items() if b"--remote-debugging-p" in line and b"--type=" not in line]
 
 
 @needs_browser
@@ -680,19 +735,33 @@ class StoppedStepTest(unittest.TestCase):
                 asked.clear()
                 self.assertLess(self.stopped(page, answer, when, limit), 3.5)
 
-    def test_a_game_that_ends_playwright_ends_only_its_own_plays(self):
-        """An answer of 300 MB does that. Here somebody kills Playwright's helper program for the plays."""
+    def killed(self, victim, after, **fields):
+        """A game that hangs, while ``victim()`` is killed so many seconds after the model wrote it."""
         def answer(_body):
-            timer = threading.Timer(1, os.kill, (max(helpers()), signal.SIGKILL))
+            timer = threading.Timer(after, os.kill, (victim(), signal.SIGKILL))
             self.addCleanup(timer.join)
             timer.start()
             return fenced(ENDLESS)
         with patch("tempfile.tempdir", self.temp), patch.dict(os.environ, TMPDIR=self.temp):
-            step = Played(chat=answer, rounds="0")
-        self.assertRegex(step.out["report"], "^not finished[^$]*error: game: Chromium disconnected")
-        self.assertIn("while (scene", step.out["game"].bytes().decode())
+            step = Played(chat=answer, **fields)
         self.assertEqual((step.run.cost_usd, len(step.chats)), (0.5, 1))
         self.assertEqual(os.listdir(self.temp), [])
+        return step
+
+    def test_no_repair_is_paid_for_once_the_browser_of_the_plays_has_ended(self):
+        """A game does that with an answer of 300 MB: it ends Playwright's helper program for the plays."""
+        for name, victim in ("the helper program", lambda: helpers()[-1]), ("Chromium", lambda: browsers()[-1]):
+            for after in (0, 1):
+                with self.subTest(name, after=after):
+                    step = self.killed(victim, after)
+                    self.assertRegex(step.out["report"], "(?s)^not finished.*\nstopped early: game: Chromium disconnected$")
+                    self.assertIn("while (scene", step.out["game"].bytes().decode())
+
+    def test_the_browser_of_the_loop_page_ends(self):
+        for after in (0, 1):
+            with self.subTest(after=after):
+                step = self.killed(lambda: browsers()[0], after)
+                self.assertEqual((step.code, step.error), ("media-failed", "game: Chromium disconnected"))
 
     def test_from_a_terminal_while_an_answer_comes_in(self):
         """Ctrl-C goes to every program that the command started. SIGTERM goes to the command only."""

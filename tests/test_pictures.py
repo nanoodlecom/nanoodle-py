@@ -143,6 +143,13 @@ class CompositeTest(unittest.TestCase):
         image = opened(wf.run().nodes["c"].out["image"].url).convert("RGB")
         self.assertEqual((image.getpixel((50, 25)), image.getpixel((50, 65))), ((255, 0, 0), (0, 0, 255)))
 
+    def test_a_picture_that_is_too_large_to_lie_on(self):
+        wide = data_url(Image.new("RGB", (8200, 1)))
+        with self.assertRaises(NanoodleError) as ctx:
+            composite_images([wide, wide], "layer")
+        self.assertEqual((ctx.exception.code, str(ctx.exception)),
+                         ("media-failed", "the picture is too large (8200×1, at most 8192 pixels a side)"))
+
     def test_one_picture_is_refused(self):
         with self.assertRaises(NanoodleError) as ctx:
             graph({"image": self.pictures()[0]}, {"id": "c", "type": "composite", "fields": {}}).run()

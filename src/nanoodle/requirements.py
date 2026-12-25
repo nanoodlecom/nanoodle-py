@@ -460,6 +460,10 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         input_media(node.type, node.fields, UPLOAD_FIELDS[node.type])
         if re.fullmatch(r"\s*data:[^,]*,?\s*", js_string(node.fields.get(UPLOAD_FIELDS[node.type], "")), re.I):
             raise NanoodleError("the saved file is cut off — choose it again", code="invalid-input")
+    saved = node.fields.get("game")
+    if node.type == "game" and not is_blank(saved) and not re.match(r"\s*(?:<|data:|https?:)", js_string(saved), re.I):
+        raise NanoodleError("the saved game is neither a page nor a link to one — choose the .html file again",
+                            code="invalid-input")
     if node.type == "model3d" and "model" not in wired_fields:
         _check_model3d(node, ports, wired_fields, catalog, blank)
     if node.type == "transcribe":

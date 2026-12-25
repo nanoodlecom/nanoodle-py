@@ -60,6 +60,20 @@ def _browser(pw):
     return path
 
 
+def did_not_start(step):
+    return NanoodleError("%s: Chromium did not start. %s" % (step, _INSTALL), code="missing-tool")
+
+
+def disconnected(step):
+    return NanoodleError(step + ": Chromium disconnected", code="media-failed")
+
+
+def has_ended(error):
+    """Does this error of Playwright say that the browser has gone? A page cannot close itself, so it is either Chromium
+    that has ended or Playwright's helper program."""
+    return "browser has been closed" in str(error)
+
+
 def on_own_thread(work, stopped=lambda: False):
     """What ``work`` returns, or None when ``stopped()`` came first. Playwright does not start on a thread that runs an
     asyncio loop, and in a notebook the caller's does."""
@@ -265,6 +279,7 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
 
     with browser_in_use(), _playwright() as pw:
         from playwright.sync_api import Error as BrowserError
+        browser = None
         try:
             # Playwright answers every request itself, or a server on this computer does. Two flags keep Chromium from
             # looking up or connecting to any other host. SwiftShader makes the pictures the same everywhere.
@@ -275,12 +290,17 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
                 env={**os.environ, **temp_in(temp)},
                 args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--no-proxy-server",
                       "--host-resolver-rules=MAP * ~NOTFOUND" + (", EXCLUDE 127.0.0.1" if server else "")])
-            pid = main_process(browser.new_browser_cdp_session().send("SystemInfo.getProcessInfo"))
+            session = browser.new_browser_cdp_session()
+            pid = main_process(session.send("SystemInfo.getProcessInfo"))
             try:
                 context = browser.new_context(service_workers="block")
                 if server is None:
                     context.route("**/*", partial(_serve_asset, assets))
-                page = context.new_page()
+                # context.new_page() would wait for ever when Chromium ends just then.
+                with context.expect_page(timeout=left_ms()) as made:
+                    [profile] = session.send("Target.getBrowserContexts")["browserContextIds"]
+                    session.send("Target.createTarget", {"url": "about:blank", "browserContextId": profile})
+                page = made.value
                 opened = _Page(page, cancel_check)
                 page.goto((server.origin + "/" if server else _ORIGIN) + address, timeout=left_ms())
                 for name, path in files.items():
@@ -293,4 +313,9 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
                 browser.close()
         except BrowserError as error:
             cancel_check()      # a stop is the reason, not its symptom
-            raise NanoodleError("%s failed in Chromium. %s" % (step, _INSTALL)) from error
+            if not browser:
+                raise did_not_start(step) from error
+            if has_ended(error):
+                raise disconnected(step) from error
+            raise NanoodleError("%s failed in Chromium: %s" % (step, str(error).split("\n")[0]),
+                                code="media-failed") from error

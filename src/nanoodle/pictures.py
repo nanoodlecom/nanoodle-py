@@ -20,7 +20,7 @@ _JPEG_QUALITY = 95
 _COLOURS = {"dark": (24, 26, 32, 255), "light": (242, 243, 245, 255)}
 
 
-def _check_size(width, height):
+def _check_picture(width, height):
     if max(width, height) > MAX_SIDE:
         raise NanoodleError("the picture is too large (%d×%d, at most %d pixels a side)" % (width, height, MAX_SIDE),
                             code="media-failed")
@@ -32,7 +32,7 @@ def _svg_pixels(data, size, limits):
 
     def plan(width, height):
         width, height = size or (width, height)
-        _check_size(width, height)
+        _check_picture(width, height)
         return {"cw": width, "ch": height, "dx": 0, "dy": 0, "dw": width, "dh": height}
     return parse_data_url(draw_svg(data, "image/png", plan, **limits))[1]
 
@@ -122,7 +122,7 @@ def load_picture(url, fetcher=None, **limits):
     """(a picture as open_upright decodes it, the type of its file)."""
     data = media_bytes(url, fetcher)
     image = open_upright(data, **limits)
-    _check_size(*image.size)
+    _check_picture(*image.size)
     return image, sniff_mime(data)
 
 

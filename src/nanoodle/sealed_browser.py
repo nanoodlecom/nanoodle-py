@@ -15,7 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .chromium import _INSTALL, PageServer, _browser, end_at_once, main_process, temp_in
+from .chromium import (_INSTALL, PageServer, _browser, did_not_start, disconnected, end_at_once, has_ended, main_process,
+                       temp_in)
 from .errors import NanoodleError
 
 START_S = 60.0
@@ -81,7 +82,9 @@ class SealedBrowser(object):
                     "wrote, so it is not run without one. Allow unprivileged user namespaces, or set "
                     "NANOODLE_CHROME_NO_SANDBOX=1 if this already runs in a container of its own.",
                     code="missing-tool") from error
-            raise NanoodleError("%s: Chromium did not start. %s" % (self._step, _INSTALL), code="missing-tool") from error
+            raise did_not_start(self._step) from error
+        self._ended = loop.create_future()
+        self._browser.once("disconnected", self._ended.set_result)
         with self._errors():
             session = await self._browser.new_browser_cdp_session()
             self._pid = main_process(await session.send("SystemInfo.getProcessInfo"))
@@ -92,18 +95,30 @@ class SealedBrowser(object):
 
     @contextlib.contextmanager
     def _errors(self):
-        """Playwright's errors as PageError, in the browser's own words."""
+        """Playwright's errors as PageError, in the browser's own words. When the browser itself has ended, it is a
+        NanoodleError."""
         from playwright.async_api import Error
         try:
             yield
         except Error as error:
-            said = re.sub(r"(?s)^.*Protocol error \([\w.]+\): ", "", str(error))
-            # A page cannot close itself, so either Chromium has gone or Playwright's helper program.
-            raise PageError(self._step + ": Chromium disconnected" if "browser has been closed" in said else said) from error
+            if has_ended(error):
+                raise disconnected(self._step) from error
+            raise PageError(re.sub(r"(?s)^.*Protocol error \([\w.]+\): ", "", str(error))) from error
 
     async def new_profile(self):
         with self._errors():
             return await self._browser.new_context(accept_downloads=False, **_WINDOW)
+
+    async def _new_page(self, profile):
+        """profile.new_page() would wait for ever when Chromium ends just then."""
+        made = asyncio.ensure_future(profile.new_page())
+        try:
+            await asyncio.wait({made, self._ended}, return_when=asyncio.FIRST_COMPLETED)
+            if not made.done():
+                raise disconnected(self._step)
+            return made.result()
+        finally:
+            made.cancel()
 
     async def hold(self, html):
         """These bytes as a page that open() can give any number of times. Playwright's helper program fetches it from
@@ -121,7 +136,7 @@ class SealedBrowser(object):
 
         async def answer(route):
             nonlocal served
-            with contextlib.suppress(PageError), self._errors():    # the page may have gone meanwhile
+            with contextlib.suppress(PageError, NanoodleError), self._errors():     # the page may have gone meanwhile
                 if route.request.url == address and not (once and served):
                     served = True
                     await route.fulfill(response=held, headers={"content-type": "text/html; charset=utf-8"})
@@ -139,7 +154,7 @@ class SealedBrowser(object):
 
         with self._errors():
             await profile.route("**/*", answer)
-            page = await profile.new_page()
+            page = await self._new_page(profile)
             session = await profile.new_cdp_session(page)
             if self._fonts:
                 await session.send("Page.setFontFamilies", {"fontFamilies": self._fonts})

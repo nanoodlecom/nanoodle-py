@@ -167,8 +167,8 @@ class _Step(object):
         self.effort = _picked_effort(self.job["effort"])
         self.given, self.failures, self.pages = set(), {}, {}
         self.tasks, self.browsers = set(), []
-        self.plays = None           # the browser that plays, once it is asked for
-        self.chats, self.chatting, self.working = 0, False, 0
+        self.plays, self.opened = None, False       # the browser that plays, and whether it was asked for
+        self.chats, self.chatting, self.working, self.messages = 0, False, 0, 0
         self.questions = {"file": self._file, "picture": self._file, "stills": self._stills, "open": self._open,
                           "play": self._play, "chat": self._chat}
 
@@ -265,6 +265,11 @@ class _Step(object):
                     call.cancel()
                     raise _LoopError("the loop page stopped answering") from None
 
+    def _count(self, messages):
+        self.messages += messages
+        if self.messages > _MOST_MESSAGES:
+            _refuse("too much")
+
     async def _take(self, text):
         """A long text of the page, piece by piece."""
         if not _only(text, ("text", "length")) or not _whole(text.get("text")) or not _whole(text.get("length")) \
@@ -272,6 +277,7 @@ class _Step(object):
             _refuse("a text of another shape")
         parts, at = [], 0
         while at < text["length"]:
+            self._count(1)
             part = await self._call("__makers.take(%d, %d)" % (text["text"], at))
             if not isinstance(part, str) or not part or at + len(part) > text["length"]:
                 _refuse("a text of another length")
@@ -293,12 +299,9 @@ class _Step(object):
                 raise _LoopError("the loop page stopped answering")
             await self._first(asyncio.sleep(0.02))
         await self._call("__makers.start(%s)" % json.dumps(self.job))
-        count = 0
         while True:
             news = _messages(await self._call("__makers.next()", waits=True))
-            count += len(news)
-            if count > _MOST_MESSAGES:
-                _refuse("too much")
+            self._count(len(news))
             for message in news:
                 if message.get("type") == "progress":
                     if not isinstance(message.get("message"), str):
@@ -312,8 +315,8 @@ class _Step(object):
                     self._begin(self._handle(message))
 
     def _live(self, info):
-        if not isinstance(info, dict):
-            _refuse("a remark of another shape")
+        if not isinstance(info, dict) or not isinstance(info.get("stage"), str):
+            _refuse("a live report of nothing")
 
         def good(key, value):
             if key in _LIVE_TEXTS:
@@ -396,32 +399,28 @@ class _Step(object):
 
     async def _open(self, message):
         three, size = message.get("three"), message.get("size")
-        if self.plays or type(three) is not bool or not _whole(size):
+        if self.opened or type(three) is not bool or not _whole(size):
             _refuse("another browser")
-        self.plays = asyncio.ensure_future(self._open_plays(three, size))
-        await self.plays
-
-    async def _open_plays(self, three, size):
+        self.opened = True
         if size > _FILES_MAX:
             raise NanoodleError("%s: the wired files are too large to be tried out in a page (%d MB, 55 MB fit). Use a "
                                 "shorter sound, as MP3, or smaller files" % (self.host.step, -(-size * 3 // 4 // 2 ** 20)),
                                 code="body-too-large")
-        return await self._launch(three)
+        self.plays = await self._launch(three)
 
     async def _play(self, message):
         method, args = message.get("method"), message.get("args")
         if not self.plays or method not in _METHODS[self.kind] or not isinstance(args, list):
             _refuse("a play of another kind")
-        browser = await self.plays
-        page = await self._page_of(browser, message.get("page"))
+        page = await self._page_of(message.get("page"))
         call = ("window.__kit && location.href === %s ? Promise.resolve(__kit[%s](...%s)).then(JSON.stringify) : 'loading'"
                 % (json.dumps(_GAME), json.dumps(method), json.dumps(args)))
         async with self.slots:
             profile = None
             try:
                 async with asyncio.timeout(_PLAY_S):
-                    profile = await browser.new_profile()
-                    evaluate = await browser.open(profile, _GAME, page)
+                    profile = await self.plays.new_profile()
+                    evaluate = await self.plays.open(profile, _GAME, page)
                     while (found := await evaluate(call)) == "loading":
                         await asyncio.sleep(0.02)
                     return found
@@ -441,14 +440,14 @@ class _Step(object):
         with contextlib.suppress(Exception):
             await (await page).dispose()
 
-    async def _page_of(self, browser, page):
+    async def _page_of(self, page):
         """A page to play, held by the browser that plays. The two newest are kept, as in the loop page."""
         number = page.get("text") if _only(page, ("text", "length")) else None
         if not _whole(number):
             _refuse("a text of another shape")
 
         async def fetch():
-            return await browser.hold(base64.b64decode(await self._take(page)))
+            return await self.plays.hold(base64.b64decode(await self._take(page)))
         if number not in self.pages:
             self.pages[number] = asyncio.ensure_future(fetch())
             if len(self.pages) > 2:
