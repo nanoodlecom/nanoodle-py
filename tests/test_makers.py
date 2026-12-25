@@ -326,6 +326,15 @@ class StepTest(unittest.TestCase):
         step = Played(chat=lambda _body: fenced(ENDLESS), rounds="0", limits=(60.0, 3.0))
         self.assertRegex(step.out["report"], "stopped answering")
 
+    def test_a_page_with_large_files_is_there_in_time(self):
+        page = '<!doctype html><script>window.__kit = { info: () => document.scripts.length };</script><!--%s-->'
+        size = len(page) - 2 + 70_000_000
+        texts = 'const texts = [btoa(%s.replace("%%s", "a".repeat(7e7)))' % json.dumps(page).replace("</", "<\\/")
+        loop = asking(OPEN, play(page={"text": 0, "length": -(-size // 3) * 4})).replace(
+            'const texts = ["data:text/html;base64,PGI+"', texts)
+        step = Played(loop, limits=(60.0, 20.0))
+        self.assertEqual(json.loads(json.loads(step.error)[2]), {"value": "1"})
+
     def test_paid_per_call_it_asks_for_whole_answers(self):
         step = Played(asking(OPEN, chat(stream=True)), payment=lambda _invoice: None)
         self.assertNotIn("stream", step.chats[0])

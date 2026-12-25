@@ -33,9 +33,8 @@ from .unset import js_string, js_trim
 _PAGE = Path(__file__).parent / "page_assets" / "makers" / "page.html"
 _LOOP, _GAME = "http://makers.invalid/", "http://game.invalid/"
 # Characters of an answer in one message, and the most that is taken as one text. More than FILES_MAX in a played page
-# does not reach Chromium, which gets it in base64 and in one message. Playwright takes long over pages with more than
-# FILES_LARGE, a second for 10 MB and up to a minute for 70 MB, and all other plays wait behind one.
-_PIECE, _MOST_TEXT, _FILES_MAX, _FILES_LARGE = 1_000_000, 512 * 1024 * 1024, 78_000_000, 8_000_000
+# does not reach Chromium, which gets it in base64 and in one message.
+_PIECE, _MOST_TEXT, _FILES_MAX = 1_000_000, 512 * 1024 * 1024, 78_000_000
 _MOST_MESSAGES = 100_000
 _HEAR_EVERY_S = 0.2
 # Seconds the loop page may compute at a time, and seconds for one play.
@@ -183,11 +182,13 @@ class _Step(object):
         # An error is raised where it is waited for. asyncio would print it when nobody waits any more.
         loop.set_exception_handler(lambda _loop, _context: None)
         self.broken = loop.create_future()      # why the step cannot go on
+        self.slots = asyncio.Semaphore(max(2, min(4, (os.cpu_count() or 1) - 1)))
         try:
             self._begin(self._watch())
             browser = await self._launch()
             profile = await self._first(browser.new_profile())
-            self.loop = await self._first(browser.open(profile, _LOOP, _PAGE.read_text("utf-8"), once=True))
+            page = await self._first(browser.hold(_PAGE.read_bytes()))
+            self.loop = await self._first(browser.open(profile, _LOOP, page, once=True))
             return await self._talk()
         except PageError as error:
             raise _LoopError("the loop page failed: " + str(error)[:400]) from error
@@ -410,14 +411,14 @@ class _Step(object):
             raise NanoodleError("%s: the wired files are too large to be tried out in a page (%d MB, 55 MB fit). Use a "
                                 "shorter sound, as MP3, or smaller files" % (self.host.step, -(-size * 3 // 4 // 2 ** 20)),
                                 code="body-too-large")
-        self.slots = asyncio.Semaphore(1 if size > _FILES_LARGE else max(2, min(4, (os.cpu_count() or 1) - 1)))
         return await self._launch(three)
 
     async def _play(self, message):
         method, args = message.get("method"), message.get("args")
         if not self.plays or method not in _METHODS[self.kind] or not isinstance(args, list):
             _refuse("a play of another kind")
-        browser, html = await self.plays, await self._page_of(message.get("page"))
+        browser = await self.plays
+        page = await self._page_of(browser, message.get("page"))
         call = ("window.__kit && location.href === %s ? Promise.resolve(__kit[%s](...%s)).then(JSON.stringify) : 'loading'"
                 % (json.dumps(_GAME), json.dumps(method), json.dumps(args)))
         async with self.slots:
@@ -429,7 +430,7 @@ class _Step(object):
                 return found
             try:
                 profile = await asyncio.wait_for(browser.new_profile(), _PLAY_S)
-                evaluate = await asyncio.wait_for(browser.open(profile, _GAME, html), _PLAY_S)
+                evaluate = await asyncio.wait_for(browser.open(profile, _GAME, page), _PLAY_S)
                 return await asyncio.wait_for(play(), _PLAY_S)
             except TimeoutError:
                 raise PageError("the page stopped answering (an endless loop?)") from None
@@ -442,18 +443,23 @@ class _Step(object):
         with contextlib.suppress(Exception):
             await profile.close()
 
-    async def _page_of(self, page):
-        """The text of a page to play. The two newest are kept, as in the loop page."""
+    @staticmethod
+    async def _drop(page):
+        with contextlib.suppress(Exception):
+            await (await page).dispose()
+
+    async def _page_of(self, browser, page):
+        """A page to play, held by the browser that plays. The two newest are kept, as in the loop page."""
         number = page.get("text") if _only(page, ("text", "length")) else None
         if not _whole(number):
             _refuse("a text of another shape")
 
         async def fetch():
-            return base64.b64decode(await self._take(page)).decode("utf-8")
+            return await browser.hold(base64.b64decode(await self._take(page)))
         if number not in self.pages:
             self.pages[number] = asyncio.ensure_future(fetch())
             if len(self.pages) > 2:
-                del self.pages[next(iter(self.pages))]
+                self._begin(self._drop(self.pages.pop(next(iter(self.pages)))))
         return await asyncio.shield(self.pages[number])
 
     async def _chat(self, message):

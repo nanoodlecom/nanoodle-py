@@ -10,9 +10,12 @@ import asyncio
 import contextlib
 import os
 import re
+import secrets
 import sys
+import tempfile
+from pathlib import Path
 
-from .chromium import _INSTALL, _browser, end_at_once, main_process, temp_in
+from .chromium import _INSTALL, PageServer, _browser, end_at_once, main_process, temp_in
 from .errors import NanoodleError
 
 START_S = 60.0
@@ -32,23 +35,23 @@ class PageError(Exception):
 
 
 class SealedBrowser(object):
-    """It has a Playwright of its own. A page can send so much that Playwright's helper program ends, and a page with
-    large files keeps that program busy for long. The other browser of the step does not notice either."""
+    """It has a Playwright of its own. A page can send so much that Playwright's helper program ends, and the other
+    browser of the step does not notice."""
 
     def __init__(self, step, folder, three=False):
         """``step`` is what messages call the step, and ``folder`` is there for all temporary files.
         ``three``: its pages draw in 3D, which Chromium then does on the processor. Wait for ``started`` first."""
-        self._step = step
-        self._helper = self._playwright = self._browser = self._pid = self._fonts = None
-        self.started = asyncio.ensure_future(self._start(folder, three))
+        self._step, self._folder = step, folder
+        self._helper = self._playwright = self._fetcher = self._browser = self._pid = self._fonts = None
+        self.started = asyncio.ensure_future(self._start(three))
 
-    async def _start(self, folder, three):
+    async def _start(self, three):
         from playwright.async_api import Error, async_playwright
         loop = asyncio.get_running_loop()
 
         async def start_helper(*command, env=None, **options):
             # It makes the profiles in its temporary folder, and leaves them there when it is killed.
-            env = {**(env or os.environ), "TMPDIR": folder}
+            env = {**(env or os.environ), "TMPDIR": self._folder}
             self._helper, protocol = await type(loop).subprocess_exec(loop, *command, env=env, **options)
             return self._helper, protocol
         loop.subprocess_exec = start_helper
@@ -63,7 +66,7 @@ class SealedBrowser(object):
         env = {name: value for name, value in os.environ.items() if not _SECRET.search(name)}
         try:
             self._browser = await self._playwright.chromium.launch(
-                executable_path=path, chromium_sandbox=sandbox, timeout=START_S * 1000, env={**env, **temp_in(folder)},
+                executable_path=path, chromium_sandbox=sandbox, timeout=START_S * 1000, env={**env, **temp_in(self._folder)},
                 # Ctrl-C goes to every program of a terminal. The step ends its browsers itself, in order.
                 handle_sigint=False, ignore_default_args=list(_NOT_PLAYWRIGHTS),
                 args=[*_FLAGS, *(("--use-angle=swiftshader", "--enable-unsafe-swiftshader") if three
@@ -81,6 +84,7 @@ class SealedBrowser(object):
         with self._errors():
             session = await self._browser.new_browser_cdp_session()
             self._pid = main_process(await session.send("SystemInfo.getProcessInfo"))
+            self._fetcher = await self._playwright.request.new_context()
         # Playwright gives the headless shell the fonts of a full Chrome. A page is drawn with the shell's own instead.
         if "headless" in os.path.basename(path):
             self._fonts = {"fixed": "Menlo" if sys.platform == "darwin" else "Courier New", "cursive": "Script"}
@@ -100,8 +104,17 @@ class SealedBrowser(object):
         with self._errors():
             return await self._browser.new_context(accept_downloads=False, **_WINDOW)
 
-    async def open(self, profile, address, html, once=False):
-        """The function ``evaluate(expression, **options)`` of a new page in ``profile``, which gets ``html`` as the
+    async def hold(self, html):
+        """These bytes as a page that open() can give any number of times. Playwright's helper program fetches it from
+        here and keeps it: what goes to that program in a message takes long, half a minute for 60 MB."""
+        with tempfile.TemporaryDirectory(dir=self._folder) as folder, self._errors():
+            path = Path(folder, secrets.token_hex(16) + ".html")
+            path.write_bytes(html)
+            with PageServer(Path(folder), {}, {}) as server:
+                return await self._fetcher.get("%s/%s" % (server.origin, path.name), timeout=0)
+
+    async def open(self, profile, address, held, once=False):
+        """The function ``evaluate(expression, **options)`` of a new page in ``profile``, which gets ``held`` as the
         answer to ``address``, only the first time with ``once``. It gives the value or raises PageError."""
         served = False
 
@@ -110,7 +123,7 @@ class SealedBrowser(object):
             with contextlib.suppress(PageError), self._errors():    # the page may have gone meanwhile
                 if route.request.url == address and not (once and served):
                     served = True
-                    await route.fulfill(body=html, content_type="text/html; charset=utf-8")
+                    await route.fulfill(response=held, headers={"content-type": "text/html; charset=utf-8"})
                 else:
                     await route.abort("blockedbyclient")
 
@@ -140,7 +153,7 @@ class SealedBrowser(object):
             end_at_once(self._browser, self._pid)
         ended = asyncio.ensure_future(self._end())
         await asyncio.wait({ended}, timeout=1)
-        # The helper program ends by itself, but not while it is at work on a large page.
+        # The helper program ends by itself, but not while it is at work on something large.
         if self._helper:
             with contextlib.suppress(ProcessLookupError):
                 self._helper.kill()
