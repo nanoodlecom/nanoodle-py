@@ -130,5 +130,5 @@ def run_inpaint(engine, node, inp, on_cost):
     if len(source) > MEDIA_INLINE_MAX:
         raise NanoodleError("the image to repaint is too large to send (~4 MB max) — use a smaller one",
                             code="body-too-large")
-    mask = mask_to_source(mask, source, engine.local_fetcher())
+    mask = mask_to_source(mask, source, **engine._local_opts())
     return _all_images(engine, _generate(engine, node, on_cost, prompt, imageDataUrl=source, maskDataUrl=mask))

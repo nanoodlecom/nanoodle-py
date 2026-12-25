@@ -5,12 +5,23 @@
 ### New
 - **The Lettering step runs.** `lettering` cuts words from cloth or from a wired picture and sews them onto cloth or another picture. It is free and local, and needs the extra `render3d` and Chromium like `render3d`. Its pictures are the editor's, because the editor's own module draws them.
 - **An image input can hold a Texture maker recipe in place of a picture.** Such a graph used to end with `missing-input`, for example one from a share link, which carries only the recipe. Now the step draws the picture when it runs. That is free, needs Chromium, and happens once for equal recipes in one run. A saved picture, `inputs` and a wire win over the recipe. `wf.inputs` and `inspect` show the recipe as the input's default, which is then a dict.
+- **An SVG works in `resize`, `inpaint`, `composite`, `depthshift` and `decide`.** It is drawn at the size the editor gives it, which needs the extra `render3d` and Chromium. Scripts in it do not run, and nothing is fetched for it.
 - Settings have a new kind, `color`: six hexadecimal digits, with or without `#`.
 
 ### Changed
 - A missing Chromium is reported in the same words for every step that needs it. A `render3d` that takes too long still ends with the code `timeout`. Its message is now "Render 3D exceeded the two-minute limit", and the download of the model counts too.
+- A wired number of pictures outside 1 to 48 is refused by `vframes` with `invalid-setting`, like a saved one. It used to be moved into those limits.
 
 ### Fixed
+- **A picture that is made much smaller keeps its thin lines, and a cut-out gets no dark line at its edge.** Every pixel now counts in `resize`, `composite` and `inpaint`, and colors count by their opacity there and in `decide`. The pixels of such a picture differ from those of 0.10.
+- **`vframes`, `combine` and `soundtrack` read uneven clips, screen and browser recordings, and clips that do not state their length.** They used to fail, drop or repeat pictures, or take an earlier picture than the last. Counting back from the end takes the picture that is on screen at that time.
+- `vframes` and `combine` show clips with wide or narrow pixels, such as DV, in their real shape.
+- `combine`, `soundtrack` and `vframes` work with ffmpeg 4.4 to 5.0, as in Ubuntu 22.04, and with ffmpeg 9.
+- `resize` makes see-through parts of a WebP, GIF or AVIF black, as in the editor. They used to show the colors stored under them. A picture that is too large to send is made smaller in the same way.
+- A WebP is no longer turned by the rotation that a camera stored in it, because browsers ignore it.
+- `decide` reads an animated WebP, and no longer squeezes a photo that was taken with the camera turned.
+- A mask that is a 16-bit gray PNG keeps its grays in `inpaint`. They used to become white.
+- An SVG that starts with a document type is recognised.
 - `render3d` failed when `run()` was called on a thread with a running asyncio loop, as in a notebook.
 - Ctrl-C while the check before a run looked for Chromium ended with a traceback from Playwright. The report says `cancelled` now.
 - `render3d` left a folder named `org.chromium.Chromium.*` in the temporary folder when full Chromium was stopped with Ctrl-C.

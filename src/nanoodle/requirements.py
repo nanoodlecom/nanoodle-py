@@ -20,7 +20,7 @@ from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT
 from .image_nodes import image_model_opts
 from .iodef import SETTING_SPECS
 from .lora import air_params, lora_params
-from .media import MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, is_data_url
+from .media import MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, is_data_url, is_svg_url
 
 # Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
 MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
@@ -339,10 +339,22 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None):
 H264, CHROMIUM = "h264", "chromium"
 _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "vframes": ("ffmpeg", "ffprobe"),
           "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,)}
+# type -> the ports whose pictures it draws. For an SVG that takes Chromium.
+_DRAWS = {"resize": re.compile(r"^image$"), "inpaint": re.compile(r"^(?:image|mask)$"), "composite": EDIT_IMG_RE,
+          "depthshift": re.compile(r"^(?:image|depth)$"), "decide": IMG_PORT_RE}
 
 
-def needed_tools(node, ports=(), wired_fields=()):
-    """The programs a step cannot do without. Others may still use one for unusual files."""
+def needed_tools(node, ports=(), wired_fields=(), svg_ports=()):
+    """The programs a step cannot do without. Others may still use one for unusual files.
+    ``svg_ports`` are the ports that are sure to get an SVG."""
+    tools = _own_tools(node, ports, wired_fields)
+    saved = [port for port in ("image", "mask") if port not in ports and is_svg_url(as_url(node.fields.get(port)))
+             ] if node.type == "inpaint" else ()
+    draws = _DRAWS.get(node.type)
+    return (*tools, CHROMIUM) if draws and any(draws.match(port) for port in (*svg_ports, *saved)) else tools
+
+
+def _own_tools(node, ports, wired_fields):
     fields = node.fields
     if node.type == "combine":      # matching clips are joined without ffmpeg when every picture stays
         from .local_media import drops_seam

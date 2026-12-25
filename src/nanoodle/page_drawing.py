@@ -1,16 +1,17 @@
-"""What the website's own drawing modules make for a step: the words of a Lettering step cut from
-cloth, and the picture of a Texture maker recipe. page_assets/page.html runs them in Chromium.
+"""What page_assets/page.html makes in Chromium. With the website's own drawing modules: the words of a
+Lettering step cut from cloth, and the picture of a Texture maker recipe. By itself: an SVG as pixels.
 """
-import base64
+import contextlib
 import re
+import time
 from concurrent.futures import Future, wait
 from pathlib import Path
 
-from .chromium import open_page
+from .chromium import LIMIT_S, open_page
 from .errors import NanoodleError
 from .fields import json_text
 from .local_media import work_folder
-from .media import b64_image_mime, media_bytes
+from .media import make_data_url, media_bytes, sniff_mime
 from .unset import js_string, js_trim
 
 _ASSETS = Path(__file__).with_name("page_assets")
@@ -41,16 +42,27 @@ def check_words(text):
         raise NanoodleError(TOO_MANY_LETTERS, code="invalid-input")
 
 
-def _draw(step, job, given, files, temp, **limits):
-    """The page's picture as a data URL."""
-    with open_page(step, _ASSETS, "page.html", files, temp, **limits) as page:
+@contextlib.contextmanager
+def _drawing_page(step, files, temp, **limits):
+    """The page as a function: run(job, given) is what that job makes."""
+    def run(job, given):
         page.evaluate("""([job, given]) => {
+            window.answer = null;
             window.__nanoodle.run(job, given).then(answer => { window.answer = answer; });
         }""", [job, given])
-        answer = page.wait_for("window.answer ?? null")
-    if answer.get("error"):
-        raise NanoodleError(answer["error"], code=_CODES.get(answer["error"], "media-failed"))
-    return answer["value"]
+        answer = page.wait_for("window.answer")
+        if answer.get("error"):
+            raise NanoodleError(answer["error"], code=_CODES.get(answer["error"], "media-failed"))
+        return answer["value"]
+
+    with open_page(step, _ASSETS, "page.html", files, temp, **limits) as page:
+        yield run
+
+
+def _draw(step, job, given, files, temp, **limits):
+    """The page's picture as a data URL."""
+    with _drawing_page(step, files, temp, **limits) as run:
+        return run(job, given)
 
 
 def draw_lettering(fields, pictures, *, fetcher, **limits):
@@ -67,8 +79,7 @@ def draw_lettering(fields, pictures, *, fetcher, **limits):
             if len(data) > _MAX_PICTURE_BYTES:
                 raise NanoodleError("the %s picture is too large (over 64 MiB)" % name, code="media-failed")
             # Chromium looks at the bytes of every picture but an SVG, which it knows by its name.
-            vector = b64_image_mime(base64.b64encode(data[:6144]).decode()) == "image/svg+xml"
-            files[name] = Path(temp) / (name + ".svg" if vector else name)
+            files[name] = Path(temp) / (name + ".svg" if sniff_mime(data) == "image/svg+xml" else name)
             files[name].write_bytes(data)
         return _draw("Lettering", "lettering", given, files, temp, **limits)
 
@@ -98,3 +109,26 @@ def draw_texture(engine, recipe):
         mine.set_exception(error)
         raise
     return mine.result()
+
+
+def draw_svg(data, mime, plan, *, cancel_check=None, deadline=None):
+    """An SVG as a data URL of type ``mime``: a PNG, or a JPEG on black.
+
+    ``plan(width, height)`` gets the size a browser gives the SVG, and answers with a resize_plan: the
+    size of the picture, and where on it the SVG goes.
+    """
+    limit = time.monotonic() + LIMIT_S
+
+    def check():
+        if cancel_check:
+            cancel_check()
+        if time.monotonic() >= limit:
+            raise NanoodleError("SVG drawing exceeded the two-minute limit", code="timeout")
+
+    svg = make_data_url(data, "image/svg+xml")
+    with work_folder() as temp, _drawing_page(
+            "SVG drawing", {}, temp, cancel_check=check,
+            deadline=limit if deadline is None else min(limit, deadline)) as run:
+        p = plan(*run("svgSize", {"svg": svg}))
+        return run("svgPicture", {"svg": svg, "type": mime, "canvas": [p["cw"], p["ch"]],
+                                  "place": [p["dx"], p["dy"], p["dw"], p["dh"]]})

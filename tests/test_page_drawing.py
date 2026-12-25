@@ -22,7 +22,9 @@ from unittest.mock import patch
 
 from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.chromium import open_page
+from nanoodle.media import make_data_url
 from nanoodle.page_drawing import _ASSETS, NO_WORDS, TOO_MANY_LETTERS, check_words, draw_texture
+from nanoodle.pictures import resize_crop_image
 from nanoodle.texture_recipe import texture_recipe
 
 needs_browser = unittest.skipUnless(os.environ.get("NANOODLE_TEST_RENDER3D"), "requires Chromium")
@@ -290,6 +292,9 @@ class StoppedBrowserTest(unittest.TestCase):
         failed = next(iter(caught.exception.result.nodes.values()))
         self.assertEqual((failed.status, failed.code), ("error", "timeout"))
         self.assertIn(message, str(failed.error))
+        self.assert_gone()
+
+    def assert_gone(self):
         with open(self.log, encoding="utf-8") as file:
             pids = [int(line) for line in file]
         self.assertEqual(len(pids), 1)
@@ -301,13 +306,20 @@ class StoppedBrowserTest(unittest.TestCase):
         self.check("1500", {"id": "l", "type": "lettering", "fields": {"text": "Hi", "timeoutMs": 1500}})
 
     def test_the_two_minute_limit(self):
-        with patch("nanoodle.engine._CHROMIUM_LIMIT_S", 1.5):
+        with patch("nanoodle.chromium.LIMIT_S", 1.5):
             self.check("Lettering exceeded the two-minute limit",
                        {"id": "l", "type": "lettering", "fields": {"text": "Hi"}})
 
     def test_the_two_minute_limit_of_a_recipe(self):
-        with patch("nanoodle.engine._CHROMIUM_LIMIT_S", 1.5):
+        with patch("nanoodle.chromium.LIMIT_S", 1.5):
             self.check("Texture recipe exceeded the two-minute limit", recipe_step("u", FIRST))
+
+    def test_the_two_minute_limit_of_an_svg(self):
+        with patch("nanoodle.page_drawing.LIMIT_S", 1.5), self.assertRaises(NanoodleError) as caught:
+            resize_crop_image(make_data_url(b"<svg/>", "image/svg+xml"), "fit", 10, 0)
+        self.assertEqual((caught.exception.code, str(caught.exception)),
+                         ("timeout", "SVG drawing exceeded the two-minute limit"))
+        self.assert_gone()
 
 
 if __name__ == "__main__":

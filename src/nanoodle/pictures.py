@@ -1,7 +1,8 @@
-"""Resizing pictures and putting several into one. Pillow does the work, so no other program is needed.
+"""Resizing pictures and putting several into one. Pillow does the work, so no other program is needed
+but for an SVG, which Chromium draws.
 
-A PNG is drawn with a browser canvas's geometry: each new pixel is read at its
-centre and blends its four neighbours. Camera orientation counts everywhere.
+A PNG is drawn by the rule in SPEC-engine.md, "How pictures are drawn". Camera orientation counts
+everywhere, as it does in a browser.
 """
 
 import io
@@ -12,18 +13,34 @@ from operator import add, itemgetter
 
 from .errors import NanoodleError
 from .fields import number_of, round_half_up
-from .inline_images import MAX_SIDE
-from .media import make_data_url, media_bytes, sniff_mime
+from .inline_images import MAX_SIDE, open_shown
+from .media import make_data_url, media_bytes, parse_data_url, sniff_mime
 
+SVG = "image/svg+xml"
 _JPEG_QUALITY = 95
 _COLOURS = {"dark": (24, 26, 32, 255), "light": (242, 243, 245, 255)}
 
 
-def _open_upright(data, what="that image"):
-    """A decoded picture as it is meant to be seen, in mode RGB, RGBA or L."""
-    from PIL import Image, ImageOps
+def _svg_pixels(data, size, limits):
+    """An SVG as a PNG of ``size``, or of the size a browser gives it."""
+    from .page_drawing import draw_svg
+
+    def plan(width, height):
+        width, height = size or (width, height)
+        if max(width, height) > MAX_SIDE:
+            raise NanoodleError("the picture is too large (%d×%d, at most %d pixels a side)"
+                                % (width, height, MAX_SIDE), code="media-failed")
+        return {"cw": width, "ch": height, "dx": 0, "dy": 0, "dw": width, "dh": height}
+    return parse_data_url(draw_svg(data, "image/png", plan, **limits))[1]
+
+
+def open_upright(data, what="that image", svg_size=None, **limits):
+    """A decoded picture as it is meant to be seen, in mode RGB, RGBA or L. Of an animation it is the first
+    one. ``svg_size`` is the size to draw an SVG at, in place of its own."""
+    if sniff_mime(data) == SVG:
+        data = _svg_pixels(data, svg_size, limits)
     try:
-        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+        image = open_shown(data)
         if image.mode.startswith("I"):      # 16 bits a pixel
             image = image.point(lambda value: value / 256).convert("L")
         elif image.mode not in ("RGB", "RGBA", "L"):
@@ -38,6 +55,23 @@ def _open_upright(data, what="that image"):
     return image
 
 
+def upright_bytes(data, **limits):
+    """The same picture for ffmpeg, which cannot read an SVG or every WebP and may not turn a photo.
+    What Pillow cannot read stays as it is."""
+    from PIL import Image
+    if sniff_mime(data) == SVG:
+        return _svg_pixels(data, None, limits)
+    try:
+        image = Image.open(io.BytesIO(data))
+        if image.format in ("PNG", "JPEG") and image.getexif().get(0x0112, 1) == 1:
+            return data
+        out = io.BytesIO()
+        open_upright(data).save(out, "PNG", compress_level=1)
+        return out.getvalue()
+    except Exception:   # noqa: BLE001 - whatever a broken file makes Pillow raise
+        return data
+
+
 def _png_url(image):
     out = io.BytesIO()
     image.save(out, "PNG")
@@ -47,16 +81,27 @@ def _png_url(image):
 def draw(image, size, x, y, w, h):
     """canvas.drawImage(image, x, y, w, h) on an empty canvas of ``size``.
 
-    Every channel is blended for itself, in floating point: Pillow would weigh
-    colours by their opacity, and round halves another way.
+    A side that shrinks to half or less is first made smaller by averaging. Then each new pixel is read at
+    its centre and blends its four neighbours. Colours count by their opacity.
     """
     from PIL import Image
-    step_x, step_y = image.width / w, image.height / h
-    bands = [
-        band.convert("F").transform(size, Image.Transform.AFFINE, (step_x, 0, -x * step_x, 0, step_y, -y * step_y),
-                                    Image.Resampling.BILINEAR).point(lambda value: value * 1 + 0.5).convert("L")
-        for band in image.split()]
-    return Image.merge(image.mode, bands)
+    if image.size == size == (w, h):
+        return image
+    mode, blocks = image.mode, (max(1, int(image.width / w)), max(1, int(image.height / h)))
+    step_x, step_y = image.width / w / blocks[0], image.height / h / blocks[1]
+    if mode == "RGBA":
+        image = image.convert("RGBa")
+    if blocks != (1, 1):
+        image = image.reduce(blocks)
+    return image.transform(size, Image.Transform.AFFINE, (step_x, 0, -x * step_x, 0, step_y, -y * step_y),
+                           Image.Resampling.BILINEAR).convert(mode)
+
+
+def on_black(image):
+    from PIL import Image
+    if image.mode == "RGBA":
+        image = Image.alpha_composite(Image.new("RGBA", image.size, "black"), image)
+    return image.convert("RGB")
 
 
 # ---- resize ---------------------------------------------------------------------
@@ -94,25 +139,34 @@ def resize_target(width, height):
 
 
 def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None, deadline=None):
-    """A PNG stays a PNG, anything else becomes a JPEG. Whether the result fits into
+    """A PNG stays a PNG, anything else becomes a JPEG on black. Whether the result fits into
     a request is up to the step that sends it."""
     from PIL import Image
     target = resize_target(tw, th)
     cancel_check()
     data = media_bytes(url, fetcher)
-    image = _open_upright(data)
-    plan = resize_plan(image.width, image.height, mode or "fit", *target)
+
+    def plan_for(width, height):
+        plan = resize_plan(width, height, mode or "fit", *target)
+        _check_size(plan["cw"], plan["ch"])
+        return plan
+
+    kind = sniff_mime(data)
+    if kind == SVG:     # at the new size right away, so that its edges stay sharp
+        from .page_drawing import draw_svg
+        return draw_svg(data, "image/jpeg", plan_for, cancel_check=cancel_check, deadline=deadline)
+    image = open_upright(data)
+    plan = plan_for(*image.size)
     size = plan["cw"], plan["ch"]
-    _check_size(*size)
     cancel_check()
-    if sniff_mime(data) == "image/png":
-        return _png_url(draw(image.convert("RGBA"), size, plan["dx"], plan["dy"], plan["dw"], plan["dh"]))
+    if kind == "image/png":
+        return _png_url(draw(image, size, plan["dx"], plan["dy"], plan["dw"], plan["dh"]).convert("RGBA"))
     # A photo keeps more detail when every one of its pixels counts.
     shown_w, shown_h = image.width * plan["cw"] / plan["dw"], image.height * plan["ch"] / plan["dh"]
     left, top = (image.width - shown_w) / 2, (image.height - shown_h) / 2
     box = (max(0, left), max(0, top), min(image.width, left + shown_w), min(image.height, top + shown_h))
     out = io.BytesIO()
-    image.convert("RGB").resize(size, Image.Resampling.BICUBIC, box=box).save(out, "JPEG", quality=_JPEG_QUALITY)
+    on_black(image).resize(size, Image.Resampling.BICUBIC, box=box).save(out, "JPEG", quality=_JPEG_QUALITY)
     return make_data_url(out.getvalue(), "image/jpeg")
 
 
@@ -168,7 +222,7 @@ def composite_images(urls, layout="over", gap=0, background="transparent",
     width = height = 0
     for url in urls:
         cancel_check()
-        image = _open_upright(media_bytes(url, fetcher))
+        image = open_upright(media_bytes(url, fetcher), cancel_check=cancel_check, deadline=deadline)
         # Nothing is made smaller, so stop reading once the result cannot fit.
         pixels += image.width * image.height
         if pixels > limit:
@@ -181,7 +235,7 @@ def composite_images(urls, layout="over", gap=0, background="transparent",
     canvas = Image.new("RGBA", (width, height), _background(background))
     for image, (x, y, w, h) in zip(images, placed):
         cancel_check()
-        canvas.alpha_composite(draw(image.convert("RGBA"), (w, h), 0, 0, w, h), (x, y))
+        canvas.alpha_composite(draw(image, (w, h), 0, 0, w, h).convert("RGBA"), (x, y))
     return _png_url(canvas)
 
 
@@ -192,11 +246,11 @@ class DepthShift:
     offset into the pixels, and Pillow mixes the neighbours of a position between pixels.
     """
 
-    def __init__(self, image_url, depth_url, reach, fetcher=None):
+    def __init__(self, image_url, depth_url, reach, fetcher=None, **limits):
         """``depth_url`` is white where the picture is near. ``reach`` is the largest (x, y) shift."""
         from PIL import Image
-        image = _open_upright(media_bytes(image_url, fetcher)).convert("RGB").convert("RGBA")
-        depth = _open_upright(media_bytes(depth_url, fetcher), "the depth map").convert("RGB").convert("L")
+        image = open_upright(media_bytes(image_url, fetcher), **limits).convert("RGB").convert("RGBA")
+        depth = open_upright(media_bytes(depth_url, fetcher), "the depth map", **limits).convert("RGB").convert("L")
         if max(image.size) > MAX_SIDE:
             raise NanoodleError("the picture is too large (at most %d pixels a side)" % MAX_SIDE, code="media-failed")
         self.size = width, height = image.size

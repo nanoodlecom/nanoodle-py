@@ -19,6 +19,8 @@ from .unset import js_trim
 MEDIA_INLINE_MAX = int(4.4 * 1024 * 1024)
 # Transcribe uploads raw bytes (multipart) — its cap is on the byte size.
 TRANSCRIBE_MAX_BYTES = int(3.5 * 1024 * 1024)
+# An SVG shows itself within this many bytes.
+SVG_HEAD = 6144
 
 GENERIC_MIMES = ("application/octet-stream", "binary/octet-stream")
 
@@ -79,7 +81,42 @@ def sniff_mime(data, default="application/octet-stream"):
         return "model/ply"
     if data[:4] == b"glTF":
         return "model/gltf-binary"
+    if _starts_svg(data[:SVG_HEAD]):
+        return "image/svg+xml"
     return default
+
+
+def _after_prolog(head):
+    """What follows a BOM, the XML declaration, comments and a document type. One pass: one pattern for
+    it all can take forever."""
+    head = head.removeprefix(b"\xef\xbb\xbf").lstrip()
+    if head[:5].lower() == b"<?xml":
+        head = head.partition(b">")[2].lstrip()
+    while True:
+        if head.startswith(b"<!--"):
+            close = b"-->"
+        elif head[:9].lower() == b"<!doctype":
+            close = b"]>" if re.match(rb"[^>\[]*\[", head) else b">"     # [ opens declarations
+        else:
+            return head
+        head = head[4:].partition(close)[2].lstrip()
+
+
+def _starts_svg(head):
+    """Does this start of a file begin an SVG? It is read as text only: nothing parses or runs it."""
+    return re.match(rb"<svg(?:\s|/?>)", _after_prolog(head), re.I) is not None
+
+
+def is_svg_url(value):
+    """Does this data: URL hold an SVG? Only its start is decoded. A link says no: nobody knows yet
+    what it leads to."""
+    if not is_data_url(value):
+        return False
+    start = value.find(",") + 1
+    try:
+        return _starts_svg(parse_data_url(value[:start + 3 * SVG_HEAD])[1][:SVG_HEAD])
+    except NanoodleError:
+        return False
 
 
 def b64_image_mime(b64):
@@ -92,10 +129,8 @@ def b64_image_mime(b64):
         return "image/gif"
     if b64.startswith("UklGR"):
         return "image/webp"
-    # Inspect text only, bounded to the same prefix as the JS/browser engines.
     try:
-        head = base64.b64decode(b64[:8192]).decode("utf-8", "replace").lstrip("\ufeff")
-        if re.match(r"^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg(?:\s|/?>)", head, re.I):
+        if _starts_svg(base64.b64decode(b64[:SVG_HEAD // 3 * 4])):
             return "image/svg+xml"
     except (ValueError, binascii.Error):
         pass

@@ -17,8 +17,9 @@ from .branches import plan_branches
 from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
+from .fields import number_of
 from .graph import (NODE_TYPES, Node, classify_inbound, competing_input_issues, display_name,
-                    frame_count)
+                    wired_frames_floor)
 from .inputs import defaults_of, wired_field, wired_input
 from .iodef import derive_outputs
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
@@ -407,8 +408,11 @@ class GraphRun(object):
                 wired[to] = wired_field(node, to, brought)
         fields = {**fields, **wired}
         if node.type == "vframes":
-            # The count can come from a wire; every wired frame must stay reachable.
-            fields = {**fields, "frames": frame_count(fields, self.wires, node.id)}
+            # The count can come from a wire; every wired frame must stay reachable. Nothing else
+            # changes it: one outside its limits is refused, not moved into them.
+            floor = wired_frames_floor(self.wires, node.id)
+            if floor > max(1, number_of(fields.get("frames")) or 1):
+                fields = {**fields, "frames": floor}
         return _Step(Node(node.id, node.type, fields, node.name), ports,
                      fields.get("timeoutMs"))
 

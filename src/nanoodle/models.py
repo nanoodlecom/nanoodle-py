@@ -14,6 +14,10 @@ FIXED_SAMPLING_MODELS = frozenset(("google/gemini-4-carbon",))
 # megapixels: id -> the shape sent when the step has none.
 ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
 
+# ---- images ----
+# Models whose pictures are always SVG.
+SVG_MODELS = frozenset(("ideogram/vector", "recraft-ai/recraft-vectorize/image-to-vector"))
+
 # ---- LoRA ----
 # Model ids by the parameters they take their LoRAs in. The first row whose
 # words are all in the id decides; None takes no LoRA.

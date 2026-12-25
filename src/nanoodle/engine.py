@@ -49,8 +49,6 @@ SUBMIT_TIMEOUT_S = 1800.0
 MAX_POLL_FAILURES = 60
 # Waits before the second and third try of something that is only read.
 _READ_RETRY_DELAYS_S = (0.25, 1.0)
-# For one step that draws in a local Chromium.
-_CHROMIUM_LIMIT_S = 120.0
 
 _FUNDS_RE = re.compile(r"insufficient|balance|funds|not enough|payment required", re.I)
 _FUNDS_ON_5XX_RE = re.compile(r"(?:insufficient|not enough) (?:funds|balance|credits?)|payment required", re.I)
@@ -519,8 +517,9 @@ class Engine(object):
     @contextlib.contextmanager
     def chromium_opts(self, step):
         """_local_opts for a step that draws in Chromium. All its work, downloads too, must fit into two minutes."""
+        from .chromium import LIMIT_S
         error = NodeCancelled("%s exceeded the two-minute limit" % step, code="timeout")
-        with self.step_limit(time.monotonic() + _CHROMIUM_LIMIT_S, error):
+        with self.step_limit(time.monotonic() + LIMIT_S, error):
             yield self._local_opts()
 
     # ---- transport helpers -------------------------------------------------
@@ -948,7 +947,7 @@ class Engine(object):
     def fit_image(self, node, url):
         """An image that fits into a request: inline ones over the limit are made smaller."""
         from .inline_images import fit_image_inline
-        fitted = fit_image_inline(url, self.check_cancel)
+        fitted = fit_image_inline(url, self.check_cancel, self._deadline_now())
         if fitted is not url:
             self.note(node, "an image was made smaller to fit the ~4 MB send limit")
         return fitted

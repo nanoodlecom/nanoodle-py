@@ -14,6 +14,8 @@ from functools import partial
 from .errors import NanoodleError
 from .local_media import browser_in_use
 
+# Seconds for one step that draws here.
+LIMIT_S = 120.0
 _ORIGIN = "https://render.invalid/"
 _TYPES = {".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
           ".json": "application/json", ".woff2": "font/woff2"}

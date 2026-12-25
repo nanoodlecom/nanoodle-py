@@ -16,9 +16,11 @@ from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, opt
                     unconditional_competing_input_issues, wire_problem)
 from .inputs import input_value, setting_value, tidy_fields
 from .iodef import INPUT_SPECS, InputResolver, SettingResolver
-from .media import as_url
+from .media import as_url, is_svg_url
+from .models import SVG_MODELS
 from .requirements import UPLOAD_FIELDS, check_step, check_tool, needed_tools
 from .transport import check_api_key, check_base_url
+from .unset import js_string, js_trim
 
 
 @contextmanager
@@ -175,11 +177,22 @@ def check_steps(graph, steps, wires, catalog):
             _check_locked_inputs(node, {*ports, *wired_fields})
 
 
-def check_programs(steps, wires):
+def _brings_svg(graph, wires, source):
+    """Is this wire sure to bring an SVG, from an upload step or from a model that makes nothing else?"""
+    node, port = graph.node(source[0]), source[1]
+    if node.type == "upload":
+        return is_svg_url(_held_media(graph, wires, source))
+    return (node.type in ("image", "edit", "inpaint") and port in ("image", "images")
+            and not wires.fed(node.id, "model") and js_trim(js_string(node.fields.get("model"))) in SVG_MODELS)
+
+
+def check_programs(graph, steps, wires):
     """Refuse the run when a step that will run lacks a program."""
     checked = set()
     for node in steps:
-        for tool in needed_tools(node, *classify_inbound(node, wires.inbound(node.id))):
+        ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
+        svg_ports = [port for port, source in ports.items() if _brings_svg(graph, wires, source)]
+        for tool in needed_tools(node, ports, wired_fields, svg_ports):
             if tool in checked:
                 continue
             checked.add(tool)
@@ -233,5 +246,5 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         check_api_key(api_key)
         if base_url is not None:
             check_base_url(base_url)
-    check_programs(steps, wires)
+    check_programs(graph, steps, wires)
     return order, wires

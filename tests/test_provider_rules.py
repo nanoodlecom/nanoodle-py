@@ -247,13 +247,13 @@ class InlineImageTest(StepTest):
         for url in (picture((3, 3)), "https://x/large.png"):
             self.assertIs(fit_image_inline(url), url)
 
-    def test_a_large_picture_is_made_smaller_and_keeps_its_kind(self):
-        for mode, fmt in (("RGB", "PNG"), ("RGBA", "PNG")):
+    def test_a_large_picture_is_made_smaller_as_a_resize_step_does_it(self):
+        for mode, fmt, result in (("RGB", "PNG", "PNG"), ("RGBA", "PNG", "PNG"), ("RGB", "BMP", "JPEG")):
             url = picture((1500, 1000), mode, fmt, noise=True)
             self.assertGreater(len(url), INLINE_IMAGE_BUDGET)
             small = opened(fit := fit_image_inline(url))
             self.assertLessEqual(len(fit), INLINE_IMAGE_BUDGET)
-            self.assertEqual((small.format, small.mode), (fmt, mode))
+            self.assertEqual(small.format, result)
             self.assertAlmostEqual(small.width / small.height, 1.5, places=2)
 
     def test_a_large_picture_that_cannot_be_read_is_refused(self):
@@ -292,12 +292,12 @@ class MaskTest(unittest.TestCase):
         self.assertEqual((done.mode, done.getextrema()), ("RGB", ((0, 0),) * 3))
 
     def test_a_half_transparent_mask_is_scaled_as_a_canvas_does_it(self):
-        # Colour and opacity are blended apart, then drawn on black. The JavaScript version sends the same.
+        # Colours count by their opacity, then it is drawn on black. The JavaScript version sends the same.
         image, out = Image.new("RGBA", (2, 1), (0, 0, 0, 0)), io.BytesIO()
         image.putpixel((0, 0), (255, 255, 255, 255))
         image.save(out, "PNG")
         done = self.mask(make_data_url(out.getvalue(), "image/png"), picture((4, 1)))
-        for x, expected in enumerate((255, 143, 16, 0)):
+        for x, expected in enumerate((255, 191, 64, 0)):
             self.assertAlmostEqual(done.getpixel((x, 0))[0], expected, delta=2)
 
     def test_a_hosted_source_is_read_for_its_size(self):
