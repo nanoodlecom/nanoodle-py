@@ -13,7 +13,7 @@ from .errors import NanoodleError
 from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
                      strict_json, text_of, timeout_ms, wired_text)
 from .iodef import INPUT_SPECS, SETTING_SPECS
-from .media import MEDIA_INLINE_MAX, MediaRef, is_media_link, make_data_url, media_from_file
+from .media import MAKE_SMALLER, MEDIA_INLINE_MAX, MediaRef, is_media_link, make_data_url, media_from_file
 from .models import current_model
 from .unset import js_string, js_trim
 
@@ -100,7 +100,7 @@ def _media_url(value, key):
 def input_value(spec, value, sent_inline=False, options_known=True):
     """Check one run input and return the field value. None and "" leave it empty.
 
-    ``sent_inline``: a step puts this very media into a request. ``options_known``: the
+    ``sent_inline``: it has to fit into a request, unless it is a picture. ``options_known``: the
     options of a choice are those in the file.
     """
     if value is None:
@@ -128,7 +128,7 @@ def input_value(spec, value, sent_inline=False, options_known=True):
         raise NanoodleError(
             "input %s: media is too large to send inline (~4 MB max). nanoodle "
             "sends media as base64 in the request body (NanoGPT has no upload "
-            "endpoint) — use a smaller file." % spec.key, code="body-too-large")
+            "endpoint) — %s." % (spec.key, MAKE_SMALLER.get(spec.kind, "use a smaller file")), code="body-too-large")
     return url
 
 

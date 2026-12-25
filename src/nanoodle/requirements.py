@@ -21,9 +21,12 @@ from .image_nodes import image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
 from .iodef import SETTING_SPECS
 from .lora import air_params, lora_params
-from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, check_inline_clip, is_data_url,
+from .mask import check_mask_source
+from .media import (MAKE_SMALLER, MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, check_inline_clip, is_data_url,
                     is_svg_url)
 from .models import AUDIO_LYRICS_MODEL_RE, AUDIO_URL_MODELS, MESH_MODE_MODELS
+from .public_link import input_media
+from .qr_code import check_qr_picture, qr_contents
 
 # Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
 MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
@@ -34,6 +37,7 @@ _MEDIA = {
     "vision": (("image", "no image input"),),
     "ivideo": (("image", "no image input"),),
     "resize": (("image", "no image input"),),
+    "mask": (("image", "no image input"),),
     "inpaint": (("image", "no image — supply the image to repaint"),
                 ("mask", "no mask — supply a B/W mask (white = repaint)")),
     "lipsync": (("image", "no image input"), ("audio", "no audio input")),
@@ -234,6 +238,10 @@ def _check_lettering(fields):
     check_words(fields.get("text"))
 
 
+def _check_qr(fields):
+    qr_contents(fields.get("text"))
+
+
 def _check_slices(fields):
     from .sprite_geometry import slice_settings
     slice_settings(fields)
@@ -251,6 +259,7 @@ _LOCAL_CHECKS = {
     "depthshift": ({"shiftX", "shiftY"}, _check_depthshift),
     "render3d": ({"mode", "width", "height", "clipAxis", "fps", "duration"}, _check_render3d),
     "lettering": ({"text"}, _check_lettering),
+    "qr": ({"text"}, _check_qr),
     "slice-3d": ({"preset", "resolution", "slices", "palette", "frames"}, _check_slices),
     "sprite-stack-render": ({"yaw", "pitch", "scale", "spacing", "turntable", "fps", "duration",
                              "yawStart", "yawEnd"}, _check_sprite_view),
@@ -340,12 +349,12 @@ def _check_held_media(node, ports, media, wired_fields):
         linked = (str(node.fields.get("model") or "").strip().lower() in AUDIO_URL_MODELS
                   and not is_blank(extra_json(node).get("audio_url")))
         if not linked:
-            refuse("source audio is too large to inline (~4 MB send limit) — use a shorter clip")
+            refuse("source audio is too large to inline (~4 MB send limit) — " + MAKE_SMALLER["audio"])
     for port in ("audio", "video") if node.type == "llm" else ():
         if held(port):
             check_inline_clip(held(port), port)
     if node.type == "transcribe" and ";base64," in sound[:200].lower() and len(sound) > TRANSCRIBE_MAX_BYTES / 3 * 4 + 200:
-        refuse("this clip is too big to transcribe directly (~3.5 MB max) — use a shorter clip")
+        refuse("this clip is too big to transcribe directly (~3.5 MB max) — " + MAKE_SMALLER["audio"])
     if node.type == "inpaint":      # other steps make a picture smaller; this one has to fit its mask
         stored = as_url(node.fields.get("image")) if "image" not in ports and "image" not in wired_fields else None
         if len(held("image") or (stored if is_data_url(stored) else "")) > MEDIA_INLINE_MAX:
@@ -356,13 +365,13 @@ def _check_held_media(node, ports, media, wired_fields):
             clean_voice_source({port: held(port)}, node.fields)
 
 
-def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=()):
+def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(), picture=None):
     """Raise the first reason ``node`` cannot run.
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
     value a wire brings later, so what is stored there says nothing yet. ``media``: port ->
     the clip or picture that is already known to arrive there. ``blank``: the ports whose wire
-    brings nothing.
+    brings nothing. ``picture``: the KnownPicture on the port ``image`` of a mask or QR code.
     """
     ports, wired_fields = set(ports), set(wired_fields)
     if node.type in MODEL_STEPS and "model" not in wired_fields and is_blank(node.fields.get("model")):
@@ -374,7 +383,13 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=())
         message = "no options — this Choice has no options to pick from"
     if message:
         raise NanoodleError(message, code="missing-input")
+    if node.type in _UPLOADS and UPLOAD_FIELDS[node.type] not in wired_fields:
+        input_media(node.type, node.fields, UPLOAD_FIELDS[node.type])
     _check_settings(node, wired_fields, catalog)
+    if picture and node.type == "mask" and "from" not in wired_fields:
+        check_mask_source(picture.solid, node.fields.get("from"))
+    if picture and node.type == "qr" and "text" not in wired_fields:
+        check_qr_picture(node.fields.get("text"), picture.short)
     _check_held_media(node, ports, media or {}, wired_fields)
     if node.type == "endpoint" and not {"url", "mode"} & (ports | wired_fields):
         endpoint_url(endpoint_resolve_target(node, None)["url"])
@@ -397,7 +412,9 @@ H264, CHROMIUM = "h264", "chromium"
 _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "vframes": ("ffmpeg", "ffprobe"),
           "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,)}
 # type -> the ports whose pictures it draws. For an SVG that takes Chromium.
-_DRAWS = {"resize": re.compile(r"^image$"), "inpaint": re.compile(r"^(?:image|mask)$"), "composite": EDIT_IMG_RE,
+_ONE_PICTURE = re.compile(r"^image$")
+_DRAWS = {"resize": _ONE_PICTURE, "mask": _ONE_PICTURE, "qr": _ONE_PICTURE,
+          "inpaint": re.compile(r"^(?:image|mask)$"), "composite": EDIT_IMG_RE,
           "depthshift": re.compile(r"^(?:image|depth)$"), "decide": IMG_PORT_RE}
 
 
@@ -419,6 +436,8 @@ def _own_tools(node, ports, wired_fields):
     if node.type == "render3d":
         video = "mode" not in wired_fields and fields.get("mode") == "video"
         return ("ffmpeg", H264, CHROMIUM) if video else (CHROMIUM,)
+    if node.type == "qr":
+        return () if "look" in wired_fields or fields.get("look") == "plain" else (CHROMIUM,)
     if node.type == "upload":       # a Texture maker recipe has to be drawn
         return (CHROMIUM,) if "image" not in wired_fields and isinstance(fields.get("image"), dict) else ()
     if node.type == "decide":       # pictures are made smaller for the decision model

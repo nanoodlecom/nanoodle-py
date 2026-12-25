@@ -146,15 +146,17 @@ Every file in `src/nanoodle/`, by task:
 | `workflow.py`, `preflight.py`, `scheduler.py`, `branches.py` | Prepare a run, check it, schedule steps, routes and gates |
 | `graph.py`, `share.py` | Step types and wires, load graphs and links |
 | `iodef.py`, `inputs.py`, `fields.py`, `unset.py` | Inputs, outputs, settings and how values are read |
-| `requirements.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
+| `public_link.py`, `web_address.py` | The `url` of an Image, Audio or Video input, addresses as a browser reads them, and which hosts are not public |
+| `requirements.py`, `known_picture.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
 | `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
 | `transport.py`, `http_pool.py`, `content.py`, `billing.py`, `x402.py` | Requests, redirects, open connections, links to results, prices, payments |
 | `estimate.py` | [Price forecast](ESTIMATE.md) |
-| `media.py`, `pictures.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
+| `media.py`, `pictures.py`, `mask.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
 | `render3d.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D |
 | `chromium.py` | Opens one of our pages in a local Chromium, for Render 3D and the row below |
-| `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
+| `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
+| `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
 
 `page_assets/` and `render3d_assets/` are copies from nanoodle-js, where `conformance/sync.mjs` puts them here. Playwright is an optional extra, so it is imported only when a step needs a browser.

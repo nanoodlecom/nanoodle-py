@@ -188,7 +188,7 @@ def _spec_entry(wf, spec, *keys):
 
 def _setting_entry(wf, spec):
     entry = _spec_entry(wf, spec)
-    for name in ("open", "min", "max", "locked"):
+    for name in ("open", "min", "max", "when", "locked"):
         value = getattr(spec, name)
         if value is not None and value is not False:
             entry[name] = value

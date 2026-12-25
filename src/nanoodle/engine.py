@@ -19,14 +19,16 @@ from functools import partial
 from . import audio_nodes, billing, chat_nodes, content, image_nodes, video_nodes
 from .audio_nodes import AUDIO_ENDPOINT, is_json_type
 from .errors import NanoodleError
-from .fields import chosen_option, choice_options, json_text, number_of
+from .fields import chosen_option, choice_options, json_text, number_of, yes_no
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
-from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, is_media_link
+from .media import (GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, is_media_link, is_page_type, media_type,
+                    sniff_mime)
 from .model_settings import not_sent_message
+from .public_link import input_media
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
 from .steps import WAITING, as_dict, job_status, media_ports, model_of, port_number, text_field
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, default_http,
-                        download_to_file, may_pass, origin_of, send, shown_url, to_any_host, within_origin)
+                        download_to_file, follow_download, may_pass, origin_of, send, shown_url, within_origin)
 from .video_nodes import VIDEO_SUBMIT, _asset_outputs, _parse_status_assets   # noqa: F401
 from .x402 import assert_payment_option, looks_like_result, parse_json, parse_nano_invoice
 
@@ -496,15 +498,25 @@ class Engine(object):
             record["redeemed"] = True
 
     def local_fetcher(self):
-        """Adapter for local_media: callable(url) -> bytes (drops content-type).
+        """Adapter for local_media: callable(url) -> bytes of a picture, sound or video.
 
         Local media ops run INSIDE the run, so their downloads obey the run
-        deadline.
+        deadline. A page or nothing in place of a file is a failed download. A file
+        counts, whatever type the server gives it.
         """
         def fetch(url):
-            data, _ctype = self.fetch_media(url, run_bound=True)
+            data, ctype = self.fetch_media(url, run_bound=True)
+            if not data or (is_page_type(media_type(ctype)) and sniff_mime(data, None) is None):
+                error = NanoodleError("%s answered with %s instead of a file"
+                                      % (shown_url(url), "a page or message" if data else "nothing"), code="download")
+                error.url = url
+                raise error
             return data
         return fetch
+
+    def model_fetcher(self):
+        """The same for a 3D model. The step itself says when it got something else."""
+        return lambda url: self.fetch_media(url, run_bound=True)[0]
 
     def _local_opts(self):
         """Shared kwargs for local_media ops (fetcher + cancel/deadline)."""
@@ -769,8 +781,9 @@ class Engine(object):
         payload = json_text(body)
         if (len(payload) if payload.isascii() else len(payload.encode("utf-8"))) > MEDIA_INLINE_MAX:
             raise NanoodleError(
-                "the request is too large (~4 MB limit) — nanoodle sends media "
-                "inline rather than uploading it; use smaller/shorter media", code="body-too-large")
+                "the request is too large (~4 MB limit) — nanoodle sends media inline rather than uploading it; "
+                "make a video smaller with a Trim video step, or cut a sound with a Trim audio step",
+                code="body-too-large")
         return self._post(path, "application/json", payload)
 
     def together(self, calls):
@@ -914,7 +927,7 @@ class Engine(object):
             except NanoodleError as error:
                 if run_bound:
                     self.check_cancel()     # that is the reason, not the silence
-                if error.code == "redirect":
+                if error.code in ("redirect", "download"):      # it was refused, and would be again
                     raise
                 if error.code == "timeout":     # asking again would wait as long once more
                     raise SilentDownload(url, timeout) from None
@@ -926,8 +939,8 @@ class Engine(object):
         """Any host's file, asked for without credentials."""
         headers = {"User-Agent": user_agent()}
         try:
-            return self._read(url, lambda timeout: send(self.http, "GET", url, headers, None, timeout,
-                                                        may_follow=to_any_host), run_bound)
+            return self._read(url, lambda timeout: follow_download(
+                lambda address: self.http("GET", address, headers=headers, timeout=timeout), url), run_bound)
         except NanoodleError as error:
             if error.code == "download" and error.url is None:
                 error.url = url     # it can be signed, so the message does not have all of it
@@ -1097,7 +1110,7 @@ def _run_text(engine, node, inp, on_cost):
 
 def _run_upload(field):
     def run(engine, node, inp, on_cost):
-        v = node.fields.get(field)
+        v = input_media(node.type, node.fields, field)
         if not v:
             # skipped optional input: yield an empty value and let the run continue.
             # Consumers drop empty media (_collect_ports filters falsy values).
@@ -1127,7 +1140,7 @@ def _run_join(engine, node, inp, on_cost):
 def _run_render3d(engine, node, inp, on_cost):
     from .render3d import render
     with engine.chromium_opts("Render 3D") as opts:
-        port, data = render(inp["model"], node.fields, **opts)
+        port, data = render(inp["model"], node.fields, **{**opts, "fetcher": engine.model_fetcher()})
     return {port: engine._media_ref(data)}
 
 
@@ -1136,6 +1149,29 @@ def _run_lettering(engine, node, inp, on_cost):
     pictures = {port: inp.get(port) for port in ("material", "background")}
     with engine.chromium_opts("Lettering") as opts:
         return {"image": engine._media_ref(draw_lettering(node.fields, pictures, **opts))}
+
+
+def _run_mask(engine, node, inp, on_cost):
+    from .mask import mask_image
+    f = node.fields
+    level = number_of(f.get("level"))
+    return {"image": engine._media_ref(mask_image(
+        as_url(inp["image"]), f.get("from"), 50 if level is None else level, number_of(f.get("grow")) or 0,
+        yes_no(f.get("invert")) is True, **engine._local_opts()))}
+
+
+def _run_qr(engine, node, inp, on_cost):
+    from .page_drawing import draw_qr, option
+    from .qr_code import or_plain, plain_qr
+    picture = as_url(inp.get("image"))
+    if option(node.fields, "look") == "plain":
+        return {"image": engine._media_ref(plain_qr(text_field(node, "text"), picture, option(node.fields, "place"),
+                                                    **engine._local_opts()))}
+    try:
+        with engine.chromium_opts("QR code") as opts:
+            return {"image": engine._media_ref(draw_qr(node.fields, picture, **opts))}
+    except NanoodleError as error:
+        raise or_plain(error) if error.code == "missing-tool" else error
 
 
 def _run_sprite(engine, node, inp, on_cost):
@@ -1155,9 +1191,10 @@ def _run_resize(engine, node, inp, on_cost):
 def _run_composite(engine, node, inp, on_cost):
     from .pictures import composite_images
     f = node.fields
+    place = [number_of(f.get(name)) for name in ("scale", "x", "y")]
     return {"image": engine._media_ref(composite_images(
         media_ports(inp, EDIT_IMG_RE), f.get("layout") or "over", number_of(f.get("gap")) or 0,
-        f.get("background"), **engine._local_opts()))}
+        f.get("background"), [50 if value is None else value for value in place], **engine._local_opts()))}
 
 
 def _run_depthshift(engine, node, inp, on_cost):
@@ -1245,6 +1282,8 @@ _EXECUTORS = {
     "sprite-stack-render": _run_sprite,
     "render3d": _run_render3d,
     "lettering": _run_lettering,
+    "mask": _run_mask,
+    "qr": _run_qr,
     "resize": _run_resize,
     "composite": _run_composite,
     "depthshift": _run_depthshift,

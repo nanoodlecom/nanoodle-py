@@ -23,6 +23,7 @@ from . import http_pool
 from .errors import NanoodleError
 from .http_pool import origin_of
 from .unset import js_trim
+from .web_address import is_own_host, web_address
 
 # Characters left as they are in a URL; the rest (spaces, accents) is escaped,
 # as a browser does. "%" is among them, so an escaped URL does not change.
@@ -312,9 +313,34 @@ def within_origin(_status, url, target):
     return same_origin(url, target)
 
 
-def to_any_host(_status, _url, target):
-    """Requests without credentials: any http(s) address."""
-    return origin_of(target) is not None
+DOWNLOAD_REDIRECTS = 20     # as many as a browser follows
+
+
+def follow_download(ask, url):
+    """The answer of ``ask(address)`` to a request without credentials for the file at ``url``, after its redirects.
+
+    A link to somebody else's server may not lead to this computer or its network, where whoever wrote the link
+    could choose what is read.
+    """
+    def refuse(why):
+        error = NanoodleError("the link to %s %s" % (shown_host(url), why), code="download")
+        error.url = url
+        return error
+
+    here, address = web_address(url), url
+    public = here is None or not is_own_host(here.host)
+    for _ in range(DOWNLOAD_REDIRECTS + 1):
+        resp = ask(address)
+        location = resp.headers.get("location") if resp.status in (301, 302, 303, 307, 308) else None
+        if not location:
+            return resp
+        here = web_address(location, here)
+        if here is None:
+            raise refuse("redirected to no usable location")
+        if public and is_own_host(here.host):
+            raise refuse("leads to your own computer or network, so it was not followed. Use a public one")
+        address = here.href
+    raise refuse("redirected more than %d times" % DOWNLOAD_REDIRECTS)
 
 
 # Statuses worth asking again for something that is only read.
@@ -345,6 +371,17 @@ class SilentDownload(NanoodleError):
 _DOWNLOAD_ATTEMPTS = 30
 _DOWNLOAD_STALL_LIMIT = 3
 _CONTENT_RANGE_RE = re.compile(r"bytes (\d+)-(\d+)/(\d+|\*)")
+
+
+def _open_url(request, timeout):
+    """urlopen, but a redirect is an answer, without its body."""
+    try:
+        return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        if error.code >= 400:
+            raise
+        with error:
+            return HttpResponse(error.code, error.headers, None)
 
 
 def _content_length(resp):
@@ -448,13 +485,14 @@ def download_to_file(url, path, headers=None, timeout=None,
     try:
         for attempt in range(1, attempts + 1):
             before = received
-            req = urllib.request.Request(url, method="GET", headers=headers or {})
+            asked = dict(headers or {})
             if received:
-                req.add_header("Range", "bytes=%d-" % received)
+                asked["Range"] = "bytes=%d-" % received
                 if validator:
-                    req.add_header("If-Range", validator[1])
+                    asked["If-Range"] = validator[1]
             try:
-                response = urllib.request.urlopen(req, timeout=timeout)
+                response = follow_download(lambda address: _open_url(
+                    urllib.request.Request(address, method="GET", headers=asked), timeout), url)
             except urllib.error.HTTPError as e:
                 status = e.code
                 e.close()

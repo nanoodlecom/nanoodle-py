@@ -1,0 +1,82 @@
+"""What is known of a picture before the run, so that a step that is sure to fail with it is refused while nothing has
+been paid for. No pixel is looked at.
+"""
+
+import struct
+from typing import NamedTuple, Optional
+
+from .errors import NanoodleError
+from .media import is_data_url, parse_data_url, sniff_mime
+
+
+class KnownPicture(NamedTuple):
+    solid: bool = False             # it is sure to have no see-through parts
+    short: Optional[int] = None     # the pixels of its shorter side, which a stored rotation does not change
+
+
+def _shorter(width, height):
+    return min(width, height) or None
+
+
+def _png(data):
+    if data[12:16] != b"IHDR":
+        return KnownPicture()
+    size = struct.unpack_from(">II", data, 16)
+    solid, at = data[25] in (0, 2, 3), 33       # the kinds without a channel for opacity
+    while solid and at + 12 <= len(data) and data[at + 4:at + 8] != b"IDAT":
+        solid = data[at + 4:at + 8] != b"tRNS"      # a clear color
+        at += 12 + struct.unpack_from(">I", data, at)[0]
+    return KnownPicture(solid, _shorter(*size))
+
+
+def _jpeg(data):
+    at = 2      # segments before the picture data: FF, marker, a size that counts itself
+    while at + 9 <= len(data) and data[at] == 0xff:
+        marker = data[at + 1]
+        if marker == 0xff:      # padding
+            at += 1
+            continue
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+            return KnownPicture(True, _shorter(*struct.unpack_from(">HH", data, at + 5)))
+        at += 2 + struct.unpack_from(">H", data, at + 2)[0]
+    return KnownPicture(True)
+
+
+def _webp(data):
+    if data[12:16] != b"VP8 ":      # in the other kinds some parts may be clear
+        return KnownPicture()
+    return KnownPicture(True, _shorter(*(side & 0x3fff for side in struct.unpack_from("<HH", data, 26))))
+
+
+_HEADS = {"image/png": _png, "image/jpeg": _jpeg, "image/webp": _webp}
+
+
+def picture_head(url):
+    """The same from the first bytes of a data: URL. Nothing for a link and for a kind that is not looked into."""
+    try:
+        data = parse_data_url(url)[1] if is_data_url(url) else b""
+        read = _HEADS.get(sniff_mime(data))
+        return read(data) if read else KnownPicture()
+    except (NanoodleError, struct.error, IndexError):       # broken, or cut off
+        return KnownPicture()
+
+
+def known_picture(node_id, graph, wires, held):
+    """The same for what reaches the port ``image`` of a step. ``held(source)`` is what the input step behind a wire
+    holds, None when that is not known."""
+    solid, resized = False, False
+    while True:
+        inbound = [link for link in wires.inbound(node_id) if link.to_port == "image"]
+        found, link = KnownPicture(), inbound[0] if len(inbound) == 1 else None    # of several, one comes: which?
+        node_id = link and link.from_node
+        step = link and graph.node(node_id).type
+        if step in ("mask", "resize") or (step == "qr" and wires.fed(node_id, "image")):    # it has what its own has
+            solid, resized = solid or step != "resize", resized or step == "resize"
+            continue
+        if step == "upload":
+            media = held((node_id, link.from_port))
+            # A Texture maker recipe
+            found = KnownPicture(True, max(512, media["size"])) if isinstance(media, dict) else picture_head(media)
+        elif step in ("lettering", "qr"):
+            found = KnownPicture(True, 1024)
+        return KnownPicture(solid or found.solid, None if resized else found.short)

@@ -1,5 +1,6 @@
-"""What page_assets/page.html makes in Chromium. With the website's own drawing modules: the words of a
-Lettering step cut from cloth, and the picture of a Texture maker recipe. By itself: an SVG as pixels.
+"""What page_assets/page.html makes in Chromium. With the website's own drawing modules: the words of a Lettering
+step cut from cloth, a QR code grown from two materials, and the picture of a Texture maker recipe. By itself: an
+SVG as pixels.
 """
 import contextlib
 import re
@@ -65,23 +66,44 @@ def _draw(step, job, given, files, temp, **limits):
         return run(job, given)
 
 
+def option(fields, name):
+    """A choice as the drawing modules spell it."""
+    return js_trim(js_string(fields.get(name))).lower()
+
+
+def _picture_bytes(name, url, fetcher):
+    data = media_bytes(url, fetcher)
+    if len(data) > _MAX_PICTURE_BYTES:
+        raise NanoodleError("the %s picture is too large (over 64 MiB)" % name, code="media-failed")
+    return data
+
+
 def draw_lettering(fields, pictures, *, fetcher, **limits):
     """The words in ``fields``, cut from the picture ``material`` and sewn on ``background`` when they are given."""
-    option = lambda name: js_trim(js_string(fields.get(name))).lower()  # noqa: E731
-    given = {"text": fields["text"], "font": option("font"), "finish": option("finish"),
+    given = {"text": fields["text"], "font": option(fields, "font"), "finish": option(fields, "finish"),
              "color": fields.get("color"), "backgroundColor": fields.get("backgroundColor")}
     with work_folder() as temp:
         files = {}
         for name, url in pictures.items():
             if not url:
                 continue
-            data = media_bytes(url, fetcher)
-            if len(data) > _MAX_PICTURE_BYTES:
-                raise NanoodleError("the %s picture is too large (over 64 MiB)" % name, code="media-failed")
+            data = _picture_bytes(name, url, fetcher)
             # Chromium looks at the bytes of every picture but an SVG, which it knows by its name.
             files[name] = Path(temp) / (name + ".svg" if sniff_mime(data) == "image/svg+xml" else name)
             files[name].write_bytes(data)
         return _draw("Lettering", "lettering", given, files, temp, **limits)
+
+
+def draw_qr(fields, picture, *, fetcher, **limits):
+    """A JPEG of the QR code for ``fields``, on the picture when there is one."""
+    given = {"text": fields["text"], "look": option(fields, "look"), "place": option(fields, "place"),
+             "seed": fields.get("seed", 1)}
+    if picture:
+        data = _picture_bytes("QR code", picture, fetcher)
+        # Chromium looks at the bytes of every picture but an SVG.
+        given["picture"] = make_data_url(data, sniff_mime(data) if sniff_mime(data).startswith("image/") else "image/png")
+    with work_folder() as temp:
+        return _draw("QR code", "qr", given, {}, temp, **limits)
 
 
 def draw_texture(engine, recipe):

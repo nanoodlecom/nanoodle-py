@@ -8,6 +8,7 @@ those whose failure the author chose to skip.
 
 import re
 from contextlib import contextmanager
+from functools import partial
 
 from .branches import plan_branches, potentially_skipped_nodes
 from .errors import NanoodleError, UnsupportedNodeError
@@ -17,8 +18,10 @@ from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, opt
 from .inputs import input_value, setting_value, tidy_fields
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
+from .known_picture import known_picture
 from .media import MEDIA_INLINE_MAX, as_url, is_svg_url
 from .models import SVG_MODELS
+from .qr_code import or_plain
 from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, needed_tools, portrait_room,
                            sound_too_long)
 from .transport import check_api_key, check_base_url
@@ -64,22 +67,36 @@ def resolve_inputs(graph, specs, unlisted, inputs):
     return [(resolver.resolve(key), value) for key, value in inputs.items()]
 
 
+# Input step -> the steps whose output is what reaches a request, and avatars, for which check_avatar_sounds looks.
+_MADE_SMALLER = {"aupload": ("trim", "lipsync"), "vupload": ("extractaudio", "vframes")}
+
+
+def _has_to_fit(graph, spec, wires):
+    """Is a file for this input to be refused when it is too large for a request? A clip is, unless it only feeds
+    the steps above."""
+    outbound = wires.outbound(spec.node_id)
+    if spec.kind == "model3d":      # most stay here
+        return any(graph.node(link.to_node).spec().get("network") for link in outbound)
+    steps = _MADE_SMALLER.get(graph.node(spec.node_id).type, ())
+    return not outbound or not all(
+        link.from_port == spec.kind == link.to_port and graph.node(link.to_node).type in steps
+        for link in outbound)
+
+
 def apply_inputs(graph, found):
     """Write the caller's inputs into the run's own copy of the graph.
 
     Returns the ids of the input specs the caller named, so that a default does
     not fill an explicit blank.
     """
-    # Media that only local steps read may be of any size. check_avatar_sounds looks at a sound for an avatar.
-    sending = {link.from_node for link in graph.links if graph.node(link.to_node).spec().get("network")
-               and not (link.from_port == link.to_port == "audio" and graph.node(link.to_node).type == "lipsync")}
+    paid, wires = needs_network(graph), graph.wires()
     # Options that come by wire are not known yet: the saved ones say nothing about a choice.
     wired_options = {link.to_node for link in graph.links if link.to_port == "options"}
     supplied = set()
     for spec, value in found:
         target = graph.node(spec.node_id)
         with blamed(target):
-            target.fields[spec.field] = input_value(spec, value, spec.node_id in sending,
+            target.fields[spec.field] = input_value(spec, value, paid and _has_to_fit(graph, spec, wires),
                                                     spec.node_id not in wired_options)
         supplied.add(id(spec))
     return supplied
@@ -119,9 +136,9 @@ def apply_defaults(graph, specs, supplied):
         node = graph.node(spec.node_id)
         fields = node.fields
         value = fields.get(spec.field)
-        # Spaces saved in a Text step are its output; a prompt of spaces is no prompt, and
-        # spaces from the caller supply nothing.
-        saved_spaces = node.type == "text" and isinstance(spec.default, str) and spec.default != ""
+        # Spaces saved in a Text step are its output, and a QR code says itself that they are too little; a
+        # prompt of spaces is no prompt, and spaces from the caller supply nothing.
+        saved_spaces = node.type in ("text", "qr") and isinstance(spec.default, str) and spec.default != ""
         if not is_blank(value) or (saved_spaces and value and id(spec) not in supplied):
             continue
         # an EXPLICIT empty value clears an optional input (e.g. run with
@@ -178,8 +195,10 @@ def check_steps(graph, steps, wires, catalog):
         blank = {port for port, source in ports.items() if _brings_nothing(graph, wires, source)}
         ports = {port: source for port, source in ports.items() if port not in blank}
         media = {port: _held_media(graph, wires, source) for port, source in ports.items()}
+        picture = (known_picture(node.id, graph, wires, partial(_held_media, graph, wires))
+                   if node.type in ("mask", "qr") else None)
         with blamed(node):
-            check_step(node, ports, wired_fields, catalog, media, blank)
+            check_step(node, ports, wired_fields, catalog, media, blank, picture)
             _check_locked_inputs(node, {*ports, *wired_fields})
 
 
@@ -226,6 +245,7 @@ def check_programs(graph, steps, wires):
             try:
                 check_tool(tool)
             except NanoodleError as error:
+                error = or_plain(error) if node.type == "qr" else error
                 raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)), code=error.code,
                                     node_id=node.id, node_name=display_name(node)) from None
 

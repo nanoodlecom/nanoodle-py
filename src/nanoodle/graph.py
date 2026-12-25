@@ -11,6 +11,7 @@ from .branches import PORTS as BRANCH_PORTS, potentially_skipped_nodes
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of, strict_json
 from .models import RETIRED_DECIDE_MODELS, current_model
+from .public_link import saved_link
 from .texture_recipe import texture_recipe
 from .unset import js_string, js_trim
 
@@ -74,6 +75,10 @@ NODE_TYPES = {
                    "static": ["image"]},
     "composite":  {"title": "Composite images", "outputs": [("image", "image")],
                    "dynamic": [EDIT_IMG_RE]},
+    "mask":       {"title": "Mask",             "outputs": [("image", "image")],
+                   "static": ["image"]},
+    "qr":         {"title": "QR code",          "outputs": [("image", "image")],
+                   "static": ["image"]},
     "lettering":  {"title": "Lettering",        "outputs": [("image", "image")],
                    "static": ["material", "background"]},
     "depthshift": {"title": "Depth Shift",      "outputs": [("video", "video")],
@@ -150,7 +155,9 @@ _WIRE_FIELDS = {
     "sprite-stack-render": ("yaw", "pitch", "spacing", "scale", "turntable", "fps", "duration",
                             "yawStart", "yawEnd"),
     "resize": ("mode", "width", "height"),
-    "composite": ("layout", "gap", "background"),
+    "composite": ("layout", "scale", "x", "y", "gap", "background"),
+    "mask": ("from", "level", "grow", "invert"),
+    "qr": ("text", "look", "place"),
     "lettering": ("text", "font", "finish", "color", "backgroundColor"),
     "depthshift": ("shiftX", "shiftY", "frames", "fps"),
     "vision": ("model", "q"),
@@ -530,8 +537,11 @@ def materialize(data, warnings=None):
             fields["model"] = current_model(ntype, js_string(fields["model"]))
         if ntype in NODE_TYPES:
             _scrub_media_placeholders(nid, fields, warnings, ntype)
+        linked = saved_link(ntype, fields)
         recipe = texture_recipe(fields.get("texture")) if ntype == "upload" and not fields.get("image") else None
-        if recipe:      # the saved picture of the step, which is drawn when it runs
+        if linked:
+            fields[linked[0]] = linked[1]
+        elif recipe:    # the saved picture of the step, which is drawn when it runs
             fields["image"] = recipe
         nodes[nid] = Node(nid, ntype, fields, _node_name(raw))
 

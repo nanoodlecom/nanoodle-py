@@ -196,7 +196,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, lettering, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, mask, qr, lettering, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
 | NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
 
@@ -205,7 +205,8 @@ into a moving video) are local too. They need no key.
 
 [Every step with its ports, fields and needs](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-format.md#node-types-and-ports).
 
-- † **Local media:** `resize`, `composite`, trimming of PCM WAV and joining of matching
+- **mask:** makes a black and white picture for `inpaint` out of a cutout or by brightness.
+- † **Local media:** `resize`, `composite`, `mask`, trimming of PCM WAV and joining of matching
   MP4 files with `dedup: false` work without FFmpeg. Everything else needs `ffmpeg` and
   `ffprobe` on your `PATH`. An SVG needs Chromium, [like `render3d`](#render-a-3d-model-locally).
 - \* **inpaint:** white in the mask is painted, black is kept.
@@ -232,10 +233,14 @@ skip the second command.
 
 ### Draw words and textures locally
 
+`qr` makes a code out of a link or a text, alone or on a picture. With `"look": "plain"` it is
+black and white and needs no other program. The other looks, such as `snow` and `marble`, need the
+extra package, Chromium and about half a minute.
+
 `lettering` sews words onto cloth. Wire a picture to `material` or `background` to make the
 letters or the ground from it. An image input can hold a recipe of the editor's Texture maker
-in place of a file, and draws it when it runs. Both are free and need the extra package and
-Chromium, [like `render3d`](#render-a-3d-model-locally). Save this as `sign.json`:
+in place of a file, and draws it when it runs. Both need the extra package and Chromium,
+[like `render3d`](#render-a-3d-model-locally). All of this is free. Save this as `sign.json`:
 
 ```json
 {
@@ -295,6 +300,9 @@ wf.run({"Image": media_from_file("photo.jpg")})        # local file
 wf.run({"Image": "https://example.com/photo.jpg"})     # link
 wf.run({"Image": raw_bytes})                           # bytes
 ```
+
+A saved graph can hold such a link in the `url` of an image, audio or video input. There it has
+to start with `https://`, and it must not lead to your own computer or network.
 
 Files travel inside the request, so they are limited to about 4.4 MB (3.5 MB for
 Transcribe). Larger pictures are compressed, and made smaller only when that is not enough.

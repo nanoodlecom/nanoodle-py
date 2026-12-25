@@ -9,7 +9,7 @@ from .cleanvoice import CLEANVOICE_DEFAULT_MODEL, clean_voice_error, clean_voice
 from .errors import NanoodleError
 from .fields import is_blank, strict_json
 from .http_pool import origin_of
-from .media import (MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef, as_url, is_data_url, is_page_type,
+from .media import (MAKE_SMALLER, MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef, as_url, is_data_url, is_page_type,
                     make_data_url, media_type, parse_data_url)
 from .model_settings import audio_settings
 from .models import AUDIO_URL_MODELS, SONG_COUNT_RE, audio_dropped_keys
@@ -139,7 +139,7 @@ def run_remix(engine, node, inp, on_cost):
         extra.pop("audio", None)
     else:
         if not hosted and len(source) > MEDIA_INLINE_MAX:
-            raise NanoodleError("source audio is too large to inline (~4 MB send limit) — use a shorter clip",
+            raise NanoodleError("source audio is too large to inline (~4 MB send limit) — " + MAKE_SMALLER["audio"],
                                 code="body-too-large")
         extra["audio"] = source
     return {"audio": _generate(engine, node, on_cost, text, extra)}
@@ -167,7 +167,7 @@ def _clip(engine, source):
 def run_transcribe(engine, node, inp, on_cost):
     mime, data = _clip(engine, as_url(inp["audio"]))
     if len(data) > TRANSCRIBE_MAX_BYTES:
-        raise NanoodleError("this clip is too big to transcribe directly (~3.5 MB max) — use a shorter clip",
+        raise NanoodleError("this clip is too big to transcribe directly (~3.5 MB max) — " + MAKE_SMALLER["audio"],
                             code="body-too-large")
     mime = mime or "audio/mpeg"
     form = {"model": model_of(node), "language": js_trim(text_field(node, "language")) or "auto"}

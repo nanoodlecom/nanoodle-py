@@ -39,6 +39,11 @@ def js_trim(s):
     return s.strip(_JS_SPACE)
 
 
+def well_formed(s):
+    """``s`` with half surrogate pairs, which have no UTF-8 form, as U+FFFD, and halves that belong together joined."""
+    return s if s.isascii() else s.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def _big(n):
     """A Python int as a float; one too large for a float is infinite, as in JavaScript."""
     try:

@@ -126,11 +126,12 @@ def run_sprite(engine, node, inp, on_cost):
 
     check_cancel = engine.check_cancel
     check_cancel()
-    source_port = "model" if node.type == "slice-3d" else "sheet"
+    slicing = node.type == "slice-3d"
+    source_port = "model" if slicing else "sheet"
     if not inp.get(source_port):
         raise NanoodleError(f"Wire {source_port} into {node.type}.", code="missing-input")
     fetch = engine.local_fetcher()
-    raw = media_bytes(inp[source_port], fetch)
+    raw = media_bytes(inp[source_port], engine.model_fetcher() if slicing else fetch)
     fields = node.fields
     out = {}
 
@@ -138,7 +139,7 @@ def run_sprite(engine, node, inp, on_cost):
         return engine._media_ref(make_data_url(data, mime), mime)
 
     animation = None
-    if node.type == "slice-3d":
+    if slicing:
         from .sprite_animation import encode_stack_animation
         from .sprite_geometry import slice_sequence, slice_settings
 

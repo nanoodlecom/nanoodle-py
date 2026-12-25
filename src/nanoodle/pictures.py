@@ -21,17 +21,50 @@ _JPEG_QUALITY = 95
 _COLOURS = {"dark": (24, 26, 32, 255), "light": (242, 243, 245, 255)}
 
 
+def _check_size(width, height):
+    if max(width, height) > MAX_SIDE:
+        raise NanoodleError("the picture is too large (%d×%d, at most %d pixels a side)" % (width, height, MAX_SIDE),
+                            code="media-failed")
+
+
 def _svg_pixels(data, size, limits):
     """An SVG as a PNG of ``size``, or of the size a browser gives it."""
     from .page_drawing import draw_svg
 
     def plan(width, height):
         width, height = size or (width, height)
-        if max(width, height) > MAX_SIDE:
-            raise NanoodleError("the picture is too large (%d×%d, at most %d pixels a side)"
-                                % (width, height, MAX_SIDE), code="media-failed")
+        _check_size(width, height)
         return {"cw": width, "ch": height, "dx": 0, "dy": 0, "dw": width, "dh": height}
     return parse_data_url(draw_svg(data, "image/png", plan, **limits))[1]
+
+
+def _with_clear_colour(image, data):
+    """A PNG that marks one colour as clear, in mode RGBA. The mark counts in the depth of the file, while Pillow
+    compares it with the 8 bits a sample that it made of the pixels."""
+    from PIL import Image, ImageChops, ImageMath, ImageOps
+    depth, clear = data[24], image.info["transparency"]
+    if image.mode == "RGB" and depth == 16:
+        low = Image.open(io.BytesIO(data))      # its bytes in the other order leave the lower half of each sample
+        low.tile = [tile._replace(args="RGB;16L") for tile in low.tile]
+        alpha = Image.new("L", image.size)
+        for whole, shift in ((image, 8), (ImageOps.exif_transpose(low), 0)):
+            for band, value in zip(whole.split(), clear):
+                alpha = ImageChops.lighter(alpha, band.point([255 * (one != value >> shift & 255) for one in range(256)]))
+    elif image.mode.startswith("I"):
+        alpha = ImageMath.lambda_eval(lambda given: given["convert"]((given["grey"] != clear) * 255, "L"),
+                                      grey=image.convert("I"))
+    elif depth < 8:
+        image = image.convert("L")
+        alpha = image.point([255 * (one != min(255, clear * 255 // ((1 << depth) - 1))) for one in range(256)])
+    else:
+        return image.convert("RGBA")
+    image = _eight_bits(image).convert("RGBA")
+    image.putalpha(alpha)
+    return image
+
+
+def _eight_bits(image):
+    return image.point(lambda value: value / 256).convert("L") if image.mode.startswith("I") else image
 
 
 def open_upright(data, what="that image", svg_size=None, **limits):
@@ -41,9 +74,10 @@ def open_upright(data, what="that image", svg_size=None, **limits):
         data = _svg_pixels(data, svg_size, limits)
     try:
         image = open_shown(data)
-        if image.mode.startswith("I"):      # 16 bits a pixel
-            image = image.point(lambda value: value / 256).convert("L")
-        elif image.mode not in ("RGB", "RGBA", "L"):
+        if "transparency" in image.info and image.mode != "P" and sniff_mime(data) == "image/png":
+            image = _with_clear_colour(image, data)
+        image = _eight_bits(image)
+        if image.mode not in ("RGB", "RGBA", "L"):
             opaque = image.mode in ("CMYK", "YCbCr", "LAB", "HSV", "1") or (
                 image.mode == "P" and "transparency" not in image.info)
             image = image.convert("RGB" if opaque else "RGBA")
@@ -76,6 +110,21 @@ def _png_url(image):
     out = io.BytesIO()
     image.save(out, "PNG")
     return make_data_url(out.getvalue(), "image/png")
+
+
+def _jpeg_url(image):
+    """A picture without see-through parts as a JPEG."""
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=_JPEG_QUALITY)
+    return make_data_url(out.getvalue(), "image/jpeg")
+
+
+def load_picture(url, fetcher=None, **limits):
+    """(a picture as open_upright decodes it, the type of its file)."""
+    data = media_bytes(url, fetcher)
+    image = open_upright(data, **limits)
+    _check_size(*image.size)
+    return image, sniff_mime(data)
 
 
 def draw(image, size, x, y, w, h):
@@ -165,9 +214,7 @@ def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None
     shown_w, shown_h = image.width * plan["cw"] / plan["dw"], image.height * plan["ch"] / plan["dh"]
     left, top = (image.width - shown_w) / 2, (image.height - shown_h) / 2
     box = (max(0, left), max(0, top), min(image.width, left + shown_w), min(image.height, top + shown_h))
-    out = io.BytesIO()
-    on_black(image).resize(size, Image.Resampling.BICUBIC, box=box).save(out, "JPEG", quality=_JPEG_QUALITY)
-    return make_data_url(out.getvalue(), "image/jpeg")
+    return _jpeg_url(on_black(image).resize(size, Image.Resampling.BICUBIC, box=box))
 
 
 # ---- composite --------------------------------------------------------------------
@@ -205,6 +252,16 @@ def composite_plan(sizes, layout="over", gap=0):
     return width, y - gap, placed
 
 
+def layer_place(canvas, size, scale=50, x=50, y=50):
+    """(left, top, width, height) of a picture that is laid on one of the size ``canvas``. The order of the sums is
+    that of the website: 45 pixels at 70 % are 31.499…, not 31.5."""
+    fit = min(canvas[0] / size[0], canvas[1] / size[1]) * (min(1000, max(1, scale)) / 100)
+    width, height = (max(1, round_half_up(side * fit)) for side in size)
+    left, top = (round_half_up(min(1e9, max(-1e9, (room - side) * (part / 100))))
+                 for room, side, part in ((canvas[0], width, x), (canvas[1], height, y)))
+    return left, top, width, height
+
+
 def _background(value):
     if isinstance(value, str) and value in _COLOURS:
         return _COLOURS[value]
@@ -212,12 +269,33 @@ def _background(value):
     return (*bytes.fromhex(colour[1]), 255) if colour else (0, 0, 0, 0)
 
 
-def composite_images(urls, layout="over", gap=0, background="transparent",
+def _layered(urls, background, place, fetcher, **limits):
+    """All pictures on the first one, which gives the size. One after the other is drawn and let go."""
+    from PIL import Image
+    canvas = None
+    for url in urls:
+        limits["cancel_check"]()
+        image = load_picture(url, fetcher, **limits)[0]
+        if canvas is None:
+            canvas = Image.new("RGBA", image.size, _background(background))
+            canvas.alpha_composite(image.convert("RGBA"))
+            continue
+        x, y, w, h = layer_place(canvas.size, image.size, *place)
+        left, top, right, bottom = max(0, x), max(0, y), min(canvas.width, x + w), min(canvas.height, y + h)
+        if left < right and top < bottom:
+            shown = draw(image, (right - left, bottom - top), x - left, y - top, w, h)
+            canvas.alpha_composite(shown.convert("RGBA"), (left, top))
+    return canvas
+
+
+def composite_images(urls, layout="over", gap=0, background="transparent", place=(),
                      fetcher=None, cancel_check=lambda: None, deadline=None):
-    """Several pictures in one PNG, in order."""
+    """Several pictures in one PNG, in order. ``place``: scale, x and y in percent for ``layer``."""
     from PIL import Image
     if len(urls) < 2:
         raise NanoodleError("composite: wire at least two images", code="missing-input")
+    if layout == "layer":
+        return _png_url(_layered(urls, background, place, fetcher, cancel_check=cancel_check, deadline=deadline))
     images, pixels, limit = [], 0, MAX_SIDE * MAX_SIDE
     width = height = 0
     for url in urls:
