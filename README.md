@@ -198,7 +198,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 |---|---|
 | local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, lettering, vlettering†, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
-| NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
+| NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§, game¶, draw2d¶, build3d¶ |
 
 **composite** (several pictures into one) and **depthshift** (a picture with a depth map
 into a moving video) are local too. They need no key.
@@ -213,8 +213,70 @@ into a moving video) are local too. They need no key.
   pictures it needs FFmpeg.
 - ‡ **model3d:** turns a picture or a prompt into a GLB. The output port is `model`.
 - § **cleanvoice:** needs a public `http(s)` link to the sound or video.
+- ¶ **game, draw2d, build3d:** a chat model writes a browser game, a drawing or a 3D model as code.
+  The step runs it in Chromium and lets the model improve it. [See below](#build-a-game).
 
 Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
+
+### Build a game
+
+The `game` step asks a chat model for a whole browser game. Then it plays the game in
+Chromium, shows the model what went wrong, and applies the repairs. It stops when every
+check holds. One check is a win that the step repeats from its keys on a fresh page.
+It needs the extra package and Chromium, [like `render3d`](#render-a-3d-model-locally).
+
+Save this as `game.json`. **A game costs about 0.10 to 2 USD.**
+
+```json
+{
+  "nodes": [{ "id": "game", "type": "game", "fields": { "model": "google/gemini-4-helium" } }],
+  "links": []
+}
+```
+
+```sh
+nanoodle-py run game.json --input "Game idea=A frog crosses a pond at night" --out ./frog
+```
+
+`frog/Game.html` is the finished game. It is one file that plays in any browser. Beside it
+are pictures of the start, the whole map and every character with its animations. The
+report is in `extraOutputs`, and says on its first line whether the game is finished.
+
+To change a game, wire it into another `game` step, or give a saved one to the same step. The
+prompt then says what to change:
+
+```sh
+nanoodle-py run game.json --input "Game to change=@./frog/Game.html" --input "Game idea=Add a second pond with ice" --out ./frog2
+```
+
+Few models can do this. Those that did it in our test are in `GAME_BUILDERS` in
+[a file of nanoodle-js](https://github.com/nanoodlecom/nanoodle-js/blob/main/src/model-rules.mjs).
+
+Wire 3D models (GLB files) into `mesh`, `mesh2` and so on for a 3D game. It uses their
+animations. Wire videos into `vid1`, `vid2` and so on: behind the title, as a cutscene, or on a
+screen in the game's world. That needs `ffmpeg`.
+
+The game is code that a model wrote, so it runs in Chromium's own sandbox and reaches no
+network. Where that sandbox cannot start, as in most containers, the step says so. Set
+`NANOODLE_CHROME_NO_SANDBOX=1` only inside a container that you would throw away.
+
+### Draw a sprite sheet or build a 3D model
+
+`draw2d` and `build3d` ask a chat model for code instead of pixels. The step runs the code
+in Chromium, shows the model its own work, and applies its improvements. Change `game` to
+`build3d` in `game.json` and save it as `knight.json`:
+
+```sh
+nanoodle-py run knight.json --input "3D model=A stout knight. Clips: idle, walk, attack" --out ./knight
+```
+
+- `draw2d` gives a picture with a see-through background, a sprite sheet with every clip,
+  and `layout`, which says where each frame is.
+- `build3d` gives a GLB file with named parts and animations, and pictures of its poses.
+- To change a result, wire it into another step of the same kind. `build3d` also takes any
+  other GLB file, also one with a skeleton, and adds parts and animations to it.
+
+With `google/gemini-4-helium`, one drawing or model cost 0.05 to 0.12 USD in our tests.
 
 ### Render a 3D model locally
 

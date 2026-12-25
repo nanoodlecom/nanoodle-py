@@ -43,6 +43,8 @@ Give the run the same lists, with `catalog` or `--catalog`. Without them it [lea
 | Topic | What is priced | A guess when |
 | --- | --- | --- |
 | Text steps | 1000 tokens in, 500 or `maxTokens` out | a sound or clip is wired in: it is billed by its length. Never exact. `maxTokens` below 1 has no price |
+| Game | what a finished game took in our tests: 2000 tokens in and 35,000 out for the build, and 25,000 in and 10,000 out for repairs. Only one of the two when a game is given, or when `rounds` is 0 | always |
+| Draw 2D, Build 3D | 1500 tokens in and 7000 out for the build, and 12,000 in and 2500 out for a look at it. Six times the tokens out at another effort than `low` | always |
 | Decide | the tokens in, twice for `pick`. The price comes from the list `decision`, else from `chat` | never exact |
 | Image size | the size that the run sends: the one on the step when the model offers it, else its first size | the list has no price for that size |
 | Number of pictures | `variations` on Image, up to `max_output_images` in the list (1 when it is not there). One on Edit and Inpaint. Or the fixed number of the model | — |

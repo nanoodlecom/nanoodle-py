@@ -18,9 +18,10 @@ from functools import partial
 
 from . import audio_nodes, billing, chat_nodes, content, image_nodes, video_nodes
 from .audio_nodes import AUDIO_ENDPOINT, is_json_type
+from .chat_stream import ChatStream, is_chat_stream
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of
-from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
+from .graph import CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, VID_PORT_RE, display_name
 from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, is_media_link
 from .model_settings import not_sent_message
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
@@ -125,7 +126,6 @@ class _X402CompletionError(NanoodleError):
     code = "x402"
 
     def __init__(self, invoice, response, detail):
-        self.response = response
         self.status_url = invoice.get("statusUrl")
         recovery = self.status_url or invoice.get("completeUrl") or "the original payment status"
         super().__init__(f"NanoGPT x402 completion {detail} (HTTP {response.status}). "
@@ -556,7 +556,11 @@ class Engine(object):
             return {"x-x402": "true"}
         return {"Authorization": "Bearer ", "x-api-key": ""}
 
-    def _paid_send(self, method, url, headers, body):
+    def pays_per_call(self):
+        """Whether each request is paid for by itself, with x402. Such an answer comes in one piece."""
+        return self._payment is not None and not self._api_key
+
+    def _paid_send(self, method, url, headers, body, arrived=None):
         """Send a request, settling HTTP 402 via x402 when running keyless with a
         payment callback: parse the Nano invoice → callback sends XNO (its own
         wallet/signer — this library never touches funds) → poll the complete
@@ -577,7 +581,7 @@ class Engine(object):
                 bill.unknown = True
 
         try:
-            resp = self._send_keyed(method, url, headers, body, timeout, leaving, self._note_stated)
+            resp = self._send_keyed(method, url, headers, body, timeout, leaving, self._note_stated, arrived)
         except RequestNotSent:
             self.settle_bill()
             raise
@@ -589,7 +593,7 @@ class Engine(object):
             raise (_maybe_billed(error) if error.code in ("timeout", "network") else error) from None
         if not getattr(resp, "complete", True) and resp.body_error.code == "timeout":
             resp.body_error = _maybe_billed(resp.body_error)
-        if resp.status != 402 or self._payment is None or self._api_key:
+        if resp.status != 402 or not self.pays_per_call():
             return resp
         if not getattr(resp, "redirects", ()):      # it costs nothing until the wallet is asked
             self.settle_bill()
@@ -705,7 +709,12 @@ class Engine(object):
                 self.sleep(self.poll_x402)
                 continue
             if 200 <= cr.status < 300:
-                replay = _x402_completion_response(cr, invoice, request_path)
+                try:
+                    replay = _x402_completion_response(cr, invoice, request_path)
+                except _X402CompletionError:
+                    # It can still carry a charge. The deposit stays traceable as unredeemed.
+                    self._tls.on_reply(*billing.cost_from_headers(cr))
+                    raise
                 return {"paymentId": invoice["paymentId"], "statusUrl": invoice.get("statusUrl"),
                         "response": replay}
             passing = cr.status == 402 or may_pass(cr.status)
@@ -716,10 +725,10 @@ class Engine(object):
                     "payment window expired before the Nano deposit was detected " + trace, code="x402-expired")
             self.sleep(self.poll_x402)   # wakes early on cancel/deadline
 
-    def _send_keyed(self, method, url, headers, body, timeout, leaving, answered):
+    def _send_keyed(self, method, url, headers, body, timeout, leaving, answered, arrived=None):
         """Every request that carries the key or a payment: it never leaves the host it was meant for."""
         return send(self.http, method, url, headers, body, timeout, may_follow=within_origin, leaving=leaving,
-                    answered=answered)
+                    answered=answered, arrived=arrived)
 
     def _raise_http(self, resp):
         body = _text_of(resp)
@@ -737,10 +746,10 @@ class Engine(object):
                                 "Top up at nano-gpt.com, then run again.", code="funds", status=status)
         raise NanoodleError("%d: %s" % (status, body[:160]), code="http", status=status)
 
-    def _post(self, path, content_type, body):
+    def _post(self, path, content_type, body, arrived=None):
         """POST a generation once. Nothing here may send it a second time."""
         resp = self._paid_send("POST", self.base_url + path,
-                               {**self._auth_headers(), "Content-Type": content_type}, body)
+                               {**self._auth_headers(), "Content-Type": content_type}, body, arrived)
         if not (200 <= resp.status < 300):
             # A price was charged. Without one, only the statuses that refuse a request before
             # any work is done are known to be free. After a redirect the status speaks for the
@@ -783,23 +792,31 @@ class Engine(object):
             on_reply(usd, balance)
         return usd
 
-    def _post_json(self, path, body):
+    def _post_json(self, path, body, arrived=None):
         payload = json_text(body)
         if (len(payload) if payload.isascii() else len(payload.encode("utf-8"))) > MEDIA_INLINE_MAX:
             raise NanoodleError(
                 "the request is too large (~4 MB limit) — nanoodle sends media "
                 "inline rather than uploading it; use smaller/shorter media", code="body-too-large")
-        return self._post(path, "application/json", payload)
+        return self._post(path, "application/json", payload, arrived)
+
+    def as_this_step(self, work):
+        """``work`` as a function that another thread can call for the step of the calling one."""
+        step = dict(vars(self._tls))
+
+        def run(*args):
+            vars(self._tls).update(step)
+            return work(*args)
+        return run
 
     def together(self, calls):
         """Make independent paid calls at the same time and return their results in
         order. All of them are waited for, so that when one fails the bill of the
         others is still counted; then the first failure is raised."""
         results, errors = [None] * len(calls), [None] * len(calls)
-        step = dict(vars(self._tls))
 
+        @self.as_this_step
         def call(i):
-            vars(self._tls).update(step)
             try:
                 results[i] = calls[i]()
             except BaseException as error:   # noqa: BLE001 - raised below, on the step's own thread
@@ -972,6 +989,14 @@ class Engine(object):
         self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node),
                         "message": "drawing… %d%%" % percent, "percent": percent})
 
+    def note_going(self, node, message):
+        """Say what a step that takes long is doing."""
+        self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node), "message": message})
+
+    def note_live(self, node, info):
+        """Hand on how a program that a model writes is coming along."""
+        self._progress({"type": "node-live", "node_id": node.id, "name": display_name(node), **info})
+
     def sent_changed(self, node, code, message):
         """Say, also in the result, that something else went out than what was wired or set."""
         self.notices.append({"code": code, "message": message, "node_id": node.id, "name": display_name(node)})
@@ -1054,6 +1079,27 @@ class Engine(object):
         finally:
             on_cost(*billing.cost_of(pricing, resp))
 
+    def _streamed_json(self, path, body, heard, on_cost):
+        """The JSON object of an answer that comes in pieces, billed once like _billed_json, however it
+        ends. ``heard`` as in ChatStream."""
+        stream = ChatStream(heard)
+
+        def arrived(piece):
+            self.check_cancel()
+            stream.feed(piece)
+
+        resp = self._post_json(path, body, arrived)
+        if not is_chat_stream(resp):
+            return self._billed_json(resp, on_cost)
+        broken = getattr(resp, "body_error", None)
+        if not stream.begun and not broken:     # another transport hands it over as a whole
+            stream.feed(resp.body)
+        answer, error = stream.answer(broken)
+        on_cost(*billing.cost_of(answer, resp))
+        if error:
+            raise error
+        return answer
+
     # ---- progress ----------------------------------------------------------
 
     def _progress(self, evt):
@@ -1091,11 +1137,6 @@ class Engine(object):
                 inp = {port: self._readable_link(port, value) if isinstance(value, str) and port != "text" else value
                        for port, value in inp.items()}
             return content.publish(self, node, inp, fn(self, node, inp, on_reply))
-        except _X402CompletionError as exc:
-            # A bad 2xx completion can still carry a charge. Keep the amount
-            # when known and leave the deposit traceable as unredeemed.
-            on_reply(*billing.cost_from_headers(exc.response))
-            raise
         except NanoodleError as error:
             # Local steps only read, convert and draw media, in many modules.
             if error.code is None and node.type != "endpoint" and not node.spec().get("network"):
@@ -1264,6 +1305,11 @@ def _run_endpoint(engine, node, inp, on_cost):
     return ep.endpoint_parse_response(target["mode"], resp, engine, url)
 
 
+def _run_maker(engine, node, inp, on_cost):
+    from .makers import run_maker       # it needs the optional browser
+    return run_maker(engine, node, inp, on_cost)
+
+
 _EXECUTORS = {
     "text": _run_text,
     "upload": _run_upload("image"),
@@ -1288,6 +1334,7 @@ _EXECUTORS = {
     "llm": chat_nodes.run_llm,
     "vision": chat_nodes.run_vision,
     "decide": chat_nodes.run_decide,
+    **dict.fromkeys(MAKER_TYPES, _run_maker),
     "image": image_nodes.run_image,
     "edit": image_nodes.run_edit,
     "inpaint": image_nodes.run_inpaint,

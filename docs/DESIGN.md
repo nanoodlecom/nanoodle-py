@@ -102,7 +102,7 @@ An `http` function returns `HttpResponse(status, headers, body)` from `nanoodle.
 | `max_concurrency` | 32 | Steps that work at the same time. |
 | `on_progress` | none | Function that gets [events](SPEC-report.md#progress-events) as dicts. |
 
-`on_progress` is called from several threads, sometimes at the same time. An exception in it is ignored. Python spells the fields with underscores, such as `node_id`, `cost_usd` and `run_id`, and calls the remark event `node-note`.
+`on_progress` is called from several threads, sometimes at the same time. An exception in it is ignored. Python spells the fields with underscores, such as `node_id`, `cost_usd` and `run_id`, and calls the remark event `node-note`. `game`, `draw2d` and `build3d` also send `node-live` while the model writes, up to five times a second.
 
 ### The result
 
@@ -153,12 +153,23 @@ Every file in `src/nanoodle/`, by task:
 | `estimate.py` | [Price forecast](ESTIMATE.md) |
 | `media.py`, `pictures.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
 | `render3d.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D |
-| `chromium.py` | Opens one of our pages in a local Chromium, for Render 3D and the two rows below |
+| `chromium.py` | Finds Chromium, and opens one of our pages in it, for Render 3D and the two rows below |
 | `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
 | `vlettering.py` | Video lettering: passes pictures between the page and ffmpeg |
+| `makers.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
 
 `page_assets/` and `render3d_assets/` are copies from nanoodle-js, where `conformance/sync.mjs` puts them here. Playwright is an optional extra, so it is imported only when a step needs a browser.
+
+## Game, Draw 2D and Build 3D
+
+These steps are a loop: a chat model writes a page, Chromium plays it, the model repairs it. Python does not translate that loop. `page_assets/makers/page.html` has the code of nanoodle-js, and `makers.py` runs it in a Chromium of its own and answers its questions: files, stills of a video, chat requests, and plays in a second Chromium. The [protocol](../src/nanoodle/page_assets/makers/README.md) says what is asked and what must be refused.
+
+- The page reads what models write, so it is not trusted. Check every message, and add no question that gives it more than the step needs.
+- `sealed_browser.py` starts both browsers. The sandbox is on, each request but the one for the page is refused, and each play gets a fresh profile. Playwright turns the sandbox off unless it is told otherwise.
+- Each of these steps has one asyncio loop on a thread of its own. Requests and files go through `engine` on other threads, so a step limit, Ctrl-C and SIGTERM end both browsers also while a page hangs.
+- Playwright takes long over a large page, about a second for 10 MB and half a minute for 70 MB. Pages go out one by one for that reason.
+- `chat_stream.py` puts a streamed answer together. When the stream breaks, what came so far is kept and paid for, and nothing is sent again.
 
 ## Money and keys in the code
 

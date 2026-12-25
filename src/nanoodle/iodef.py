@@ -69,6 +69,10 @@ INPUT_SPECS = {
     "llm":     [("prompt", "Prompt",            "textarea", False, None),
                 ("system", "System prompt",     "textarea", True,
                  "You are a helpful, concise assistant.")],
+    "game":    [("prompt", "Game idea",         "textarea", False, None),
+                ("game",   "Game to change",    "textarea", True, None)],
+    "draw2d":  [("prompt", "Drawing",           "textarea", False, None)],
+    "build3d": [("prompt", "3D model",          "textarea", False, None)],
     "image":   [("prompt", "Image prompt",      "textarea", False, None)],
     "tvideo":  [("prompt", "Video prompt",      "textarea", False, None)],
     "music":   [("prompt", "Style / prompt",    "textarea", False, None)],
@@ -86,14 +90,22 @@ _ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4"]
 _SIZES = ["1024x1024", "1024x1536", "1536x1024", "auto"]   # play.html SIZES verbatim
 _FONTS = ["rounded", "varsity", "slab", "serif", "script", "western", "blackletter", "retro"]
 _FILM = [("fps", "Frames per second", "select", "", None), ("num_samples", "Samples", "number", None, None)]
+_EFFORTS = ["default", "low", "medium", "high"]
+_CRAFT = [("model", "Model", "model", None, None),
+          ("rounds", "Improvements at most", "number", "2", None),
+          ("reasoningEffort", "Reasoning effort", "select", "low", _EFFORTS, _OPEN)]
 SETTING_SPECS = {
     "llm": [("model", "Model", "model", None, None),
             ("temperature", "Temperature", "number", "0.8", None),
             ("maxTokens", "Max tokens", "number", None, None),
             ("format", "Output format", "select", "Text", ["Text", "JSON"]),
-            ("reasoningEffort", "Reasoning effort", "select", "default",
-             ["default", "low", "medium", "high"], _OPEN),
+            ("reasoningEffort", "Reasoning effort", "select", "default", _EFFORTS, _OPEN),
             ("showThinking", "Show thinking", "boolean", None, None)],
+    "game": [("model", "Model", "model", None, None),
+             ("rounds", "Repairs at most", "number", "3", None),
+             ("reasoningEffort", "Reasoning effort", "select", "default", _EFFORTS, _OPEN)],
+    "draw2d": _CRAFT,
+    "build3d": _CRAFT,
     "vision": [("model", "Model", "model", None, None),
                ("q", "Question", "textarea", "Describe this image.", None)],
     "decide": [("model", "Model", "model", None, None),

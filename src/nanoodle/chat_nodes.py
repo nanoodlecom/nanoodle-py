@@ -15,6 +15,8 @@ from .steps import as_dict, media_ports, model_of, prompt_of, text_field
 from .unset import js_trim
 
 CHAT_ENDPOINT = "/api/v1/chat/completions"
+# It writes the parts of a program's diff again that did not fit. The specs name it.
+MAKER_REPAIR_MODEL = "tencent/hy4-flash"
 
 
 def _inlined(engine, source):
@@ -81,13 +83,18 @@ def _reply_text(answer, show_thinking=False):
     return "```thinking\n%s\n```\n\n%s" % (thinking, text) if thinking else text
 
 
-def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, **options):
-    model = model_of(node)
+def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, model=None, heard=None,
+          **options):
+    """The answer to one request. With ``heard`` it comes in pieces, which that gets (ChatStream)."""
+    model = model or model_of(node)
     body = {"model": model, "messages": messages, **options}
     if model not in FIXED_SAMPLING_MODELS:
         body["temperature"] = temperature
         if reasoning_effort:
             body["reasoning_effort"] = reasoning_effort
+    if heard and not engine.pays_per_call():
+        body.update(stream=True, stream_options={"include_usage": True})
+        return engine._streamed_json(CHAT_ENDPOINT, body, heard, on_cost)
     return engine._billed_json(engine._post_json(CHAT_ENDPOINT, body), on_cost)
 
 
@@ -122,6 +129,23 @@ def run_llm(engine, node, inp, on_cost):
     # A chat model reads whole documents, so here the text needs room of its own.
     answer = send_pictures(engine, node, pictures, taken + text_length(prompt) + text_length(system), send)
     return {"text": _reply_text(answer, show_thinking=is_true(fields.get("showThinking")))}
+
+
+def ask_maker(engine, node, on_cost, messages, repair, effort, heard):
+    """The text of one answer for a step in which a model writes a program (makers.py). ``repair`` asks the
+    small model for repairs and not the step's own."""
+    if repair:
+        options = {"model": MAKER_REPAIR_MODEL, "temperature": 0, "reasoning_effort": "none"}
+    else:
+        options = {"reasoning_effort": effort}
+        temperature, max_tokens = (number_of(node.fields.get(field)) for field in ("temperature", "maxTokens"))
+        if temperature is not None:
+            options["temperature"] = temperature
+        if max_tokens:
+            options["max_tokens"] = int(max_tokens)
+        if node.fields.get("format") == "JSON":
+            options["response_format"] = {"type": "json_object"}
+    return _reply_text(_chat(engine, node, on_cost, messages, heard=heard, **options))
 
 
 def run_vision(engine, node, inp, on_cost):

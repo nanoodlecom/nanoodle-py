@@ -82,12 +82,22 @@ def _ran_out(error, timeout):
     return isinstance(error, TimeoutError) and error.errno is None and timeout is not None
 
 
-def _read_response(resp, url, timeout, answered):
+def _read_in_pieces(resp, arrived):
+    pieces = []
+    while piece := resp.read1(65536):
+        pieces.append(piece)
+        arrived(piece)
+    if resp.length:     # the server said that there is more
+        raise IncompleteRead(b"".join(pieces), resp.length)
+    return b"".join(pieces)
+
+
+def _read_response(resp, url, timeout, answered, arrived=None):
     status, headers = resp.status, dict((resp.headers or {}).items())
     if answered is not None:
         answered(HttpResponse(status, headers, None))
     try:
-        return HttpResponse(status, headers, resp.read())
+        return HttpResponse(status, headers, _read_in_pieces(resp, arrived) if arrived and status < 300 else resp.read())
     except (HTTPException, OSError) as error:
         # A failed read can still carry the provider's charge in the headers.
         # Do not pass incomplete content off as a usable JSON or media body.
@@ -148,14 +158,14 @@ class _ProxyHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
         return self._open(http_pool.HttpsConnection, req, context=http_pool.tls_context())
 
 
-def _through_proxy(method, url, headers, body, timeout, whole, leaving, answered):
+def _through_proxy(method, url, headers, body, timeout, whole, leaving, answered, arrived):
     """One request through the proxy the environment names, on its own connection."""
     handler = _ProxyHandler(timeout, leaving)
 
     def read(resp):
         if not whole:
             handler.conn.limit_each_read()
-        return _read_response(resp, url, timeout, answered)
+        return _read_response(resp, url, timeout, answered, arrived)
 
     try:
         with urllib.request.build_opener(_NoRedirect(), handler).open(
@@ -185,13 +195,15 @@ def _exchange(conn, method, target, headers, body, may_retry):
     return conn.getresponse(), True
 
 
-def default_http(method, url, headers=None, body=None, timeout=None, *, whole=None, leaving=None, answered=None):
+def default_http(method, url, headers=None, body=None, timeout=None, *, whole=None, leaving=None, answered=None,
+                 arrived=None):
     """Send one request and return its answer, a redirect included: whoever sends
     credentials decides where they may go (see ``send``).
 
     ``whole``: ``timeout`` limits the exchange with its body. The default is every method but GET.
     ``leaving()`` is called right before the first byte of the request leaves, and stops it by
     raising. ``answered(response)`` is called with the status and the headers, before the body.
+    ``arrived(bytes)`` hears each piece of the body of a 2xx answer, and gives up the rest by raising.
     """
     since = time.monotonic()
     if isinstance(body, str):
@@ -203,7 +215,7 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
     url = quote(url, safe=_URL_SAFE, errors="replace")
     headers = dict(headers or {})
     if http_pool.uses_proxy(url):
-        return _through_proxy(method, url, headers, body, timeout, whole, leaving, answered)
+        return _through_proxy(method, url, headers, body, timeout, whole, leaving, answered, arrived)
     parts = urlsplit(url)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
     conn = http_pool.POOL.take(origin, http_pool.IDLE_GET_S if method == "GET" else http_pool.IDLE_POST_S)
@@ -233,7 +245,11 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
             raise
     if not whole:
         conn.limit_each_read()
-    result = _read_response(resp, url, timeout, answered)
+    try:
+        result = _read_response(resp, url, timeout, answered, arrived)
+    except NanoodleError:   # arrived() stopped it
+        conn.close()
+        raise
     # Only a connection whose answer was read to its end can carry another request.
     if sent_whole and resp.status >= 200 and resp.isclosed() and not resp.will_close and result.complete:
         http_pool.POOL.put(origin, conn)
@@ -262,7 +278,8 @@ def same_origin(a, b):
     return a is not None and a == origin_of(b)
 
 
-def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow, leaving=None, answered=None):
+def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow, leaving=None, answered=None,
+         arrived=None):
     """Send a request and follow the redirects ``may_follow(status, from_url, to_url)`` allows.
 
     Everything this library sends goes through here, because a redirect carries
@@ -270,12 +287,13 @@ def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow
     nothing is sent to the new address. The answer, or the error, has the answers
     on the way in ``redirects``: they can say what the request cost.
 
-    ``leaving`` and ``answered`` as in ``default_http``, for each hop. Another transport cannot say
-    when a request leaves, so there they come before and after its call.
+    ``leaving``, ``answered`` and ``arrived`` as in ``default_http``, for each hop. Another transport cannot say
+    when a request leaves, so there the first two come before and after its call, and ``arrived`` does not come.
     """
     hops = ()
     ours = http is default_http
-    hooks = {name: hook for name, hook in (("leaving", leaving), ("answered", answered)) if ours and hook}
+    hooks = {name: hook for name, hook in (("leaving", leaving), ("answered", answered), ("arrived", arrived))
+             if ours and hook}
     try:
         for _ in range(MAX_REQUESTS):
             opts = {} if body is None else {"body": body}

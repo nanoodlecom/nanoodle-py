@@ -25,6 +25,10 @@ from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 
 
+# Steps that send something else than the file at these ports, or have a limit of their own. check_avatar_sounds looks
+# at a sound for an avatar.
+_CHECKED_LATER = {"lipsync": re.compile(r"audio$"), "game": re.compile(r"(?:audio|vid\d*|mesh\d*)$"),
+                  "build3d": re.compile(r"mesh$")}
 # Words with a time, such as 0:12, may all start after the film ends.
 TIME_RE = re.compile("[0-9]:[0-9]")
 
@@ -74,9 +78,12 @@ def apply_inputs(graph, found):
     Returns the ids of the input specs the caller named, so that a default does
     not fill an explicit blank.
     """
-    # Media that only local steps read may be of any size. check_avatar_sounds looks at a sound for an avatar.
-    sending = {link.from_node for link in graph.links if graph.node(link.to_node).spec().get("network")
-               and not (link.from_port == link.to_port == "audio" and graph.node(link.to_node).type == "lipsync")}
+    def sends(link):
+        """Whether the file goes out as it is. One that only local steps read may be of any size."""
+        target = graph.node(link.to_node)
+        later = _CHECKED_LATER.get(target.type)
+        return target.spec().get("network") and not (later and later.match(link.to_port))
+    sending = {link.from_node for link in graph.links if sends(link)}
     # Options that come by wire are not known yet: the saved ones say nothing about a choice.
     wired_options = {link.to_node for link in graph.links if link.to_port == "options"}
     supplied = set()

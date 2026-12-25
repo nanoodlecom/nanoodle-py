@@ -18,7 +18,7 @@ from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
 from .fields import number_of
-from .graph import (NODE_TYPES, Node, classify_inbound, competing_input_issues, display_name,
+from .graph import (MAKER_TYPES, NODE_TYPES, Node, classify_inbound, competing_input_issues, display_name,
                     wired_frames_floor)
 from .inputs import defaults_of, wired_field, wired_input
 from .iodef import derive_outputs
@@ -212,7 +212,7 @@ class GraphRun(object):
         self.finished = queue.Queue()
         self.failures = {}        # node id -> what else its error says: "url", "payment_id"
         self.abandoned = False    # a worker was left behind: do not wait for its thread
-        self.stopping = []        # futures of local steps that were given up on
+        self.stopping = []        # futures of steps with programs of their own that were given up on
 
         # Reports come from workers too.
         self.lock = threading.Lock()
@@ -327,7 +327,7 @@ class GraphRun(object):
         """Fail a step whose worker is still busy; what it returns later is discarded."""
         step = self.in_flight.pop(nid)
         self.abandoned = True
-        if not NODE_TYPES[step.node.type].get("network"):
+        if step.node.type in MAKER_TYPES or not NODE_TYPES[step.node.type].get("network"):
             self.stopping.append(step.future)
         # A deposit the wallet already sent must stay traceable. The worker that sent
         # it is abandoned and its exception reaches nobody, so name the payment here.
