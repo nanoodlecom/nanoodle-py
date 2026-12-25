@@ -257,13 +257,12 @@ def check_programs(graph, steps, wires):
                                     node_id=node.id, node_name=display_name(node)) from None
 
 
-def check_films(films, stopped):
-    """Refuse the run when a film that is sure to be drawn has all its words after its end. ``stopped``, a
-    function, says that nobody waits for the answer any more."""
+def check_films(films, deadline, cancel):
+    """Refuse the run when a film that is sure to be drawn has all its words after its end."""
     for node, fields, wired in films:
         from .vlettering import check_film
         with blamed(node):
-            check_film(fields, wired, stopped)
+            check_film(fields, wired, deadline, cancel)
 
 
 def _step_limit(node, wires):
@@ -276,10 +275,10 @@ def _step_limit(node, wires):
 
 
 def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, can_pay, api_key=None,
-            base_url=None, stopped=lambda: False):
+            base_url=None, deadline=None, cancel=None):
     """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole
-    run. Returns (order, wires). Raises before any request when the run cannot work. ``stopped``:
-    see check_films."""
+    run. Returns (order, wires). Raises before any request when the run cannot work. At
+    ``deadline``, or once ``cancel`` is set, a check that takes long ends, and the run finds out by itself."""
     check_structure(graph)
     # The order of these checks is that of the other executors, so that a graph with
     # several problems is refused for the same one.
@@ -312,5 +311,5 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
         if base_url is not None:
             check_base_url(base_url)
     check_programs(graph, steps, wires)
-    check_films(films, stopped)
+    check_films(films, deadline, cancel)
     return order, wires

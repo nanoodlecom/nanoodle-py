@@ -13,7 +13,7 @@ import socket
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, wait
 from functools import partial
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -66,11 +66,24 @@ def _browser(pw):
     return path
 
 
-def on_own_thread(work):
-    """What ``work`` returns. Playwright does not start on a thread that runs an asyncio loop, and in a
-    notebook the caller's does."""
-    with ThreadPoolExecutor(1) as own:
-        return own.submit(work).result()
+def on_own_thread(work, stopped=lambda: False):
+    """What ``work`` returns, or None once ``stopped()``. Playwright does not start on a thread that runs an
+    asyncio loop, and in a notebook the caller's does."""
+    made = Future()
+
+    def run():
+        try:
+            made.set_result(work())
+        except BaseException as error:  # noqa: BLE001 - raised below
+            made.set_exception(error)
+    # A daemon, because Playwright cannot be interrupted while it waits for a browser to start.
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        while not stopped():
+            if wait([made], 0.05).done:
+                return made.result()
+    finally:
+        wait([made], 2)
 
 
 def require_browser():

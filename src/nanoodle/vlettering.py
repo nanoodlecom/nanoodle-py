@@ -5,6 +5,7 @@ import contextlib
 import os
 import re
 import subprocess
+import time
 from collections import deque
 from pathlib import Path
 
@@ -44,23 +45,28 @@ def check_finish(finish):
                             code="invalid-setting")
 
 
-def check_film(fields, wired, stopped):
+def check_film(fields, wired, deadline=None, cancel=None):
     """Ask the website's modules whether a film can be made, as the editor does before a run.
 
     ``fields`` are the settings that are known by now, and ``wired`` the ports that a wire fills later. What
-    the page refuses is wrong with the step. What Chromium itself fails at is left to the run.
+    the page refuses is wrong with the step. What Chromium itself fails at is left to the run, and so is the
+    end of the run, at ``deadline`` or when ``cancel`` is set.
     """
+    def stopped():
+        return (deadline is not None and time.monotonic() >= deadline) or (cancel is not None and cancel.is_set())
+
     def cancel_check():
         if stopped():
             raise NanoodleError("nobody waits for this check", code="cancelled")
 
     def ask():
-        check, deadline = two_minutes("Video lettering", cancel_check)
+        check, limit = two_minutes("Video lettering", cancel_check)
         with work_folder() as temp, drawing_page(
-                "Video lettering", {}, temp, cancel_check=check, deadline=deadline) as run:
+                "Video lettering", {}, temp, cancel_check=check,
+                deadline=limit if deadline is None else min(limit, deadline)) as run:
             run("vletteringCheck", {"fields": fields, "wired": wired})
     try:
-        on_own_thread(ask)
+        on_own_thread(ask, stopped)
     except NanoodleError as error:
         if error.code in ("missing-input", "invalid-setting", "invalid-input"):
             raise

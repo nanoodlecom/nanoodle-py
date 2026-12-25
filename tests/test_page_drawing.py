@@ -315,11 +315,17 @@ class StoppedBrowserTest(unittest.TestCase):
             self.check("Texture recipe exceeded the two-minute limit", recipe_step("u", FIRST))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not on PATH")
-    def test_the_limit_of_the_run_covers_the_check_before_it(self):
-        with self.assertRaises(RunError) as caught:
-            workflow({"id": "l", "type": "vlettering", "fields": {"text": "[0:12] Hi"}}).run(timeout_ms=6000)
-        self.assertEqual(caught.exception.code, "timeout")
-        self.assert_gone()
+    def test_the_run_can_be_stopped_during_the_check_before_it(self):
+        for code, limits in (("timeout", {"timeout_ms": 6000}), ("cancelled", {"cancel": threading.Event()})):
+            if code == "cancelled":
+                threading.Timer(6, limits["cancel"].set).start()
+            began = time.monotonic()
+            with self.subTest(code), self.assertRaises(RunError) as caught:
+                workflow({"id": "l", "type": "vlettering", "fields": {"text": "[0:12] Hi"}}).run(**limits)
+            self.assertEqual(caught.exception.code, code)
+            self.assertLess(time.monotonic() - began, 20)
+            if code == "timeout":       # a program that starts can't be interrupted, only given less time
+                self.assert_gone()
 
     def test_the_two_minute_limit_of_an_svg(self):
         with patch("nanoodle.page_drawing.LIMIT_S", 1.5), self.assertRaises(NanoodleError) as caught:
