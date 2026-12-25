@@ -254,7 +254,7 @@ class TargetWireTest(unittest.TestCase):
 
     def test_runtime_inputs_and_known_field_overrides_are_structurally_valid(self):
         targets = {
-            "llm": ("prompt", "system", "model", "img", "img2", "audio"),
+            "llm": ("prompt", "system", "model", "img", "img2", "audio", "video"),
             "edit": ("prompt", "image", "image2"),
             "decide": ("text", "img2", "question", "options", "levels"),
             "combine": ("vid1", "clip2"),
@@ -271,16 +271,6 @@ class TargetWireTest(unittest.TestCase):
             for port in ports:
                 with self.subTest(node_type=node_type, port=port):
                     self.assertEqual(materialize(self._graph(node_type, port)).warnings, [])
-
-    def test_browser_only_inputs_report_the_python_runtime_limit(self):
-        graph = self._graph("llm", "video")
-        graph["nodes"][0]["type"] = "vupload"
-        graph["links"][0]["from"]["port"] = "video"
-        wf = Workflow.from_dict(graph, api_key="k", http=tripwire_http)
-        self.assertIn('input "video", which the Python SDK cannot send', wf.warnings[0])
-        with self.assertRaises(NanoodleError) as ctx:
-            wf.run()
-        self.assertEqual(str(ctx.exception), wf.warnings[0])
 
 
 class CompetingInputTest(unittest.TestCase):

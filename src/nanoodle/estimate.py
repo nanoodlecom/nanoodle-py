@@ -47,12 +47,12 @@ from collections.abc import Hashable, Mapping
 from typing import Any, Optional, Union
 
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_PORT_RE, Graph, Node, is_input_port
-from .models import SONG_COUNT_RE, audio_dropped_keys
+from .models import SONG_COUNT_RE, audio_dropped_keys, current_model
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 
 # Billable node type → catalog kind. A type absent here is free and local.
 PRICE_KIND = {
-    "llm": "chat", "vision": "chat", "decide": "chat",
+    "llm": "chat", "vision": "chat", "decide": "decision", "decide-branch": "decision",
     "image": "image", "edit": "image", "inpaint": "image",
     "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",
     "music": "audio", "remix": "audio", "tts": "audio", "transcribe": "audio",
@@ -1980,23 +1980,23 @@ def _cat_maps(catalogs):
 def cat_item(catalogs, kind, model_id):
     if not model_id:
         return None
-    return _cat_maps(catalogs).get(kind, {}).get(str(model_id))
+    return _cat_maps(catalogs).get(kind, {}).get(js_trim(str(model_id)))
 
 
 def model3d_input_mods(model_id, catalogs=None):
     """Which of image / text this 3D model accepts.
 
     Unknown ids accept both, matching the editor when the catalog hasn't loaded.
-    ``tripo3d/v2.5`` is image-only; the text default accepts both.
+    ``tripo3d/v2.5`` is image-only; the text default accepts both. ``mesh`` is None when
+    nobody knows: a wired mesh goes out, but none is asked for.
     """
-    it = cat_item(catalogs, "model3d", model_id)
-    mods = None
-    if it:
-        mods = it.get("modalities")
-        if not isinstance(mods, list):
-            arch = it.get("architecture") or {}
-            mods = arch.get("input_modalities") if isinstance(arch, dict) else None
-    if isinstance(mods, list):
+    model_id = js_trim(str(model_id or ""))
+    it = cat_item(catalogs, "model3d", model_id) or {}
+    mods = it.get("modalities")
+    if not isinstance(mods, list):
+        mods = _dict(it.get("architecture")).get("input_modalities")
+    # A row that names no kind this package knows says nothing.
+    if isinstance(mods, list) and any(kind in mods for kind in ("image", "text", "3d")):
         return {"image": "image" in mods, "text": "text" in mods, "mesh": "3d" in mods}
     # Keep mesh workflows usable in offline CLI inspection and runs. A
     # supplied catalog above always takes precedence over these fallbacks.
@@ -2010,7 +2010,7 @@ def model3d_input_mods(model_id, catalogs=None):
         return {"image": True, "text": False, "mesh": False}
     if model_id == MODEL3D_TEXT_DEFAULT:
         return {"image": True, "text": True, "mesh": False}
-    return {"image": True, "text": True, "mesh": False}
+    return {"image": True, "text": True, "mesh": None}
 
 
 def model3d_view_spec(catalogs, model_id):
@@ -2097,6 +2097,8 @@ def _model3d_input_price(model, node, wiring):
         return None
     f = _fields(node)
     sends = _model3d_inputs(model, node, wiring)
+    if sends["mesh_goes"] and not sends["mods"]["mesh"]:
+        _guess("the catalog does not say that this model takes the mesh that the run sends")
     views = sends["views"]
     if len(views) > 1:
         wired = "multiview"
@@ -2129,8 +2131,8 @@ def _model3d_input_price(model, node, wiring):
 
 def _model3d_inputs(model, node, wiring):
     """What the 3D runner does with the wired inputs (video_nodes.run_model3d): a
-    wired mesh goes out only to a model that takes one, after modelOpts, so it
-    replaces a saved model_url. Wired views go out as one list only to a model
+    wired mesh goes out unless the model is known to take none, after modelOpts, so
+    it replaces a saved model_url. Wired views go out as one list only to a model
     that takes images and lists such an input (model3d_view_spec), and not
     beside a mesh; that list replaces every saved image key. Else one image goes
     out, before modelOpts, so a saved image key stays. A text wire into the
@@ -2145,7 +2147,7 @@ def _model3d_inputs(model, node, wiring):
             mesh_wired = True
     catalogs = {"model3d": [model]}
     mods = model3d_input_mods(model.get("id"), catalogs)
-    mesh_goes = bool(mods.get("mesh")) and mesh_wired
+    mesh_goes = mods["mesh"] is not False and mesh_wired
     spec = model3d_view_spec(catalogs, model.get("id"))
     views_go = mods["image"] and spec is not None and len(views) >= max(2, spec["min"]) and not mesh_goes
     return {"views": views, "mods": mods, "mesh_goes": mesh_goes, "views_go": views_go}
@@ -2603,6 +2605,9 @@ def _param_ctx(model):
 
 # ---- one node ------------------------------------------------------------------------------
 
+_CLIP_RE = re.compile(r"^(?:audio|video)\Z")
+
+
 def _node_unit_usd(node, m, wiring):
     """One node's USD per run from its chosen model and settings. ``m`` is the
     catalog row for fields.model (None → unpriceable)."""
@@ -2848,7 +2853,7 @@ def _node_unit_usd(node, m, wiring):
             "model": model_id,
             "media": (lambda k: k not in replaced) if differ else ((lambda k: False) if one_price else None)})
         return variant if variant is not None else per_run
-    if ntype == "decide":
+    if kind == "decision":
         from .decide import decide_mode
         # input tokens only (twin of the editor's Decide estimate); pick asks twice (in order + reversed)
         imgs = len(wiring.ports(node, IMG_PORT_RE))
@@ -2859,8 +2864,10 @@ def _node_unit_usd(node, m, wiring):
         u = chat_unit_usd(pricing, in_tok, 0)
         if u is None:
             return None
-        return u * (2 if decide_mode(f) == "pick" else 1)
+        return u * (2 if ntype == "decide" and decide_mode(f) == "pick" else 1)
     if kind == "chat":
+        if ntype == "llm" and wiring.ports(node, _CLIP_RE):
+            _guess("a sound or a clip is billed by its length, which is not known")
         lens = [_text_len(f.get("system")), _text_len(f.get("prompt"))]
         if None in lens:
             return None
@@ -3086,9 +3093,8 @@ def _field_applies(node, model, wiring):
                           else (p.get("per_second") is None if k == "per_minute" else True))
     if kind == "model3d":
         return lambda k: opts_mention(re.compile("pbr", re.I | re.ASCII)) if re.search("pbr", k, re.I) else True
-    if kind == "chat":
-        # The runner never sends video to an LLM step.
-        return lambda k: (False if re.search("video", k, re.I)
+    if kind in ("chat", "decision"):
+        return lambda k: (wired(re.compile(r"^video\Z")) if re.search("video", k, re.I)
                           else (wired(re.compile(r"^audio\Z")) if re.search("audio", k, re.I) else True))
     return lambda k: True
 
@@ -3163,7 +3169,7 @@ def _entries_by_kind(catalogs):
     resolution goes out) from lists alone, so a kind given as anything else is
     not read."""
     by_kind = {}
-    for kind in ("chat", "image", "video", "audio", "model3d"):
+    for kind in ("chat", "decision", "image", "video", "audio", "model3d"):
         bucket = (catalogs or {}).get(kind)
         mapping = {}
         for m in bucket if isinstance(bucket, list) else []:
@@ -3171,6 +3177,20 @@ def _entries_by_kind(catalogs):
                 mapping.setdefault(str(m["id"]), []).append(m)
         by_kind[kind] = mapping
     return by_kind
+
+
+def _listed(node, by_kind):
+    """(kind, model id, rows) of the model that a node runs. A Decide model can also be listed
+    under chat, where the run finds it too (chat_nodes.decide_limits)."""
+    kind, model_id = PRICE_KIND.get(_ntype(node)), _fields(node).get("model")
+    if isinstance(model_id, str):
+        model_id = current_model(_ntype(node), model_id)
+    if not kind or not model_id:
+        return kind, model_id, None
+    entries = by_kind[kind].get(str(model_id))
+    if kind == "decision" and not entries and str(model_id) in by_kind["chat"]:
+        kind, entries = "chat", by_kind["chat"][str(model_id)]
+    return kind, model_id, entries
 
 
 _LISTED_TWICE = "the catalog lists this model more than once, with different entries"
@@ -3280,11 +3300,7 @@ def _pricing_row(kind, model_id, model):
 
 def node_unit_usd(node, catalogs=None, graph=None):
     """USD for one execution, or None when the node is free or unpriceable."""
-    kind = PRICE_KIND.get(_ntype(node))
-    if not kind:
-        return None
-    model_id = _fields(node).get("model")
-    entries = _entries_by_kind(catalogs).get(kind, {}).get(str(model_id)) if model_id else None
+    kind, model_id, entries = _listed(node, _entries_by_kind(catalogs))
     if not entries:
         return None
     usd, _guesses = _price_entries(node, kind, model_id, entries, _Wiring(graph))
@@ -3296,10 +3312,10 @@ def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Option
     """Sum a graph's per-run forecast.
 
     ``catalogs`` is ``{"chat": [...], "image": [...], "video": [...], "audio": [...],
-    "model3d": [...]}`` — the same arrays ``/api/v1/*-models`` return, or the
-    opt-in ``Workflow(catalog=...)`` blob. Never fetched here. A kind given as
+    "model3d": [...], "decision": [...]}`` — the same arrays ``/api/v1/*-models`` return,
+    or the opt-in ``Workflow(catalog=...)`` blob. Never fetched here. A kind given as
     anything but a list is not read, as the runner does not read it: its nodes
-    are unpriced.
+    are unpriced. A Decide model may also be in the chat list.
 
     ``strict=True``: a guessed node is not priced; it counts as unpriced and adds
     nothing to ``usd`` (for servers that hold a stranger's money against the
@@ -3318,11 +3334,9 @@ def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Option
     items = []
     for node in _nodes(graph):
         ntype = _ntype(node)
-        kind = PRICE_KIND.get(ntype)
+        kind, model_id, entries = _listed(node, maps)
         if not kind:
             continue   # free/local node
-        model_id = _fields(node).get("model")
-        entries = maps.get(kind, {}).get(str(model_id)) if model_id else None
         model = entries[0] if entries else None
         if model is not None:
             u, guesses = _price_entries(node, kind, model_id, entries, wiring)

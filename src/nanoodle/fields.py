@@ -70,18 +70,16 @@ def indented_json(value, indent=""):
 
 
 def json_text(value):
-    """Compact JSON, as JavaScript writes it: whole numbers without .0, media as its URL."""
-    def plain(v):
-        if isinstance(v, MediaRef):
-            return v.url
-        if isinstance(v, dict):
-            return {js_string(k): plain(x) for k, x in v.items()}
-        if isinstance(v, (list, tuple)):
-            return [plain(x) for x in v]
-        if isinstance(v, float):
-            return tidy_number(v) if math.isfinite(v) else None
-        return v
-    text = json.dumps(plain(value), separators=(",", ":"), ensure_ascii=False)
+    """Compact JSON, as JavaScript's JSON.stringify(value) writes it, also its numbers. Media is its URL."""
+    if isinstance(value, MediaRef):
+        value = value.url
+    if isinstance(value, dict):
+        return "{%s}" % ",".join("%s:%s" % (json_text(js_string(k)), json_text(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return "[%s]" % ",".join(map(json_text, value))
+    if isinstance(value, float):
+        return js_string(value) if math.isfinite(value) else "null"
+    text = json.dumps(value, ensure_ascii=False)
     # Half a surrogate pair, which a model can answer with, has no UTF-8 form: it stays an escape.
     return text if text.isascii() else re.sub("[\ud800-\udfff]", lambda m: "\\u%04x" % ord(m[0]), text)
 

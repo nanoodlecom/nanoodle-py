@@ -6,11 +6,24 @@
 - **The Lettering step runs.** `lettering` cuts words from cloth or from a wired picture and sews them onto cloth or another picture. It is free and local, and needs the extra `render3d` and Chromium like `render3d`. Its pictures are the editor's, because the editor's own module draws them.
 - **An image input can hold a Texture maker recipe in place of a picture.** Such a graph used to end with `missing-input`, for example one from a share link, which carries only the recipe. Now the step draws the picture when it runs. That is free, needs Chromium, and happens once for equal recipes in one run. A saved picture, `inputs` and a wire win over the recipe. `wf.inputs` and `inspect` show the recipe as the input's default, which is then a dict.
 - Settings have a new kind, `color`: six hexadecimal digits, with or without `#`.
+- **A video can be wired into an LLM step.** An `https` link goes out as it is, any other clip inline, up to about 4 MB. With `catalog`, a model that cannot watch video is refused before anything is paid.
+- `catalog` takes a sixth list, `decision`. A Decide step reads its picture limits there first, then under `chat`, and the estimate finds its price there. A text-only model in that list is refused before anything is paid.
 
 ### Changed
+- **Everything that a step returned is saved, not only its main output.** A run used to pay for four variations and keep one. The other pictures, the matte, cutout and maps that come with a video or 3D model, the layout and preview of `slice-3d`, the picture and scores of `decide` and the layer notes of `edit` are now in `extraOutputs`, and with `--save-step` in `stepFiles`. One that cannot be saved fails the run with `output-save-failed` and its link.
+- **The type of a hosted file is known once it was read.** `MediaRef.mime` of a 3D result is `None` until `bytes()` or `save()`. It used to be `model/gltf-binary` whatever the file was. `suggested_extension()` goes by the ending of the link until then.
+- An LLM step with a wired sound or clip is a guess in the estimate, because it is billed by its length. With `strict` it is `unpriced`.
 - A missing Chromium is reported in the same words for every step that needs it. A `render3d` that takes too long still ends with the code `timeout`. Its message is now "Render 3D exceeded the two-minute limit", and the download of the model counts too.
 
 ### Fixed
+- FBX, OBJ, STL, USDZ, 3MF and PLY models, AVIF, BMP and icon pictures, MKV clips and more kinds of sound are saved with their own ending instead of `.bin`, or `.glb` for a 3D model. Without a usable type from the server, the first bytes count, then the ending of the link.
+- An LLM step and a custom endpoint in chat mode are told the real format of a sound, also when its type is missing. The endpoint now gets a sound of any size.
+- A custom endpoint needs no prompt when a picture, sound or clip is wired into it. A wired address or mode of only spaces counts as empty, so the saved one is used.
+- A mesh wired to a 3D model that nobody knows is sent. `hyper3d/lowpoly` also builds from a prompt or a picture. Both were refused or lost the mesh.
+- The retired Decide model `perplexity/pplx-decider-v1.1-27b` is replaced by its successor `perplexity/pplx-decider-v1.2`, as in the editor.
+- More than 255 labels in a Decide step end with the code `invalid-setting`, as in JavaScript. The code was `invalid-input`.
+- Very small numbers in a text made from JSON, such as the cost in `decision`, are written as `0.000004`. They were `4e-06`.
+- A `render3d` video with a `transparent` background has soft edges on black. They were jagged.
 - `render3d` failed when `run()` was called on a thread with a running asyncio loop, as in a notebook.
 - Ctrl-C while the check before a run looked for Chromium ended with a traceback from Playwright. The report says `cancelled` now.
 - `render3d` left a folder named `org.chromium.Chromium.*` in the temporary folder when full Chromium was stopped with Ctrl-C.

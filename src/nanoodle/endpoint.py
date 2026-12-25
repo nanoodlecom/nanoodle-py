@@ -15,8 +15,8 @@ import re
 from urllib.parse import quote, unquote, urljoin
 
 from .errors import NanoodleError
-from .fields import indented_json
-from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type
+from .fields import indented_json, is_blank
+from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type, sniff_mime
 from .steps import as_dict, first_text
 from .transport import origin_of, same_origin
 from .unset import js_string
@@ -190,13 +190,13 @@ def _parse_route(s):
 
 
 def endpoint_resolve_target(node, inp):
-    """Authored URL stays put. A wired url/mode (often a Choice path) rides ``inp``."""
-    inp = inp or {}
+    """Authored URL stays put. A wired url/mode (often a Choice path) rides ``inp``; a blank one brings nothing."""
+    inp = {port: value for port, value in (inp or {}).items() if not is_blank(value)}
     fields = getattr(node, "fields", None) or {}
     has_field = "url" in fields
     field_url = fields.get("url") if has_field else ENDPOINT_DEF_URL
-    url_raw = inp.get("url") if inp.get("url") not in (None, "") else field_url
-    mode_raw = inp.get("mode") if inp.get("mode") not in (None, "") else fields.get("mode")
+    url_raw = inp.get("url", field_url)
+    mode_raw = inp.get("mode", fields.get("mode"))
     parsed_url = _parse_route(url_raw)
     parsed_mode = _parse_route(mode_raw)
     parsed_field = _parse_route(field_url)
@@ -464,7 +464,9 @@ def endpoint_parse_response(mode, resp, engine, address):
     if mode == "audio" and "json" not in ct.lower() and not is_page_type(mime):
         if not resp.body:
             raise _unusable("no audio in response — the endpoint returned no body")
-        mime = mime or "audio/mpeg"
+        if mime is None:
+            seen = sniff_mime(resp.body)
+            mime = seen if seen.startswith("audio/") else "audio/mpeg"
         return {"audio": MediaRef(make_data_url(resp.body, mime), mime=mime, fetcher=engine.fetch_media)}
     raw = resp.text().removeprefix("\ufeff")
     if not raw.strip():

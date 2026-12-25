@@ -683,6 +683,10 @@ class HostileAnswerTest(RunCase):
             error = self.fail_graph([step("d", "decide", model="m", question="ok?", mode=mode)])
             self.assertEqual(error.code, "empty-result")
 
+    def test_json_text_spells_numbers_as_javascript_does(self):
+        self.assertEqual(json_text([1.0, 0.000004, 1e-7, 1e21, 0.1, True, float("nan")]),
+                         "[1,0.000004,1e-7,1e+21,0.1,true,null]")
+
     def test_half_a_character_goes_on_to_an_endpoint(self):
         self.assertEqual(json_text({"a": "\ud83d é"}), '{"a":"\\ud83d é"}')
         sent = []

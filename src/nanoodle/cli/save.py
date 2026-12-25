@@ -9,6 +9,7 @@ import tempfile
 import threading
 
 from .. import MediaRef, NanoodleError
+from ..fields import wired_text
 from ..media import is_data_url
 from ..requirements import UPLOAD_FIELDS
 from ..result import main_port
@@ -53,22 +54,26 @@ def select_steps(graph, ids):
 
 
 def results_of(node, run):
-    """(port, filename suffix, value) of what a step leaves behind: its primary output first,
-    then the other extracted frames or a sprite's video. Wires and settings can change the ports."""
-    if not run or run.status not in ("done", "gated") or not run.out:
+    """(port, value) of everything a step returned, its main result first. The rules are in SPEC-report
+    "All results of a step". What a port holds as data is given as JSON text."""
+    out = run.out if run and run.status in ("done", "gated") else None
+    main = main_port(node, out) if out else None
+    if not out or out.get(main) is None:
         return
-    out = run.out
-    primary = main_port(node, out)
-    if out.get(primary) is None:
-        return
-    yield primary, "", out[primary]
-    if node.type == "sprite-stack-render" and out.get("video"):
-        yield "video", "_video", out["video"]
-    if node.type == "vframes":
-        frame = 2
-        while f"frame{frame}" in out:
-            yield f"frame{frame}", f"_frame{frame}", out[f"frame{frame}"]
-            frame += 1
+    yield main, out[main]
+    # Except for pick, the picture of a Decide step is only the one that it was asked about.
+    asked = node.type == "decide" and out["decision"]["mode"] != "pick"
+    for port, value in out.items():
+        if isinstance(value, MediaRef) and port != main and not (asked and port == "image"):
+            yield port, value
+    others = list(out.get("images") or [])
+    if out[main] in others:
+        others.remove(out[main])
+    for number, value in enumerate(others, 2):
+        yield "image%d" % number, value
+    for port in ("layout", "layers", "assets", "decision"):
+        if out.get(port):
+            yield port, wired_text(out[port])
 
 
 def place_file(part, out_dir, stem, ext, used, avoid=()):
@@ -139,15 +144,6 @@ def _file_text(text):
     return str(text).encode("utf-16", "surrogatepass").decode("utf-16", "replace").encode("utf-8")
 
 
-def _known_extension(value):
-    """The extension of a media value, or None when only its download can tell."""
-    try:
-        ext = value.suggested_extension()
-    except (NanoodleError, OSError, ValueError):
-        return None      # saving it reports the reason
-    return None if ext == "bin" and not value.mime else ext
-
-
 class ResultSaver(object):
     """Saves results under one folder and remembers what became of each.
 
@@ -162,54 +158,53 @@ class ResultSaver(object):
         self.out_dir = out_dir      # None: list the results, write nothing
         self.outputs = {}           # output key -> path
         self.frame_files = {}       # output key -> a path or None per frame
-        self.extras = {}            # node id -> {port: (value, path)} for a sprite's video
+        self.extras = {}            # node id -> {port: (value, path or None)} beside an output
         self.step_files = {}        # node id -> {port: path or None}
         self.errors = []
         self._paths = {}            # (node id, port) -> path or None: never download one twice
         self._used = set()
+        self.files = []             # (output, port, filename suffix, value): the media of the output steps
+        for output in wf.outputs:
+            for position, (port, value) in enumerate(results_of(wf.graph.node(output.node_id),
+                                                                result.nodes.get(output.node_id))):
+                if position and output.type != "vframes":
+                    self.extras.setdefault(output.node_id, {})[port] = (value, None)
+                if isinstance(value, MediaRef):
+                    self.files.append((output, port, "_" + port if position else "", value))
+        # The main results come first, so that the others cannot take the file name of one.
+        self.files.sort(key=lambda file: file[2] != "")
+
+    def lost(self, node_id, port):
+        """Whether saving it was tried and failed. Its link or text is in ``errors`` then."""
+        return self._paths.get((node_id, port), "") is None
 
     def save_outputs(self):
-        wanted = []                 # (is secondary, output, port, filename stem, value)
-        for output in self.wf.outputs:
-            node = self.wf.graph.node(output.node_id)
-            stem = _safe(output.key) or "output"
-            results = list(results_of(node, self.result.nodes.get(node.id)))
-            if not results or not isinstance(results[0][2], MediaRef):
-                continue
-            for position, (port, suffix, value) in enumerate(results):
-                wanted.append((position > 0, output, port, stem + suffix, value))
-                if suffix == "_video":
-                    self.extras[node.id] = {port: (value, None)}
         if self.out_dir is None:
             return
-        # Secondary files come last, so they cannot take the name another output prefers.
-        wanted.sort(key=lambda item: item[0])
-        extensions = [_known_extension(value) for *_, value in wanted]
-        reserved = {f"{stem}.{ext}".lower() for (*_, stem, _value), ext in zip(wanted, extensions) if ext}
-        framed = {output.key for secondary, output, *_ in wanted if secondary and output.type == "vframes"}
-        for (secondary, output, port, stem, value), ext in zip(wanted, extensions):
-            path = self._save(output.node_id, output.key, output.key, stem, value, ext, reserved)
+        framed = {output.key for output, _port, suffix, _value in self.files if suffix and output.type == "vframes"}
+        reserved = {f"{_safe(output.key)}{suffix}.{value.suggested_extension()}".lower()
+                    for output, _port, suffix, value in self.files}
+        for output, port, suffix, value in self.files:
+            path = self._save(output.node_id, output.key, output.key, suffix, value, reserved)
             self._paths[output.node_id, port] = path
-            if not secondary:
+            if not suffix:
                 self.outputs[output.key] = path
             if output.key in framed:
                 self.frame_files.setdefault(output.key, []).append(path)
-            elif secondary:
-                self.extras[output.node_id] = {port: (value, path)}
+            elif suffix:
+                self.extras[output.node_id][port] = (value, path)
 
     def save_steps(self, steps):
         for node in steps:
-            for port, suffix, value in results_of(node, self.result.nodes.get(node.id)):
+            for position, (port, value) in enumerate(results_of(node, self.result.nodes.get(node.id))):
                 if node.type in UPLOAD_FIELDS and value == "":
                     self._paths[node.id, port] = ""     # an optional file that was left out
                 if (node.id, port) not in self._paths:
-                    label = "step-" + node.id
-                    ext = _known_extension(value) if isinstance(value, MediaRef) else "txt"
-                    self._paths[node.id, port] = self._save(node.id, node.id, label + suffix, _safe(label) + suffix,
-                                                            value, ext)
+                    self._paths[node.id, port] = self._save(node.id, node.id, "step-" + node.id,
+                                                            "_" + port if position else "", value)
                 self.step_files.setdefault(node.id, {})[port] = self._paths[node.id, port]
 
-    def _save(self, node_id, name, label, stem, value, ext, avoid=()):
+    def _save(self, node_id, name, label, suffix, value, avoid=()):
         """Fetch first, then name the file: hosted media may reveal its type only in the response."""
         media = isinstance(value, MediaRef)
         try:
@@ -224,10 +219,12 @@ class ResultSaver(object):
                 else:
                     with open(part, "wb") as text:
                         text.write(_file_text(value))
-                return place_file(part, self.out_dir, stem, ext or value.suggested_extension(), self._used, avoid)
+                # A text beside the main result is always JSON.
+                ext = value.suggested_extension() if media else "json" if suffix else "txt"
+                return place_file(part, self.out_dir, _safe(label) + suffix, ext, self._used, avoid)
         except (NanoodleError, OSError, ValueError) as error:
             # The link can be signed, so it goes into the report and not into the message, which ends up in logs.
             self.errors.append({"node_id": node_id, "name": name, "code": "output-save-failed",
-                                "message": "could not save output %r — %s" % (label, error),
+                                "message": "could not save output %r — %s" % (label + suffix, error),
                                 **({"url": value.url} if media else {"text": str(value)})})
             return None

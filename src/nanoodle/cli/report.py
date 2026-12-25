@@ -125,22 +125,23 @@ def _node_entry(run):
     return entry
 
 
-def _media_entry(value, path):
-    """A saved file, or the link when there is none: it may have been paid for."""
+def _result_entry(value, path):
+    """Text as it is. Media as a saved file, or as the link when there is none: it may have been paid for."""
+    if not isinstance(value, MediaRef):
+        return value
     return {"url": None if path else value.url, "mime": value.mime, "file": path}
 
 
 def run_report(wf, result, saved, error):
     """``saved`` is the ResultSaver, ``error`` what made the run fail or None."""
-    outputs = {}
-    for output in wf.outputs:
-        value = result.outputs.get(output.key)
-        outputs[output.key] = (_media_entry(value, saved.outputs.get(output.key)) if isinstance(value, MediaRef)
-                               else value)
-    report = {"contract": CONTRACT, "outputs": outputs}
+    report = {"contract": CONTRACT, "outputs": {
+        output.key: _result_entry(result.outputs.get(output.key), saved.outputs.get(output.key))
+        for output in wf.outputs}}
     if saved.extras:
-        report["extraOutputs"] = {node_id: {port: _media_entry(value, path) for port, (value, path) in ports.items()}
-                                  for node_id, ports in saved.extras.items()}
+        report["extraOutputs"] = {
+            node_id: {port: None if saved.lost(node_id, port) else _result_entry(*result_and_path)
+                      for port, result_and_path in ports.items()}
+            for node_id, ports in saved.extras.items()}
     if saved.frame_files:
         report["frameFiles"] = saved.frame_files
     if saved.step_files:

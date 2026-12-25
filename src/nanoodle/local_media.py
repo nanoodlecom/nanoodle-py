@@ -24,7 +24,7 @@ from . import mp4cat, wav
 from .errors import NanoodleError
 from .fields import is_blank, number_of, round_half_up
 from .graph import MAX_FRAMES
-from .media import as_url, make_data_url, media_bytes, sniff_mime
+from .media import as_url, ext_for_mime, make_data_url, media_bytes, sniff_mime
 from .pictures import DepthShift, resize_crop_image, resize_plan   # noqa: F401 - resizing kept its old address
 
 
@@ -263,15 +263,12 @@ def h264_args(size=(1280, 720), fps=30, crf=18, preset=None, **run_args):
 
 # ---- files --------------------------------------------------------------------------
 
-_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
-               "audio/wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/flac": "flac",
-               "video/mp4": "mp4", "video/webm": "webm"}
-
-
 def _write_bytes(folder, name, data, url=""):
     """Write one input. The bytes decide the extension; the link only helps with unknown ones."""
     named = re.match(r"https?:[^?#]*\.([a-z0-9]{2,5})(?:[?#]|$)", as_url(url), re.I)
-    extension = _EXTENSIONS.get(sniff_mime(data)) or (named[1].lower() if named else "bin")
+    extension = ext_for_mime(sniff_mime(data))
+    if extension == "bin" and named:
+        extension = named[1].lower()
     path = os.path.join(folder, "%s.%s" % (name, extension))
     with open(path, "wb") as f:
         f.write(data)

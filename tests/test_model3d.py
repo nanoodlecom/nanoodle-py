@@ -93,7 +93,7 @@ class Model3dRunTest(MockedTest):
         mesh = result["Mesh"]
         self.assertIsInstance(mesh, MediaRef)
         self.assertEqual(mesh.url, "https://cdn/cup.glb")
-        self.assertEqual(mesh.mime, "model/gltf-binary")
+        self.assertEqual(mesh.suggested_extension(), "glb")
         self.assertAlmostEqual(result.cost_usd, 0.04)
         self.assertIn("requestId=3d-1", self.mock.requests_to("/api/video/status")[0].query)
 
@@ -167,7 +167,7 @@ class Model3dRunTest(MockedTest):
         ref = wf.run()["Mesh in"]
         self.assertIsInstance(ref, MediaRef)
         self.assertEqual(ref.url, "https://cdn/in.glb")
-        self.assertEqual(ref.mime, "model/gltf-binary")
+        self.assertEqual(ref.suggested_extension(), "glb")
         self.assertEqual(self.mock.requests, [])
 
         wf = self.wf_dict({"nodes": [

@@ -65,6 +65,20 @@ class MediaRefTest(unittest.TestCase):
         self.assertEqual(MediaRef("data:image/png;base64,AAA=").suggested_extension(), "png")
         self.assertEqual(MediaRef("https://x/y", mime="video/mp4").suggested_extension(), "mp4")
         self.assertEqual(MediaRef("https://x/y").suggested_extension(), "bin")
+        self.assertEqual(MediaRef("https://x/chair.FBX?sig=a.png").suggested_extension(), "fbx")
+
+    def test_a_file_without_a_usable_type_is_named_by_its_first_bytes_then_by_its_link(self):
+        glb = base64.b64encode(b"glTF\x02\x00\x00\x00").decode()
+        for stated in ("", "application/octet-stream", "text/plain"):
+            self.assertEqual(MediaRef("data:%s;base64,%s" % (stated, glb)).mime, "model/gltf-binary", stated)
+        for url, stated, data, mime in (("https://x/a.obj", "text/plain", b"v 0 0 0", "model/obj"),
+                                        ("https://x/a.obj", "", b"glTF", "model/gltf-binary"),
+                                        ("https://x/a.obj", "image/png", b"v 0 0 0", "image/png"),
+                                        ("https://x/a", "text/plain", b"v 0 0 0", "text/plain")):
+            ref = MediaRef(url, fetcher=lambda _url, reply=(data, stated): reply)
+            self.assertIsNone(ref.mime)     # nobody has read the file yet
+            ref.bytes()
+            self.assertEqual(ref.mime, mime)
 
 
 class MediaRefFetchTest(MockedTest):
@@ -103,6 +117,7 @@ class HelpersTest(unittest.TestCase):
             (b"\x00\x00\x00\x18ftypmp42data", "video/mp4"),
             (b"\x1a\x45\xdf\xa3webm", "video/webm"),
             (b"plain text here", "application/octet-stream"),
+            (b"BM is how this text begins", "application/octet-stream"),
         ]
         for data, mime in cases:
             self.assertEqual(sniff_mime(data), mime, data)

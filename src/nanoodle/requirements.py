@@ -20,7 +20,8 @@ from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT
 from .image_nodes import image_model_opts
 from .iodef import SETTING_SPECS
 from .lora import air_params, lora_params
-from .media import MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, is_data_url
+from .media import MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, check_inline_clip, is_data_url
+from .models import MESH_MODE_MODELS
 
 # Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
 MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
@@ -109,18 +110,27 @@ def _refuses_portrait(model_id, catalog):
 
 def _missing_model3d(node, ports, wired_fields, catalog):
     from .estimate import MODEL3D_IMAGE_DEFAULT, model3d_input_mods
-    mods = model3d_input_mods(node.fields.get("model") or MODEL3D_IMAGE_DEFAULT, catalog)
-    image = "image" in ports or bool(node.fields.get("image"))
-    prompt = "prompt" in wired_fields or not is_blank(node.fields.get("prompt"))
-    if mods.get("mesh"):
-        return None if "model" in ports else "Connect a model first."
-    if mods["image"] and any(EDIT_IMG_RE.match(p) for p in ports) and not image:
-        return "connect the first view to the image port before adding other views"
-    if (mods["image"] and image) or (mods["text"] and prompt):
+    model = node.fields.get("model") or MODEL3D_IMAGE_DEFAULT
+    takes = model3d_input_mods(model, catalog)
+    if takes["mesh"] is not False and "model" in ports:
         return None
-    if mods["image"] and mods["text"]:
+    asks_for_mesh = "modelOpts" not in wired_fields and image_model_opts(
+        node.fields.get("modelOpts")).get("input_mode") == "mesh"
+    if takes["mesh"] and (asks_for_mesh or model not in MESH_MODE_MODELS):
+        return "Connect a model first."
+    pictures = any(EDIT_IMG_RE.match(p) for p in ports)
+    if pictures and not takes["image"]:
+        raise NanoodleError("%s takes text only — remove the image wire, or pick a model that takes pictures" % model,
+                            code="unsupported-model-input")
+    image = takes["image"] and ("image" in ports or bool(node.fields.get("image")))
+    prompt = takes["text"] and ("prompt" in wired_fields or not is_blank(node.fields.get("prompt")))
+    if pictures and not image:
+        return "connect the first view to the image port before adding other views"
+    if image or prompt:
+        return None
+    if takes["image"] and takes["text"]:
         return "Add a prompt or connect an image first."
-    return "Connect an image first." if mods["image"] else "Add a prompt first."
+    return "Connect an image first." if takes["image"] else "Add a prompt first."
 
 
 def _missing_text(node, wired_fields):
@@ -257,16 +267,12 @@ def _check_model_input(node, ports, catalog):
         refused = "takes no portrait — remove the image wire, or pick a model that animates one"
     elif node.type == "vedit" and "image" in ports and "image" not in (video_input_mods(catalog, model) or ["image"]):
         refused = "takes no character image — remove the image wire, or pick a model that does"
-    elif node.type == "model3d" and any(EDIT_IMG_RE.match(port) for port in ports):
-        from .estimate import MODEL3D_IMAGE_DEFAULT, model3d_input_mods
-        takes = model3d_input_mods(model or MODEL3D_IMAGE_DEFAULT, catalog)
-        if not takes["image"] and not takes["mesh"]:
-            refused = "takes text only — remove the image wire, or pick a model that takes pictures"
     if refused:
         raise NanoodleError("%s %s" % (model, refused), code="unsupported-model-input")
     images = images if node.type == "llm" else int(node.type == "vision")
-    audio = node.type == "llm" and "audio" in ports
-    for wired, capability, what in ((images, "vision", "see images"), (audio, "audio_input", "hear audio")):
+    clips = ports if node.type == "llm" else ()
+    for wired, capability, what in ((images, "vision", "see images"), ("audio" in clips, "audio_input", "hear audio"),
+                                    ("video" in clips, "video_input", "watch video")):
         if wired and not chat_model_can(catalog, model, capability):
             raise NanoodleError("%s can't %s — pick a model that can, or unwire the input" % (model, what),
                                 code="unsupported-model-input")
@@ -288,8 +294,9 @@ def _check_held_media(node, ports, media, wired_fields):
                   and not is_blank(audio_params(node).get("audio_url")))
         if not linked:
             refuse("source audio is too large to inline (~4 MB send limit) — use a shorter clip")
-    if node.type == "llm" and len(sound) > MEDIA_INLINE_MAX:
-        refuse("audio clip is too large to inline (~4 MB send limit) — use a shorter clip")
+    for port in ("audio", "video") if node.type == "llm" else ():
+        if held(port):
+            check_inline_clip(held(port), port)
     if node.type == "transcribe" and ";base64," in sound[:200].lower() and len(sound) > TRANSCRIBE_MAX_BYTES / 3 * 4 + 200:
         refuse("this clip is too big to transcribe directly (~3.5 MB max) — use a shorter clip")
     if node.type == "inpaint":      # other steps make a picture smaller; this one has to fit its mask

@@ -7,7 +7,6 @@ notice when it was wired in.
 """
 
 import json
-import os
 import re
 import urllib.parse
 
@@ -16,7 +15,8 @@ from .errors import NanoodleError
 from .fields import number_of
 from .graph import EDIT_IMG_RE, REF_PORT_RE
 from .lora import lora_params
-from .media import MEDIA_INLINE_MAX, MODEL_FILE_MIMES, as_url
+from .media import MEDIA_INLINE_MAX, as_url
+from .models import MESH_MODE_MODELS
 from .requirements import lipsync_needs_portrait
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, media_ports, model_of, prompt_of, text_field
 from .unset import is_unset
@@ -167,16 +167,11 @@ def _asset_outputs(engine, assets, primary_url, media_kind):
     out = {"assets": json.dumps(assets, separators=(",", ":"), ensure_ascii=False)}
     taken = set()
 
-    def media_ref(a):
-        path = re.split(r"[?#]", a["url"], maxsplit=1)[0]
-        mime = MODEL_FILE_MIMES.get(os.path.splitext(path)[1].lower()) if a["kind"] == "model3d" else None
-        return engine._media_ref(a["url"], mime=mime)
-
     def claim(role, test):
         for a in assets:
             if id(a) not in taken and test(a):
                 taken.add(id(a))
-                out[role] = media_ref(a)
+                out[role] = engine._media_ref(a["url"])
                 return
 
     def has(a, word):
@@ -193,7 +188,7 @@ def _asset_outputs(engine, assets, primary_url, media_kind):
             if a["kind"] != "model3d" or id(a) in taken or a["url"] == primary_url:
                 continue
             taken.add(id(a))
-            out["model%d" % n] = media_ref(a)
+            out["model%d" % n] = engine._media_ref(a["url"])
             n += 1
     elif media_kind == "video":
         claim("matte", lambda a: a["kind"] == "video" and has(a, "matte"))
@@ -244,13 +239,13 @@ def _wait(engine, node, run_id):
         if status not in DONE:
             continue
         if kind == "model3d":
-            url, port, mime = _model3d_status_url(answer, model_of(node)), "model", "model/gltf-binary"
+            url, port = _model3d_status_url(answer, model_of(node)), "model"
         else:
             output = as_dict(as_dict(answer.get("data")).get("output") or answer.get("output"))
-            url, port, mime = _video_status_url(output), "video", None
+            url, port = _video_status_url(output), "video"
         if not url:
             raise NanoodleError("completed but no %s url" % port, code="empty-result")
-        return {port: engine._media_ref(url, mime=mime),
+        return {port: engine._media_ref(url),
                 **_asset_outputs(engine, _parse_status_assets(answer), url, kind)}
 
 
@@ -491,11 +486,13 @@ def run_model3d(engine, node, inp, on_cost):
         prompt = ""
     wired, drop_opts = {}, ()
     if inp.get("model"):
-        if takes["mesh"]:
-            wired["model_url"] = as_url(inp["model"]).strip()
-        else:
+        if takes["mesh"] is False:      # None: nobody knows, so the mesh goes out
             engine.input_dropped(node, "This model generates from scratch — the model wire stays, "
                                        "but this run ignores it.")
+        else:
+            wired["model_url"] = as_url(inp["model"]).strip()
+            if node.fields["model"] in MESH_MODE_MODELS:
+                wired["input_mode"] = "mesh"
     image = takes["image"] and as_url(inp.get("image") or node.fields.get("image"))
     views = media_ports(inp, EDIT_IMG_RE) if image and "model_url" not in wired else []
     if len(views) > 1 and (several := _view_images(engine, node, views)):
