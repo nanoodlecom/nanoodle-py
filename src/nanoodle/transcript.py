@@ -5,7 +5,7 @@ import math
 import re
 
 from .errors import NanoodleError
-from .fields import json_text, round_half_up, text_of, wired_text
+from .fields import json_text, round_half_up, wired_text
 from .steps import as_dict
 from .unset import js_parse_float, js_string, js_trim, js_truthy
 
@@ -16,7 +16,8 @@ _JOB_KEYS = ("cost", "paymentSource", "isApiRequest", "fileName", "fileSize", "c
 
 
 def output_of(node):
-    return js_trim(text_of(node.fields.get("output"), "node %s: output" % node.id) or "") or "text"
+    saved = node.fields.get("output")
+    return "text" if saved is None else js_trim(js_string(saved)) or "text"
 
 
 def transcript_source(audio, url):

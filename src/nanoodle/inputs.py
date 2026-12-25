@@ -205,7 +205,7 @@ def tidy_fields(node, wires):
             node.fields[field] = current_model(node.type, text) if kind == "model" else text
         elif kind in _READERS:
             node.fields[field] = _READERS[kind][0](value)
-        elif isinstance(value, str):    # a file
+        elif kind in MEDIA_KINDS and isinstance(value, str):
             node.fields[field] = js_trim(value)
 
 

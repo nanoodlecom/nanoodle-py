@@ -378,6 +378,11 @@ class ValuesTest(RunCase):
                 self.run_graph([llm("a", temperature=stored)])
                 self.assertEqual(self.http.bodies[0]["temperature"], sent)
 
+    def test_a_stored_setting_goes_out_as_it_is_written(self):
+        self.http.answer = lambda _prompt: HttpResponse(400, {}, b"stop here")
+        self.fail_graph([step("i", "image", model="m", prompt="p", size=" 1k ")])
+        self.assertEqual(self.http.bodies[0]["size"], " 1k ", "only the link of a file is trimmed")
+
     def test_a_wired_number_that_cannot_be_read_is_an_error(self):
         nodes, links = [step("t", "text", text="abc"), llm("a")], [link("t", "text", "a", "temperature")]
         error = self.fail_graph(nodes, links)

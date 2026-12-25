@@ -141,6 +141,10 @@ class LinkTest(unittest.TestCase):
     def bodies(self, path=SUBMIT):
         return [body for asked, _headers, body in self.calls if asked == path]
 
+    def test_an_empty_output_is_the_text(self):
+        for output in (None, " ", []):
+            self.assertEqual(self.run_step({SUBMIT: [reply({"text": "hello"})]}, output=output), "hello", output)
+
     def test_a_refused_link_is_uploaded_once_without_the_key_at_the_files_host(self):
         sound = HttpResponse(200, {"content-type": "audio/webm;codecs=opus"}, b"\1\2\3")
         said = {"text": "hello", "words": [{"start": 0, "end": 1, "text": "hello", "speaker": "a"}]}
