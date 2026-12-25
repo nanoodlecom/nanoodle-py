@@ -75,8 +75,9 @@ def resolve_inputs(graph, specs, unlisted, inputs):
 
 # Input step -> port of the next step, without its number -> the steps that need no small file there: they send
 # something else than the file, or have a limit of their own. For avatars check_avatar_sounds looks.
-_CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsync")},
-                  "vupload": {"video": ("trimvideo", "extractaudio", "vframes", "vlettering")}}
+_CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsync", "game")},
+                  "vupload": {"video": ("trimvideo", "extractaudio", "vframes", "vlettering"), "vid": ("game",)},
+                  "mupload": {"mesh": ("game", "build3d")}}
 
 
 def _has_to_fit(graph, spec, wires):

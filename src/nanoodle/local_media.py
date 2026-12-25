@@ -27,6 +27,7 @@ from .fields import is_blank, number_of, round_half_up
 from .graph import MAX_FRAMES
 from .media import as_url, ext_for_mime, make_data_url, media_bytes, sniff_mime
 from .pictures import DepthShift, resize_crop_image, resize_plan   # noqa: F401 - resizing kept its old address
+from .unset import js_parse_float, js_string
 
 
 # ---- children must not outlive this interpreter -----------------------------
@@ -734,6 +735,43 @@ def _spaced_frames(path, folder, count, gap, from_end, ra):
     numbers = [bisect.bisect_left(ticks, round_half_up((clock + seconds) / tick), 0, len(ticks) - 1)
                for seconds in times]
     return frames + _save_frames(path, folder, numbers, ra)
+
+
+STILLS = 16
+
+
+def video_stills(url, cancel_check=None, deadline=None):
+    """What a video shows, for a model that writes a program with it: its size as a viewer sees it, its seconds,
+    whether it has a sound, and up to 16 pictures, each from the middle of its share of the clip."""
+    ra = _run_args(cancel_check, deadline)
+    with work_folder() as folder:
+        path = _write_input(folder, "video", url)
+        found = _ffprobe(["-show_entries", "stream=codec_type,width,height,duration:stream_disposition=attached_pic:"
+                                           "format=duration"], path, **ra)
+        streams = found.get("streams") or []
+        picture = next((stream for stream in streams if stream.get("codec_type") == "video"
+                        and not (stream.get("disposition") or {}).get("attached_pic")), None)
+        if picture is None:
+            raise _failed("the file has no picture track")
+        lengths = [js_parse_float(value) for value in (picture.get("duration"), found.get("format", {}).get("duration"))]
+        seconds = min((length for length in lengths if length > 0), default=math.inf)
+        if math.isinf(seconds):
+            raise _failed("video has no readable duration")
+        _ffmpeg(["-i", path, "-map", "0:V:0", "-vf",
+                 "fps=%d/%s:round=near,scale=480:480:force_original_aspect_ratio=decrease:force_divisible_by=2"
+                 % (STILLS, js_string(seconds)), "-frames:v", str(STILLS), "-pix_fmt", "yuvj420p", "-q:v", "4",
+                 "-start_number", "0", os.path.join(folder, "still-%d.jpg")], **ra)
+        paths = [os.path.join(folder, "still-%d.jpg" % i) for i in range(STILLS)]
+        stills = [_data_url_from_file(still, "image/jpeg") for still in paths
+                  if os.path.exists(still) and os.path.getsize(still)]
+        if not stills:
+            raise _failed("no picture could be read from the video")
+        still = _ffprobe(["-select_streams", "v:0", "-show_entries", "stream=width,height"], paths[0], **ra)["streams"][0]
+    width, height = picture["width"], picture["height"]
+    if (width - height) * (still["width"] - still["height"]) < 0:
+        width, height = height, width       # a phone stores an upright clip lying down
+    return {"width": width, "height": height, "seconds": round_half_up(seconds * 100) / 100,
+            "sound": any(stream.get("codec_type") == "audio" for stream in streams), "stills": stills}
 
 
 def _last_by_length(path, ra):

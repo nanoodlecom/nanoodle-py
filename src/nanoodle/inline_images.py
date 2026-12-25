@@ -236,6 +236,17 @@ def _equal_share(lengths, room):
     return math.inf if room >= 0 else room
 
 
+def tell_fitted(engine, node, what, before, after):
+    """Say that a picture went out smaller than it was. ``before`` is None when it did not."""
+    if before is None:
+        return
+    if before == after:
+        engine.note(node, "%s compressed to fit the ~4 MB send limit, still %d×%d" % (what, *after))
+    else:
+        engine.sent_changed(node, "image-resized", "%s made smaller to fit the ~4 MB send limit: %d×%d instead "
+                                                   "of %d×%d" % (what, *after, *before))
+
+
 def send_pictures(engine, node, given, beside, send, refused=lambda cause: None):
     """Send a request with pictures in it, as the step's model takes them, and return what ``send(urls)`` does.
 
@@ -271,13 +282,7 @@ def send_pictures(engine, node, given, beside, send, refused=lambda cause: None)
             raise
         raise refused(error) or (error if isinstance(error, _Unreadable) else together) from None
     for (_url, what), (_fitted, before, after) in zip(pictures, fitted):
-        if before is None:
-            continue
-        if before == after:
-            engine.note(node, "%s compressed to fit the ~4 MB send limit, still %d×%d" % (what, *after))
-        else:
-            engine.sent_changed(node, "image-resized", "%s made smaller to fit the ~4 MB send limit: %d×%d instead "
-                                                       "of %d×%d" % (what, *after, *before))
+        tell_fitted(engine, node, what, before, after)
     return send([url for url, _before, _after in fitted])
 
 

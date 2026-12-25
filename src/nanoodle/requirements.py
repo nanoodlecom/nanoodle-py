@@ -16,7 +16,7 @@ from .decide import check_decide_images, decide_mode, decide_question_for
 from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of
-from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, SOUND_PORT_RE, VID_PORT_RE,
+from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, MAKER_TYPES, NODE_TYPES, SOUND_PORT_RE, VID_PORT_RE,
                     optional_node)
 from .image_nodes import asked_variations, image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
@@ -63,6 +63,9 @@ _MEDIA = {
 # type -> the message when its prompt is empty. Edit has more to look at.
 _NO_PROMPT = {
     "llm": "no prompt",
+    "game": "no game idea — describe the game to build, or the change to make",
+    "draw2d": "nothing to draw — describe the drawing, or the change to make",
+    "build3d": "nothing to build — describe the 3D model, or the change to make",
     "image": "no prompt",
     "tvideo": "no prompt",
     "inpaint": "no prompt — say what to paint into the masked area",
@@ -393,7 +396,10 @@ def _check_model_input(node, ports, lists, catalog):
     if node.type == "decide":
         check_decide_images(images, decide_limits(catalog, model))
         return
-    images = images if node.type == "llm" else int(node.type == "vision")
+    if node.type in MAKER_TYPES:
+        images = sum(1 for port in ports if EDIT_IMG_RE.match(port))
+    elif node.type != "llm":
+        images = int(node.type == "vision")
     clips = ports if node.type == "llm" else ()
     for wired, capability, what in ((images, "vision", "see images"), ("audio" in clips, "audio_input", "hear audio"),
                                     ("video" in clips, "video_input", "watch video")):
@@ -496,7 +502,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
 H264, CHROMIUM = "h264", "chromium"
 _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("ffmpeg",),
           "vframes": ("ffmpeg", "ffprobe"), "trimvideo": ("ffmpeg", "ffprobe", H264),
-          "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,)}
+          "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,), "draw2d": (CHROMIUM,), "build3d": (CHROMIUM,)}
 # type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.
 _ONE_PICTURE = re.compile(r"^image$")
 _DRAWS = {"resize": _ONE_PICTURE, "mask": _ONE_PICTURE, "qr": _ONE_PICTURE,
@@ -535,6 +541,8 @@ def _own_tools(node, ports, wired_fields):
         return (CHROMIUM, "ffmpeg", H264, *(("ffprobe",) if "video" in ports else ()))
     if node.type == "qr":
         return () if "look" in wired_fields or fields.get("look") == "plain" else (CHROMIUM,)
+    if node.type == "game":
+        return (CHROMIUM, *(("ffmpeg", "ffprobe") if any(VID_PORT_RE.match(port) for port in ports) else ()))
     if node.type == "upload":       # a Texture maker recipe has to be drawn
         return (CHROMIUM,) if "image" not in wired_fields and isinstance(fields.get("image"), dict) else ()
     if node.type == "decide":       # pictures are made smaller for the decision model

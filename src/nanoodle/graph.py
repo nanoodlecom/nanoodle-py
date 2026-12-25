@@ -26,6 +26,7 @@ REF_PORT_RE = re.compile(r"^ref\d*$")        # reference pictures of the video s
 REF_VIDEO_PORT_RE = re.compile(r"^refvideo\d*$")
 REF_AUDIO_PORT_RE = re.compile(r"^refaudio\d*$")
 VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)$")   # model3d: further views after image
+MESH_PORT_RE = re.compile(r"^mesh\d*$")      # a game's 3D models: `model` is the chat model
 MAX_FRAMES = 48
 _FRAME_PORT_INDEX = {"frame%d" % i: i for i in range(1, MAX_FRAMES + 1)}
 
@@ -65,6 +66,14 @@ NODE_TYPES = {
     "join":       {"title": "Join",             "outputs": [("text", "text")], "static": ["a", "b"]},
     "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video"],
                    "dynamic": [IMG_PORT_RE], "network": True},
+    # 🎮 Steps in which a chat model writes a program and repairs it (makers.py). The first output of a game is
+    # one web page. image, image2, …: pictures to use, or for the other two what it should look like.
+    "game":       {"title": "Game",             "outputs": [("game", "game"), ("image", "image"), ("map", "image"), ("cast", "image"), ("report", "text")],
+                   "static": ["game", "audio"], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
+    "draw2d":     {"title": "Draw 2D",          "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"), ("report", "text")],
+                   "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
+    "build3d":    {"title": "Build 3D",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
+                   "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
     "image":      {"title": "Image",            "outputs": [("image", "image")],
                    "extra_source_ports": ("images",), "network": True},
     "edit":       {"title": "Edit",             "outputs": [("image", "image")],
@@ -144,6 +153,9 @@ NODE_TYPES = {
     "comment":    {"title": "Comment",          "outputs": [], "note": True},
 }
 
+# The steps in which a chat model writes a program. They run two browsers as well.
+MAKER_TYPES = ("game", "draw2d", "build3d")
+
 # Field overrides consumed by the SDK runners. Keep their wireability independent
 # of stored values and modes: for example a Choice can set a downstream model.
 _LORA_FIELDS = ("loras", "loraUrl", "loraStrength")
@@ -151,6 +163,7 @@ _IMAGE_FIELDS = ("model", "prompt", "size", "seed", "modelOpts", "customCivitaiA
                  "negativePrompt", *_LORA_FIELDS)
 _VIDEO_FIELDS = ("model", "prompt", "size", "resolution", "aspect", "duration", "fps", "num_samples", "modelOpts")
 _AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
+_MAKER_FIELDS = ("model", "prompt", "rounds", "reasoningEffort")
 _WIRE_FIELDS = {
     "text": ("text",),
     "upload": ("image", "optional"),
@@ -161,6 +174,7 @@ _WIRE_FIELDS = {
     "join": ("sep",),
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
+    **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
     "edit": _IMAGE_FIELDS,
     "inpaint": _IMAGE_FIELDS,

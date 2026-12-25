@@ -61,7 +61,7 @@ def _browser(pw):
 
 
 def on_own_thread(work, stopped=lambda: False):
-    """What ``work`` returns, or None once ``stopped()``. Playwright does not start on a thread that runs an
+    """What ``work`` returns, or None when ``stopped()`` came first. Playwright does not start on a thread that runs an
     asyncio loop, and in a notebook the caller's does."""
     made = Future()
 
@@ -73,11 +73,12 @@ def on_own_thread(work, stopped=lambda: False):
     # A daemon, because Playwright cannot be interrupted while it waits for a browser to start.
     threading.Thread(target=run, daemon=True).start()
     try:
-        while not stopped():
-            if wait([made], 0.05).done:
-                return made.result()
+        while not stopped() and not wait([made], 0.05).done:
+            pass
     finally:
         wait([made], 2)
+    if made.done() and not (stopped() and made.exception()):
+        return made.result()
 
 
 def require_browser():
@@ -224,10 +225,10 @@ class _Page(object):
         return self._answers.pop()
 
 
-def _process_of(browser):
-    """The id of the browser's main process. None when the browser runs in a sandbox that has ids of its own."""
-    found = browser.new_browser_cdp_session().send("SystemInfo.getProcessInfo")["processInfo"]
-    pid = parent = next(process["id"] for process in found if process["type"] == "browser")
+def main_process(answer):
+    """The id of the browser's main process, from its answer to SystemInfo.getProcessInfo. None when the
+    browser runs in a sandbox that has ids of its own."""
+    pid = parent = next(process["id"] for process in answer["processInfo"] if process["type"] == "browser")
     if sys.platform == "linux":
         try:
             while parent not in (0, os.getpid()):
@@ -235,6 +236,20 @@ def _process_of(browser):
         except OSError:
             return None
     return pid if parent else None
+
+
+def end_at_once(browser, pid):
+    """A graceful end waits for the page that is at work, which can take seconds or for ever."""
+    if pid and browser.is_connected():
+        with contextlib.suppress(OSError):
+            os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+
+
+def temp_in(folder):
+    """The environment for a Chromium that keeps its temporary files in ``folder``. Chrome makes a folder for its
+    lock among them and leaves it there when it is killed, so it goes with ``folder``. With a longer path Chrome
+    does not start: a socket's has 107 characters at most on Linux and 103 on macOS."""
+    return {"TMPDIR": folder} if len(folder + "/org.chromium.Chromium.XXXXXX/SingletonSocket") <= 103 else {}
 
 
 @contextlib.contextmanager
@@ -248,10 +263,6 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
         cancel_check()
         return max(0, int((deadline - time.monotonic()) * 1000)) + 1
 
-    # Chrome makes a folder for its lock in the temporary folder, and leaves it there when it is killed. In
-    # the step's own it goes too. With a longer path Chrome does not start: a socket's has 107 characters at
-    # most on Linux and 103 on macOS.
-    fits = len(temp + "/org.chromium.Chromium.XXXXXX/SingletonSocket") <= 103
     with browser_in_use(), _playwright() as pw:
         from playwright.sync_api import Error as BrowserError
         try:
@@ -261,10 +272,10 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
             # start gets a second more. A limit that has passed by then ends the step at the next left_ms().
             browser = pw.chromium.launch(
                 executable_path=_browser(pw), headless=True, timeout=left_ms() + 1000,
-                env={**os.environ, "TMPDIR": temp} if fits else None,
+                env={**os.environ, **temp_in(temp)},
                 args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--no-proxy-server",
                       "--host-resolver-rules=MAP * ~NOTFOUND" + (", EXCLUDE 127.0.0.1" if server else "")])
-            pid = _process_of(browser)
+            pid = main_process(browser.new_browser_cdp_session().send("SystemInfo.getProcessInfo"))
             try:
                 context = browser.new_context(service_workers="block")
                 if server is None:
@@ -276,10 +287,7 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
                     page.locator("#" + name).set_input_files(path, timeout=left_ms())
                 yield opened
             except BaseException:
-                # A graceful end waits for the drawing that is under way, which can take seconds.
-                if pid and browser.is_connected():
-                    with contextlib.suppress(OSError):
-                        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+                end_at_once(browser, pid)
                 raise
             finally:
                 browser.close()

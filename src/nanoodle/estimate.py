@@ -50,6 +50,7 @@ from .area_price import block_price, block_tariffs, held_size, megapixel_price
 from .catalog import MODEL3D_IMAGE_DEFAULT, catalog_item, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
+from .fields import is_blank
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Node, is_input_port
 from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views
@@ -64,7 +65,8 @@ from .video_reference import (REF_KEYS, video_entry, video_hears, video_job_opts
 
 # Billable node type → catalog kind. A type absent here is free and local.
 PRICE_KIND = {
-    "llm": "chat", "vision": "chat", "decide": "decision", "decide-branch": "decision",
+    "llm": "chat", "vision": "chat", "game": "chat", "draw2d": "chat", "build3d": "chat",
+    "decide": "decision", "decide-branch": "decision",
     "image": "image", "edit": "image", "inpaint": "image",
     "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",
     "music": "audio", "remix": "audio", "tts": "audio", "transcribe": "audio",
@@ -74,7 +76,10 @@ PRICE_KIND = {
 
 # Fallback assumptions when a run's real quantity isn't knowable up front.
 EST = {"llmInTokens": 1000, "llmOutTokens": 500, "ttsChars": 600,
-       "audioSeconds": 30, "sttMinutes": 1, "videoFps": 30}
+       "audioSeconds": 30, "sttMinutes": 1, "videoFps": 30,
+       # Measured on finished games, drawings and 3D models: what one build takes, and one repair or look at it.
+       "gameIn": 2000, "gameOut": 35000, "gameRepairIn": 25000, "gameRepairOut": 10000,
+       "craftIn": 1500, "craftOut": 7000, "craftLookIn": 12000, "craftLookOut": 2500}
 
 # Public catalog rates for these ids are a fraction of the pre-charge 402 quote
 # (or only a minimum). The quote table replaces them until the catalog publishes
@@ -2755,6 +2760,20 @@ def _node_unit_usd(node, m, wiring):
         if u is None:
             return None
         return u * (2 if ntype == "decide" and decide_mode(f) == "pick" else 1)
+    if ntype == "game":
+        _guess("a game takes as many tokens and repairs as its model needs")
+        build = is_blank(f.get("game")) and not wiring.feeds(node, "game")
+        repair = is_blank(f.get("rounds")) or js_number(f["rounds"]) != 0
+        return chat_unit_usd(pricing, build * EST["gameIn"] + repair * EST["gameRepairIn"],
+                             build * EST["gameOut"] + repair * EST["gameRepairOut"])
+    if ntype in ("draw2d", "build3d"):
+        _guess("a drawing or a 3D model takes as many tokens as its model needs")
+        build = not wiring.feeds(node, "drawing" if ntype == "draw2d" else "mesh")
+        look = not build or is_blank(f.get("rounds")) or js_number(f["rounds"]) != 0
+        # At its own effort a model wrote about six times as much as at a low one.
+        more = 1 if is_unset(f.get("reasoningEffort")) or f["reasoningEffort"] == "low" else 6
+        return chat_unit_usd(pricing, build * EST["craftIn"] + look * EST["craftLookIn"],
+                             more * (build * EST["craftOut"] + look * EST["craftLookOut"]))
     if kind == "chat":
         if ntype == "llm" and wiring.ports(node, _CLIP_RE):
             _guess("a sound or a clip is billed by its length, which is not known")
