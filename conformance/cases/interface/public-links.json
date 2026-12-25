@@ -363,7 +363,11 @@
         {"id": "n30", "type": "vupload", "fields": {"video": "", "url": "https://db.internal/a.mp4", "onError": "skip"}},
         {"id": "n31", "type": "vupload", "fields": {"video": "", "url": "https://pc.home/a.mp4", "onError": "skip"}},
         {"id": "n32", "type": "vupload", "fields": {"video": "", "url": "https://box.corp/a.mp4", "onError": "skip"}},
-        {"id": "n33", "type": "vupload", "fields": {"video": "", "url": "https://router.home.arpa/a.mp4", "onError": "skip"}}
+        {"id": "n33", "type": "vupload", "fields": {"video": "", "url": "https://router.home.arpa/a.mp4", "onError": "skip"}},
+        {"id": "n34", "type": "vupload", "fields": {"video": "", "url": "https://localhost../a.mp4", "onError": "skip"}},
+        {"id": "n35", "type": "vupload", "fields": {"video": "", "url": "https://127.0.0.1../a.mp4", "onError": "skip"}},
+        {"id": "n36", "type": "vupload", "fields": {"video": "", "url": "https://0x7f.1../a.mp4", "onError": "skip"}},
+        {"id": "n37", "type": "vupload", "fields": {"video": "", "url": "https://[fec0::1]/a.mp4", "onError": "skip"}}
       ],
       "links": []
     },
@@ -540,6 +544,26 @@
         },
         {
           "nodeId": "n33",
+          "code": "invalid-input",
+          "message": {"$contains": "Only your own computer or network can open this link. Use a public one."}
+        },
+        {
+          "nodeId": "n34",
+          "code": "invalid-input",
+          "message": {"$contains": "Only your own computer or network can open this link. Use a public one."}
+        },
+        {
+          "nodeId": "n35",
+          "code": "invalid-input",
+          "message": {"$contains": "Only your own computer or network can open this link. Use a public one."}
+        },
+        {
+          "nodeId": "n36",
+          "code": "invalid-input",
+          "message": {"$contains": "Only your own computer or network can open this link. Use a public one."}
+        },
+        {
+          "nodeId": "n37",
           "code": "invalid-input",
           "message": {"$contains": "Only your own computer or network can open this link. Use a public one."}
         }
@@ -740,7 +764,11 @@
         {"id": "extractaudio", "type": "extractaudio", "fields": {}},
         {"id": "vframes", "type": "vframes", "fields": {}},
         {"id": "combine", "type": "combine", "fields": {}},
-        {"id": "soundtrack", "type": "soundtrack", "fields": {}}
+        {"id": "soundtrack", "type": "soundtrack", "fields": {}},
+        {"id": "mask", "type": "mask", "fields": {}},
+        {"id": "mixaudio", "type": "mixaudio", "fields": {}},
+        {"id": "trimvideo", "type": "trimvideo", "fields": {"start": 1}},
+        {"id": "stack", "type": "sprite-stack-render", "fields": {}}
       ],
       "links": [
         {"from": {"node": "image", "port": "image"}, "to": {"node": "resize", "port": "image"}},
@@ -752,7 +780,11 @@
         {"from": {"node": "video", "port": "video"}, "to": {"node": "combine", "port": "clip1"}},
         {"from": {"node": "video", "port": "video"}, "to": {"node": "combine", "port": "clip2"}},
         {"from": {"node": "video", "port": "video"}, "to": {"node": "soundtrack", "port": "video"}},
-        {"from": {"node": "audio", "port": "audio"}, "to": {"node": "soundtrack", "port": "audio"}}
+        {"from": {"node": "audio", "port": "audio"}, "to": {"node": "soundtrack", "port": "audio"}},
+        {"from": {"node": "image", "port": "image"}, "to": {"node": "mask", "port": "image"}},
+        {"from": {"node": "audio", "port": "audio"}, "to": {"node": "mixaudio", "port": "audio"}},
+        {"from": {"node": "video", "port": "video"}, "to": {"node": "trimvideo", "port": "video"}},
+        {"from": {"node": "image", "port": "image"}, "to": {"node": "stack", "port": "sheet"}}
       ]
     },
     "routes": [{"origin": "other", "path": ".", "record": false, "text": "<html>log in</html>", "headers": {"content-type": "text/html"}}],
@@ -761,11 +793,15 @@
       "errors": [
         {"nodeId": "resize", "code": "download"},
         {"nodeId": "composite", "code": "download"},
+        {"nodeId": "mask", "code": "download"},
+        {"nodeId": "stack", "code": "download"},
         {"nodeId": "trim", "code": "download"},
+        {"nodeId": "mixaudio", "code": "download"},
         {"nodeId": "extractaudio", "code": "download"},
         {"nodeId": "vframes", "code": "download"},
         {"nodeId": "combine", "code": "download"},
-        {"nodeId": "soundtrack", "code": "download"}
+        {"nodeId": "soundtrack", "code": "download"},
+        {"nodeId": "trimvideo", "code": "download"}
       ],
       "runError": "download"
     }
@@ -786,7 +822,11 @@
         {"id": "extractaudio", "type": "extractaudio", "fields": {}},
         {"id": "vframes", "type": "vframes", "fields": {}},
         {"id": "combine", "type": "combine", "fields": {}},
-        {"id": "soundtrack", "type": "soundtrack", "fields": {}}
+        {"id": "soundtrack", "type": "soundtrack", "fields": {}},
+        {"id": "mask", "type": "mask", "fields": {}},
+        {"id": "mixaudio", "type": "mixaudio", "fields": {}},
+        {"id": "trimvideo", "type": "trimvideo", "fields": {"start": 1}},
+        {"id": "stack", "type": "sprite-stack-render", "fields": {}}
       ],
       "links": [
         {"from": {"node": "image", "port": "image"}, "to": {"node": "resize", "port": "image"}},
@@ -798,7 +838,11 @@
         {"from": {"node": "video", "port": "video"}, "to": {"node": "combine", "port": "clip1"}},
         {"from": {"node": "video", "port": "video"}, "to": {"node": "combine", "port": "clip2"}},
         {"from": {"node": "video", "port": "video"}, "to": {"node": "soundtrack", "port": "video"}},
-        {"from": {"node": "audio", "port": "audio"}, "to": {"node": "soundtrack", "port": "audio"}}
+        {"from": {"node": "audio", "port": "audio"}, "to": {"node": "soundtrack", "port": "audio"}},
+        {"from": {"node": "image", "port": "image"}, "to": {"node": "mask", "port": "image"}},
+        {"from": {"node": "audio", "port": "audio"}, "to": {"node": "mixaudio", "port": "audio"}},
+        {"from": {"node": "video", "port": "video"}, "to": {"node": "trimvideo", "port": "video"}},
+        {"from": {"node": "image", "port": "image"}, "to": {"node": "stack", "port": "sheet"}}
       ]
     },
     "routes": [{"origin": "other", "path": ".", "record": false, "text": "", "headers": {"content-type": "video/mp4"}}],
@@ -807,11 +851,15 @@
       "errors": [
         {"nodeId": "resize", "code": "download"},
         {"nodeId": "composite", "code": "download"},
+        {"nodeId": "mask", "code": "download"},
+        {"nodeId": "stack", "code": "download"},
         {"nodeId": "trim", "code": "download"},
+        {"nodeId": "mixaudio", "code": "download"},
         {"nodeId": "extractaudio", "code": "download"},
         {"nodeId": "vframes", "code": "download"},
         {"nodeId": "combine", "code": "download"},
-        {"nodeId": "soundtrack", "code": "download"}
+        {"nodeId": "soundtrack", "code": "download"},
+        {"nodeId": "trimvideo", "code": "download"}
       ],
       "runError": "download"
     }

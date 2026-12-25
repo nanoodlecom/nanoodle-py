@@ -49,12 +49,13 @@ The page sends these requests, all POST:
 | `alive` | — | 204. At most one a second. At each tenth of the film it is `alive?percent=30` |
 | `clip?fps=30` | — | 200 and the clip from its start as raw pictures of the size in `clip`, `I420` with limited range, one after the other at this even rate. Sides may be odd: the color planes are rounded up. The page reads as it draws, and closes the request when it has enough: stop reading the clip then. It may ask again. After the last picture it goes on with that one |
 | `sound` | the wired song, cut and faded: 48000 Hz, 32-bit floats, left and right in turn | 204. Once, before the first picture |
-| `film?width=1280&height=720&fps=30` | one picture, RGBA, 4 × width × height bytes | 204, and only when ffmpeg has taken it, so that pictures do not pile up |
+| `film?width=1280&height=720&fps=30&picture=0` | one picture, counted from 0: RGBA, 4 × width × height bytes | 204, and only when ffmpeg has taken it, so that pictures do not pile up |
 
 - Answer a POST only when its `Origin` is this server's own `http://127.0.0.1:PORT`, and with 404 otherwise. Any other website that is open on the computer could send one.
 - Requests overlap: the clip is still on its way while pictures and signs of life arrive.
 - Each request is a sign of life. Stop when none came for two minutes. While a picture is not taken, or does not come, the page is silent.
 - Pictures come in order, one request at a time. The film ends with the job, not with a request.
+- On a busy computer Chromium now and then drops a request before its body is out. Then the page sends the same picture once more. Go on after the bytes that ffmpeg has already, also when they are all of them, and take nothing more from the request that broke off.
 - The sound of the clip never passes through the page. It is up to the executor.
 - `film.mjs` slows down much without a graphics chip. `vlettering.mjs` replaces two pieces of its shader by faster ones with the same result. When the website changes those pieces, a test in nanoodle-js fails.
 

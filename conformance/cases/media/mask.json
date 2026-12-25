@@ -1788,5 +1788,43 @@
       },
       "errors": [{"nodeId": "b", "code": "invalid-setting"}]
     }
+  },
+  {
+    "name": "sixteen-bits",
+    "note": "a sample of 16 bits keeps its high byte, as in a browser. 0x02ff is 2, which is below 1 %",
+    "apiKey": null,
+    "assets": {"pic": {"base64": "iVBORw0KGgoAAAANSUhEUgAAAAYAAAABEAQAAAAHUMs4AAAAG0lEQVR4nGP4/5/pPxA3AHH9//9A6v+//yAAAOGkE3OIyfPxAAAAAElFTkSuQmCC"}},
+    "graph": {
+      "nodes": [
+        {"id": "a", "type": "upload", "fields": {"image": "{{data:pic}}"}},
+        {"id": "m", "type": "mask", "name": "Out", "fields": {"level": 1}}
+      ],
+      "links": [{"from": {"node": "a", "port": "image"}, "to": {"node": "m", "port": "image"}}]
+    },
+    "expect": {
+      "outputs": {
+        "Out": {
+          "$media": "image/png",
+          "width": 6,
+          "height": 1,
+          "pixels": [[0, 0, "#000000ff", 0], [1, 0, "#000000ff", 0], [2, 0, "#000000ff", 0], [3, 0, "#ffffffff", 0], [4, 0, "#ffffffff", 0], [5, 0, "#ffffffff", 0]]
+        }
+      }
+    }
+  },
+  {
+    "name": "plain-bmp",
+    "note": "the fourth byte of a 32-bit BMP with the usual short header means nothing, so the picture is solid, as in a browser",
+    "requires": ["ffmpeg"],
+    "apiKey": null,
+    "assets": {"pic": {"base64": "Qk0+AAAAAAAAADYAAAAoAAAAAgAAAAEAAAABACAAAAAAAAgAAAATCwAAEwsAAAAAAAAAAAAAChQegCgyPP8=", "mime": "image/bmp"}},
+    "graph": {
+      "nodes": [
+        {"id": "a", "type": "upload", "fields": {"image": "{{data:pic}}"}},
+        {"id": "m", "type": "mask", "name": "Out", "fields": {}}
+      ],
+      "links": [{"from": {"node": "a", "port": "image"}, "to": {"node": "m", "port": "image"}}]
+    },
+    "expect": {"exit": 1, "errors": [{"nodeId": "m", "code": "media-failed"}]}
   }
 ]

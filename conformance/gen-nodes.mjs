@@ -71,7 +71,7 @@ const REQUIRED = {
 // Programs a step cannot do without, whatever its input. Other local steps need ffmpeg only for some formats.
 const NEEDS = {
   vframes: ["ffmpeg"], extractaudio: ["ffmpeg"], soundtrack: ["ffmpeg"], mixaudio: ["ffmpeg"], trimvideo: ["ffmpeg"], depthshift: ["ffmpeg"],
-  render3d: ["chrome"], lettering: ["chrome"], vlettering: ["chrome", "ffmpeg"],
+  render3d: ["chrome"], game: ["chrome"], draw2d: ["chrome"], build3d: ["chrome"], lettering: ["chrome"], vlettering: ["chrome", "ffmpeg"],
 };
 
 // The same, but only in one case.

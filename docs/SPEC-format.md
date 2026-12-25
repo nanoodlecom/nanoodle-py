@@ -88,14 +88,7 @@ The link is read as a browser reads an address (the WHATWG URL standard), after 
 | Problem | Message |
 | --- | --- |
 | It is no complete address, or does not start with `https:` | `Use a full link that starts with https://.` |
-| Only your own computer or network can open it | `Only your own computer or network can open this link. Use a public one.` |
-
-These hosts belong to your own computer or network. One dot at the end of the host does not count.
-
-- IPv4 addresses in 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12 and 192.168.0.0/16
-- IPv6 addresses that, in their shortest spelling, start with `::`, `fc`, `fd`, `fe8`, `fe9`, `fea` or `feb`
-- names without a dot, such as `localhost` and `nas`
-- names that end in `.localhost`, `.local`, `.internal`, `.lan`, `.home`, `.corp` or `.home.arpa`
+| Only [your own computer or network](SPEC-engine.md#links-to-this-computer-or-its-network) can open it | `Only your own computer or network can open this link. Use a public one.` |
 
 The [step hands the link on](SPEC-engine.md#files-from-links) in the browser's spelling. `url` is no input and no setting, and takes no wire. These rules are for `url` only: `image`, `audio` and `video` still take any `http(s)` address.
 
@@ -221,6 +214,9 @@ These call NanoGPT and can cost money. Except for `model3d` and `cleanvoice`, ea
 | Type | Title | Input ports | Output ports | Fields | Needs |
 | --- | --- | --- | --- | --- | --- |
 | `llm` | LLM | img1…, audio, video | text | model, prompt, system, temperature, maxTokens, format, reasoningEffort, showThinking | prompt |
+| `game` | Game | image, image2…, mesh, mesh2…, vid1, vid2…, audio, game | game, image, map, cast, report | model, prompt, rounds, reasoningEffort, game | prompt, [Chromium](SPEC-engine.md#programs-that-local-steps-need) |
+| `draw2d` | Draw 2D | image, image2…, drawing | image, sheet, layout, report | model, prompt, rounds, reasoningEffort | prompt, [Chromium](SPEC-engine.md#programs-that-local-steps-need) |
+| `build3d` | Build 3D | image, image2…, mesh | model, image, sheet, report | model, prompt, rounds, reasoningEffort | prompt, [Chromium](SPEC-engine.md#programs-that-local-steps-need) |
 | `vision` | Vision | image | text | model, q | image |
 | `decide` | Decide | text, img1… | text, image, yes, no, decision | model, mode, question, options, levels, gate, branch | see [Decide](SPEC-engine.md#decide) |
 | `image` | Image | — | image, images | model, prompt, size, variations, seed, sel, aspect, negativePrompt, steps, guidance, promptExpansion, customCivitaiAir, loraUrl, loraStrength, loras, modelOpts | prompt |

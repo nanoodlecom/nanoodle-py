@@ -94,12 +94,12 @@ const CASE_KEYS = ["name", "note", "command", "graph", "graphFile", "graphText",
   "maxConcurrency", "pollIntervalMs", "catalog", "saveSteps", "apiKey", "baseUrl", "args", "argv", "env", "assets", "routes",
   "requires", "hide", "programs", "interrupt", "ignoreHangup", "stdio", "killAfterMs", "serial", "slow", "again", "expect"];
 const ROUTE_KEYS = ["note", "path", "method", "origin", "match", "body", "header", "times", "holdFor", "delayMs", "hang", "reset", "status", "headers",
-  "json", "text", "base64", "asset", "redirect", "slice", "truncate", "stall", "drip", "record"];
+  "json", "text", "base64", "asset", "redirect", "slice", "truncate", "stall", "drip", "record", "turns", "say", "reasoning", "cost", "stream", "events"];
 const EXPECT_KEYS = ["exit", "stdout", "stdoutText", "stderr", "clean", "statuses", "nodes", "outputs", "outputKeys", "costUsd", "costTolerance", "costExact",
   "errors", "runError", "refused", "gated", "promptTrims", "warnings", "report", "files", "requests", "ordered", "requestCount", "forbidden",
   "maxInFlight", "connections", "noCredentialsAtOther", "outside", "allowUnrouted", "elapsedMs"];
 const REQUEST_KEYS = ["note", "method", "path", "origin", "headers", "auth", "body", "bodyExact", "bodyText", "form", "times"];
-const ASSET_KEYS = ["png", "wav", "mp4", "bytes", "text", "repeat", "json", "base64", "fixture", "ffmpeg", "ext", "mime"];
+const ASSET_KEYS = ["png", "wav", "mp4", "bytes", "text", "repeat", "json", "base64", "fixture", "swap", "ffmpeg", "ext", "mime"];
 const INTERRUPT_KEYS = ["requests", "file", "delayMs", "signal"];
 const STDIO_KEYS = ["stdout", "stderr"], FULL_DEVICE = "/dev/full";
 // Expectations that need a report. Without one they would pass unseen.
@@ -126,6 +126,7 @@ export function checkCase(c) {
     if (r.match) regex(r.match, `routes[${i}].match`);
     if ("body" in r) bad.push(...checkMatcher(r.body, `routes[${i}].body`));
     if (r.asset && !c.assets?.[r.asset]) bad.push(`routes[${i}]: no asset "${r.asset}"`);
+    for (const turn of r.turns ?? []) if (typeof turn !== "string") keys(turn, ROUTE_KEYS, `routes[${i}].turns`);
   }
   for (const step of [c.interrupt ?? []].flat()) keys(step, INTERRUPT_KEYS, "interrupt");
   if (c.stdio && keys(c.stdio, STDIO_KEYS, "stdio")) {
@@ -145,7 +146,7 @@ export function checkCase(c) {
     if (e.ordered && typeof r.times === "object") bad.push(`${at}: a times range needs an unordered list`);
   }
   for (const k of ["nodes", "outputs", "report", "stderr", "stdoutText", "runError", "errors", "files"]) if (k in e) bad.push(...checkMatcher(e[k], `expect.${k}`));
-  for (const m of JSON.stringify(c).matchAll(/\{\{(data|b64|file):([^}]*)\}\}/g)) if (!c.assets?.[m[2]]) bad.push(`no asset "${m[2]}" for ${m[0]}`);
+  for (const m of JSON.stringify(c).matchAll(/\{\{(data|b64|file|text):([^}]*)\}\}/g)) if (!c.assets?.[m[2]]) bad.push(`no asset "${m[2]}" for ${m[0]}`);
   return bad;
 }
 
@@ -238,7 +239,13 @@ async function makeAsset(a, name, casePath, text) {
   else if (a.text != null) { bytes = Buffer.from(text(a.text).repeat(a.repeat ?? 1)); mime ??= "text/plain"; }
   else if ("json" in a) { bytes = Buffer.from(JSON.stringify(text(a.json))); mime ??= "application/json"; }
   else if (a.base64 != null) bytes = Buffer.from(a.base64, "base64");
-  else if (a.fixture) { bytes = await readFile(resolve(dirname(casePath), a.fixture)); ext ??= a.fixture.split(".").at(-1); }
+  else if (a.fixture) {
+    bytes = await readFile(resolve(dirname(casePath), a.fixture)); ext ??= a.fixture.split(".").at(-1);
+    for (const [old, now] of Object.entries(a.swap ?? {})) {
+      if (!bytes.includes(old)) throw new Error(`asset "${name}": ${a.fixture} does not hold ${old}`);
+      bytes = Buffer.from(bytes.toString().replace(old, () => now));
+    }
+  }
   else throw new Error(`asset "${name}" has no content`);
   mime ??= sniff(bytes) || Object.keys(EXT).find((k) => EXT[k] === ext) || "application/octet-stream";
   return { bytes, mime, ext: ext ?? EXT[mime] ?? "bin" };
@@ -254,6 +261,7 @@ function expander(vars, assets, dir) {
     if (!a) return all;
     if (kind === "data") return `data:${a.mime};base64,${a.bytes.toString("base64")}`;
     if (kind === "b64") return a.bytes.toString("base64");
+    if (kind === "text") return a.bytes.toString();
     return kind === "file" ? join(dir, `${ref}.${a.ext}`) : all;
   };
   const go = (v) => typeof v === "string" ? v.replace(/\{\{([\w-]+(?::[^{}]+)?)\}\}/g, token)

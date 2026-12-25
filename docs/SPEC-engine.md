@@ -1,6 +1,6 @@
 # How a run works
 
-The JavaScript, Python and Rust executors run a workflow in the same way: the same requests, step statuses, outputs, cost and error codes. This page says what that way is. The [conformance kit](../conformance/README.md) checks it with more than 1,800 cases. The [known differences](SPEC-report.md#known-differences) are listed in one place.
+The JavaScript, Python and Rust executors run a workflow in the same way: the same requests, step statuses, outputs, cost and error codes. This page says what that way is. The [conformance kit](../conformance/README.md) checks it with more than 2,500 cases. The [known differences](SPEC-report.md#known-differences) are listed in one place.
 
 Three rules come before all others:
 
@@ -22,7 +22,7 @@ Lists in the report follow the graph, not the clock. The order is topological: a
 
 ## Checks before a run
 
-These stop the run with exit code 1, no request and a cost of 0. When one step is to blame, the error has its id.
+These stop the run with exit code 1, no request and a cost of 0. When one step is to blame, the error has its id. A run with several of these problems tells one of them. Which one is up to the executor.
 
 | Problem | Code |
 | --- | --- |
@@ -36,6 +36,7 @@ These stop the run with exit code 1, no request and a cost of 0. When one step i
 | Required text or media that is neither wired, saved nor supplied | `missing-input` |
 | A song model that needs [lyrics](#sound), and there are none | `missing-input` |
 | A [`url`](SPEC-format.md#public-links) of an Image, Audio or Video input that is no full `https` link, or that only your own computer or network can open | `invalid-input` |
+| A picture, sound, video or 3D file saved as a data URL without any content | `invalid-input` |
 | A picture that is [known](#pictures-that-are-known-before-the-run) to have no see-through parts for a `mask` that goes by transparency, or to be too small for a [`qr`](#qr-codes) | `media-failed` |
 | Words for `lettering` that are [too many](#lettering-and-texture-maker-recipes), or a text that is too long for a [`qr`](#qr-codes) | `invalid-input` |
 | Words for `vlettering` that all [start after the film ends](#video-lettering) | `invalid-input` |
@@ -124,7 +125,7 @@ The input ports of a step have no saved value, so `join.a` gets the empty text o
 | Waiting for a transcription job | 30 minutes | library option | `timeout` |
 | Waiting for a video job | see [known differences](SPEC-report.md#known-differences) | library option | `timeout` |
 
-`0` means no limit. The nearest limit counts. A step's own clock starts when the step gets its turn.
+`0` means no limit. The nearest limit counts. A step's own clock starts when the step gets its turn. The time to open its wired files counts.
 
 A limit ends the waiting, not the work at the provider. What was sent may still be billed. Its job id stays in the report as `runId`.
 
@@ -180,14 +181,14 @@ All paths are relative to the base URL, `https://nano-gpt.com` by default.
 
 | Steps | Request |
 | --- | --- |
-| `llm`, `vision` | `POST /api/v1/chat/completions` |
+| `llm`, `vision`, `game`, `draw2d`, `build3d` | `POST /api/v1/chat/completions` |
 | `decide` | `POST /api/v1/decisions` |
 | `image`, `edit`, `inpaint` | `POST /v1/images/generations` |
 | `tvideo`, `ivideo`, `vedit`, `lipsync`, `model3d` | `POST /api/generate-video`, then `GET /api/video/status` |
 | `music`, `remix`, `tts`, `cleanvoice` | `POST /api/v1/audio/speech`, then `GET /api/tts/status` when the answer is a job |
 | `transcribe` | `POST /api/v1/audio/transcriptions`, then `POST /api/transcribe/status` when the answer is a job |
 
-Each carries `Authorization: Bearer KEY`, `x-api-key: KEY` and a `User-Agent` such as `nanoodle-js/0.18.0`, `nanoodle-py/0.11.0` or `nanoodle-rs/0.5.0`. The download of a finished result carries `Authorization` without `x-api-key`.
+Each carries `Authorization: Bearer KEY`, `x-api-key: KEY` and a `User-Agent` such as `nanoodle-js/0.19.0`, `nanoodle-py/0.11.0` or `nanoodle-rs/0.5.0`. The download of a finished result carries `Authorization` without `x-api-key`.
 
 Spaces and line breaks around the key and the base URL are removed. A key with a control character or a character outside ASCII is refused with `auth`, and a base URL that is not `http` or `https` with `invalid-setting`. Both happen before the run, and the value is not printed. Half of a surrogate pair in a text goes out as an escape such as `\ud83d`.
 
@@ -268,7 +269,7 @@ A content link is fetched with the key, and only once: the file that came is als
    - text: `report`
 5. Without a mesh, the first file that is left is the 3D file.
 
-- A web page is no file. JSON is one only when `output_modalities` has `json` or there is no catalog entry: otherwise it is what a server says when it has no file.
+- A web page is no file, and no report either. JSON is one only when `output_modalities` has `json` or there is no catalog entry: otherwise it is what a server says when it has no file.
 - A file that cannot be read goes by steps 4 and 5, so that the output it was for is known to be [lost](#results-that-are-lost).
 - The mesh itself is not opened. When its content link answers with the file, and that is a picture, it counts as a file with the label `result`. A file in the lists with the link of the mesh is that mesh.
 - When only videos and sounds are left, the step fails with `empty-result`.
@@ -298,15 +299,15 @@ A result can be paid for and finished, and its link can still lead nowhere. What
 - A link of the provider whose path ends in `/content`, with a `sig` and a time in `expires` (seconds since 1970) that is still ahead, is a finished file that opens by itself. It is the result as it stands, also when a redirect leads to it: it is not fetched to find out, and never with the key. Paths with `/images/` in them are excepted.
 - Other API addresses in an answer are never fetched. The step fails with `download`.
 - Hosted files in your graph are fetched without the key.
-- A download follows up to 20 redirects, to other hosts too. When it starts at a public host and leads to one of [your own computer or network](SPEC-format.md#public-links), it stops there with `download`, and that host is not asked. At the 21st redirect it is `download` too. The same address may come more than once. A link that starts at your own computer or network may lead anywhere. In a browser the browser follows the redirects.
+- A download follows up to 20 redirects, to other hosts too. When it starts at a public host and leads to one of [your own computer or network](#links-to-this-computer-or-its-network), it stops there with `download`, and that host is not asked. At the 21st redirect it is `download` too. The same address may come more than once. A link that starts at your own computer or network may lead anywhere. In a browser the browser follows the redirects.
 
 ### Size
 
-A request body holds about 4.4 MiB, and an audio file to transcribe 3.5 MiB. A picture that is too large is made smaller. Anything else over the limit is refused with `body-too-large` before it is sent, with a message that names the step that helps: Trim video or Trim audio. A clip given to an input step is refused before the run when it is over the limit, unless nothing in the graph is a paid step or it only feeds steps that make something new of it: `trim`, `mixaudio` (any of its ports), `vlettering` and `lipsync` for a sound, `trimvideo`, `extractaudio`, `vframes` and `vlettering` for a video. A hosted sound that has to be uploaded is not downloaded further than its limit. Results have no size limit.
+A request body holds about 4.4 MiB, and an audio file to transcribe 3.5 MiB. A picture that is too large is made smaller. Anything else over the limit is refused with `body-too-large` before it is sent, with a message that names the step that helps: Trim video or Trim audio. A clip or a 3D file given to an input step is refused before the run when it is over the limit, unless nothing in the graph is a paid step or it only feeds steps that make something new of it or never send it: `trim`, `mixaudio` (any of its ports), `vlettering`, `lipsync` and `game` for a sound, `trimvideo`, `extractaudio`, `vframes`, `vlettering` and `game` for a video, `game` and `build3d` for a 3D file. A hosted sound that has to be uploaded is not downloaded further than its limit. Results have no size limit.
 
 The pictures of a request go out as they are when each of their data URLs has at most 4,482,662 characters (the limit less 128 KiB for the rest of the request) and the whole request is within the limit. Otherwise they are made smaller. Links are never touched.
 
-**The room.** It is 4,482,662 characters, less what goes out inline beside the pictures: the clip of `vedit`, the reference clips and all sounds of a video step, the sound and the clip of `llm`, a mesh for `model3d`, and the mask of `inpaint` beside a picture that was redrawn. The texts of `llm` and `vision` count too, in bytes as they stand in the JSON. Those can be whole documents.
+**The room.** It is 4,482,662 characters, less what goes out inline beside the pictures: the clip of `vedit`, the reference clips and all sounds of a video step, the sound and the clip of `llm`, a mesh for `model3d`, and the mask of `inpaint` beside a picture that was redrawn. The prompt counts too, in bytes as it stands in the JSON, and so does the system prompt of an `llm`. Those can be whole documents.
 
 **The share of each picture.** Several pictures get equal shares of the room: the pictures of `edit` and `llm`, all the pictures of a video step (the first, the last, the character, the keyframe, the references that it sends, the presenter and the guest), the views of `model3d`. A picture that needs less than an equal share stays as it is, and leaves the rest to the others. For example, with room for 4,400,000 characters and pictures of 400,000, 5,000,000 and 6,000,000, the first stays and each of the others gets 2,000,000. Every picture is made from its original, never from a version that was already made smaller.
 
@@ -380,19 +381,26 @@ A length, size, shape, frame rate, number of samples or token limit is empty whe
 
 ### Links to this computer or its network
 
-These are `http` and `https` links whose host is `localhost`, `127.0.0.1`, `::1`, a private IPv4 address or a `.local` name, once a URL parser has read it: `http://2130706433/` is `127.0.0.1` too. NanoGPT cannot open one. And whoever writes one chooses what is read on the user's own network, and may get to see it. So it matters where the link comes from:
+These are `http` and `https` links whose host is one of these, once a URL parser has read it, so `http://2130706433/` is `127.0.0.1` too, and without dots at its end:
+
+- an IPv4 address in 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12 or 192.168.0.0/16, also when it is written as IPv6 (`::ffff:192.168.1.10`);
+- another IPv6 address that starts with `::` in its shortest spelling, such as `::1`, or one in fc00::/7, fe80::/10 or fec0::/10;
+- a name without a dot, such as `localhost` or `nas`, or one that ends in `.localhost`, `.local`, `.lan`, `.internal`, `.home`, `.corp` or `.home.arpa`.
+
+Only the text of the host counts. No name is looked up. NanoGPT cannot open such a link. And whoever writes one chooses what is read on the user's own network, and may get to see it. So it matters where the link comes from:
 
 | The link comes from | A step at the provider | Another custom endpoint | A local step |
 | --- | --- | --- | --- |
 | An `upload`, `aupload`, `vupload` or `mupload` step of the graph that holds exactly this link, or the saved `url` of a `transcribe` or `cleanvoice` step | gets the file | gets the link | opens it |
-| A [custom endpoint](#custom-endpoints) that is itself on this computer or its network | gets the file | gets the file | opens it |
+| A [custom endpoint](#custom-endpoints) that is itself on this computer or its network and returned it as its picture, clip or sound | gets the file | gets the file | opens it |
 | Any other custom endpoint | fails with `download` | gets the link as text | fails with `download` |
-| Anything else, such as a text or a model | fails with `download` | gets the link | opens it |
+| Anything else, such as a text, a model or the `text` of an endpoint from the second row | fails with `download` | gets the link | opens it |
 
 - An endpoint is on this computer or its network when the address that the step asks is such a link, also when `url` or `mode` came by wire.
-- A link that other steps passed on, such as a `join` or a `decide`, keeps the rule of the endpoint that it came from. When there are several, it has to be exactly a link that one of those on this network returned.
-- An `https` link in the `url` of `transcribe` or `cleanvoice` counts like one on its port `audio`, saved or by wire. With another kind of link the step is refused as [described there](#sound).
+- A link that other steps passed on, such as a `join` or a `decide`, keeps the rule of the endpoint that it came from. When there are several, it has to be exactly a link that one of those on this network returned as a file.
+- An `https` link in the `url` of `transcribe`, or a web link in that of `cleanvoice`, counts like one on its port `audio`, saved or by wire. With another kind of link the step is refused as [described there](#sound). So is `cleanvoice` with a file that came from a local link.
 - When an answer of the provider names such a link for a file of a 3D job, the file is not opened to see what it is, and a report behind one is left out with the warning `download`.
+- [No download](#redirects-and-keys) follows a redirect from any other address to one of these. A file that a step only looks into, which is the picture for `matchSource` and a file or report of a 3D job, then counts as one that cannot be read.
 - Where the table says that a step fails, nothing is opened, and the step at the provider is not paid for.
 - Saving an output opens its link, whoever returned it. That file stays on this computer.
 - An endpoint in `chat` mode gets the bytes of a sound and not its link. So with a link from the third row it fails with `download` before it is asked.
@@ -414,7 +422,7 @@ A step keeps these settings for every model. The row of its model in the [catalo
 | `guidance` | `guidance_scale` | the same | a number, held to that range. 0 is a value. |
 | `promptExpansion` | `enable_prompt_expansion` | `true` or an object | `true` or `false`. A word that is neither yes nor no is blank. |
 
-A blank `aspect` goes out as the first one in the list, unless `modelOpts` has an `aspect_ratio`. A chosen one wins over that copy. The last four are left out when blank, and also when `modelOpts`, a LoRA or an AIR model has already set that key. A size always goes out: as it was saved when nothing lists the sizes.
+A blank `aspect` goes out as the first one in the list, unless `modelOpts` has an `aspect_ratio`. A chosen one wins over that copy. One that is not in the list gives way to it when the list has it. The last four are left out when blank, and also when `modelOpts`, a LoRA or an AIR model has already set that key. A size always goes out: as it was saved when nothing lists the sizes.
 
 **Video** (`tvideo`, `ivideo`, `vedit` and `lipsync`). The keys are in `supported_parameters.parameters`. The first one that the row has is used in the request too.
 
@@ -463,7 +471,7 @@ A blank `aspect` goes out as the first one in the list, unless `modelOpts` has a
 - The list is what `options` has as `value`, as text, without blank ones, or else the values in `enum`. Without either, a parameter with a `min` below its `max` lists `min`, `min + step` and so on up to `max`, rounded to three decimals. A missing `step` is 1.
 - A value in the list goes out: a saved number as a number, text in the spelling of the list. Spaces around it do not count, and `3.0` is `3`.
 - Any other value is replaced by the default. If the default is `auto`, pixels such as `1536x1024` become the listed ratio of exactly that shape, when there is one.
-- If the default is missing or not in the list, the listed shape closest to the value is taken: for the shapes a and b, each width ÷ height, the one with the smallest |ln(a ÷ b)|. `square`, `landscape` and `portrait`, in any case, are 1, 3 ÷ 2 and 2 ÷ 3. If there is no shape to compare, it is the listed value whose first number is closest to the first number in the value, else the first in the list. The earlier one wins a tie.
+- If the default is missing or not in the list, the listed shape closest to the value is taken: the one with the smallest 4 × |ln(a ÷ b)| + |ln(p ÷ q)|, where a and b are the width ÷ height of the two shapes, and p and q their pixels. The second part is left out when one of them is a bare ratio. The names in the [table of shapes](#the-shape-of-the-source-picture) count, in any case. If there is no shape to compare, it is the listed value whose first number is closest to the first number in the value, else the first in the list. The earlier one wins a tie.
 - The default goes out as text, also when the catalog has a number.
 - A range of more than 120 steps, `(max − min) ÷ step`, is no list. The value then goes out as a number: the one that the text starts with, held to the range, moved to the nearest step from `min`, with as many decimals as `step` has. Text that starts with no number is the default, or `min` without one. The default goes out as a number too.
 - A parameter with neither a list nor a range takes any value as it was saved, and its default as it is in the catalog.
@@ -526,6 +534,72 @@ The third line is for saved graphs. Nobody chose the language there, and an Engl
 - When neither says what it is, `llm` refuses it with `invalid-input`.
 - The `data:` URL of a sound or a clip may have 4.4 MiB of characters. A longer one is `body-too-large`.
 - What the graph holds itself is checked before the run, the rest before the request.
+### A game
+
+One `game` step sends several chat requests, one after another:
+
+1. The build: the game idea and the wired pictures. The answer is one HTML page.
+2. The step plays the page in Chromium. This costs nothing.
+3. A repair, when a check failed: the page, the report and, for a model that sees, a picture of the play. The answer is a diff. A part of the diff that does not fit is asked for once more, from a small model. Then the step plays the page again.
+
+It ends when every check holds, or after `rounds` repairs. The default is 3, the most is 8, and 0 only builds and plays. A repair that lowers the score is undone. A failed repair request ends the step with the best game so far.
+
+| Check | Holds when |
+| --- | --- |
+| `runs`, `clean` | The page starts, and no error is thrown |
+| `painted`, `alive` | The canvas shows a picture, and it changes over time |
+| `answers` | The keys change the game |
+| `map`, `cast` | The game can show its whole world, and each character with its animation frames |
+| `plays` | The game's own test plays end as they say |
+| `winnable` | The play named `win` reaches the win, and its recorded keys reach it again on a fresh page |
+
+- With a `game` wired in, or a saved one in the field `game`, the prompt is a change to that game. The wire wins. The field holds a data URL or the text of the page. A change that cannot be made is `empty-result`.
+- Wired pictures, videos, sound and 3D models are put into the page. It loads nothing from the web.
+- A 3D model comes in through `mesh`, `mesh2` and so on, as a GLB file with its skins and animations. All of them together may have 30 MB. The model learns their size, their parts and the names of their clips, and sees a picture of them when it can. A page with a 3D model gets a small 3D renderer. A wired model that no play shows is an error in the report. So is a camera that loses the hero: in the plays that an autopilot steers, the thing that stands where `state().player` says may be outside the picture for at most a tenth of the time, and behind something else for at most 15%.
+- A video comes in through `vid1`, `vid2` and so on. All of them together may have 60 MB. The model learns their length, their shape and whether they have sound, and sees a few still pictures of each when it can. A page with a video gets a small player for it. In a playtest the still pictures stand in for the video, on the playtest's clock, so the same play always looks the same and Chromium needs no decoder. A wired video that no play shows is an error in the report.
+- The files besides the videos may have 55 MB together, because the page is tried out with them. More is `body-too-large`, before anything is paid for.
+- A model wrote the page, so the step keeps Chromium's sandbox on and refuses every request the page makes. Where the sandbox cannot start, the step fails with `missing-tool`. `NANOODLE_CHROME_NO_SANDBOX=1` turns the sandbox off, for a container that isolates the run itself.
+- `reasoningEffort: default` sends the effort that the model was tested with, when it has one.
+- `report` starts with `finished` or `not finished`.
+
+### A drawing or a 3D model as code
+
+`draw2d` and `build3d` ask a chat model for a short script instead of a file. The step runs the script in Chromium, as it runs a game, and turns it into files:
+
+| Step | `image` | `sheet` | Other outputs |
+| --- | --- | --- | --- |
+| `draw2d` | The first frame, a PNG with a see-through background | Every frame of every clip, one row for each clip, a PNG | `layout`: JSON with `cell` (width and height) and `clips`, each with `row`, `frames`, `seconds` and `loop` |
+| `build3d` | A picture of the model, a PNG | The model in the poses of its clips, a JPEG | `model`: a GLB file with named parts and its animations |
+
+1. The build: the prompt and the wired pictures. The answer is the script.
+2. The step runs it and checks it: no error, something is visible, nothing is cut off, every clip moves, a clip that repeats ends as it starts.
+3. An improvement: the script, the report and, for a model that sees, a picture of the result. The answer is a diff, or `DONE`. The step runs the script again. A result with a lower score is undone.
+
+It ends when every check holds and the model has had one look at it, or after `rounds` improvements. The default is 2, the most is 6, and 0 only builds. After a change, a result that passes gets no extra look. A failed request ends the step with the best result so far.
+
+- `image` of `draw2d` and `model` of `build3d` carry their script inside the file. Wire them into `drawing` or `mesh` of the same kind of step, and the prompt is a change to them, with at least one round. A picture without a script on `drawing` is `invalid-input` before anything is paid for.
+- `mesh` also takes any other GLB file. The step keeps it, with its skins and clips, and adds parts and clips to it.
+- `reasoningEffort` is `low` when it is not set, and `default` sends none.
+- `report` starts with `finished` or `not finished`.
+
+### The chat requests of Game, Draw 2D and Build 3D
+
+The prompts, the checks and the repairs are the same code in every executor. nanoodle-js runs it directly. The others run it in a page of their own, `src/page-assets/makers`, which asks the executor for files, plays and chat answers. The README there has the protocol, and what the executor refuses.
+
+| Request | Model | Messages |
+| --- | --- | --- |
+| Build | the step's | `system`, then `user` with the brief. With pictures, `content` is a list: the text, then the pictures |
+| Repair, improvement or change | the step's | the same form, with the file, the report and a picture of the last play |
+| The parts of a diff that did not fit | `tencent/hy4-flash` | one `user` message with the file and those parts |
+
+- The requests of the step's model have the body of an `llm` step with the same fields: `temperature` 0.8 unless set, and `max_tokens` only when set. `reasoning_effort` is the setting. Where that is empty or `default`, it is as described above for each step.
+- The small model always gets `temperature` 0 and `reasoning_effort` `none`, is never streamed, and gets none of the step's settings. When it fails, the step goes on.
+- Requests go out one after another. There is one build and, for each round, at most one repair and one request to the small model. A step that changes a finished file has no build.
+- An executor may ask the step's model for a streamed answer, with `"stream": true` and `"stream_options": { "include_usage": true }`. The answer then comes as server-sent events, or as plain JSON from a provider that does not stream. Its price is in one of the last pieces. An answer that breaks off is `network`, and an error in the middle is that error. A price that came before it counts. Requests that are paid one by one (x402) are not streamed.
+- Pictures are named `image`, `image2`… in the order of the port numbers, without gaps, whatever the numbers are. 3D models are `model`, `model2`… and videos `video`, `video2`… in the same way, and the sound is `audio`. In a game or drawing that is changed, a new file takes the next name that is free. Only `audio` replaces the old one.
+- Each wired picture is made smaller by itself, [as if it were the only one](#size). The page of the game holds the picture that was sent.
+- Before the first request, all of these are checked: the files can be read and are what they should be, they are not too large, Chromium starts with its sandbox, the videos can be read, and the 3D models can be shown. What fails there costs nothing.
+- What a failed repair said is in `report`, on the last line, after `stopped early: `. A change that fails has no finished file of its own, so the step fails with the error of that request.
 
 ### Decide
 
@@ -546,7 +620,7 @@ The third line is for saved graphs. Nobody chose the language there, and an Engl
 
 ### Pictures
 
-- `image` sends model, prompt, size and the number of pictures (`variations`). `sel` picks the one on the port `image`, counted from 0. All of them are on `images`.
+- `image` sends model, prompt, size and the number of pictures (`variations`, but at most the `max_output_images` of its catalog entry). A model with a `fixed_image_count` above 1 makes that many whatever it is asked for, so that number is sent. `sel` picks the one on the port `image`, counted from 0. All of them are on `images`.
 - `edit` sends its pictures in port order. The order can carry meaning. These models need both of the first two pictures: `flux-pro/v1/vto`, `google/virtual-try-on` and `bria/virtual-try-on` a person and a garment, `bria/product-holding` a person and a product. When one is missing, the step is refused before it is paid for (`missing-input`). So is a list of several pictures in one of these places (`invalid-input`).
 - `inpaint` [draws](#how-pictures-are-drawn) the mask on black at the size of the picture. White is repainted.
 - All three send the [settings that the model takes](#settings-that-only-some-models-take).
@@ -763,7 +837,7 @@ Without a catalog entry the key is not known, and it is not guessed: only the fi
 
 **Settings.** A setting in `modelOpts` that the entry lists as `array` or `object` and that is still text has a mistake in its JSON. It is refused with `invalid-setting`.
 
-**The format.** When the `model` output is wired to the `model` port of a `render3d` or `slice-3d`, the model is asked for as GLB, which those open. The setting is one whose key is `format`, ends in `_format` or is `target_formats`, and whose `options` have `glb` in any letter case. Its value now is the one in `modelOpts`, else the one in `supported_parameters.defaults`, else its own `default`. When there is one and it is not GLB, a single choice becomes GLB, and GLB is added to a list. When a single choice was made in `modelOpts`, the warning `setting-dropped` tells so.
+**The format.** When the `model` output is wired to the `model` port of a `render3d` or `slice-3d`, or to a `mesh` port of a `game` or `build3d`, the model is asked for as GLB, which those open. The setting is one whose key is `format`, ends in `_format` or is `target_formats`, and whose `options` have `glb` in any letter case. Its value now is the one in `modelOpts`, else the one in `supported_parameters.defaults`, else its own `default`. When there is one and it is not GLB, a single choice becomes GLB, and GLB is added to a list. When a single choice was made in `modelOpts`, the warning `setting-dropped` tells so.
 
 ### The shape of the source picture
 
@@ -780,7 +854,7 @@ An `edit` or `inpaint` with `matchSource: true` keeps the shape of its first pic
 | `portrait`, `landscape` | 1024 × 1536, 1536 × 1024 |
 | `portrait_4_3`, `landscape_4_3` | 1024 × 1365, 1365 × 1024 |
 | `portrait_16_9`, `landscape_16_9` | 1080 × 1920, 1920 × 1080 |
-| `1k`, `2k`, `4k`, `8k`, only as the usual value | 1024, 2048, 4096 and 8192 square |
+| `1k`, `2k`, `4k`, `8k`, but not as a choice for the shape of a picture | 1024, 2048, 4096 and 8192 square |
 
 The rotation that a camera stored counts. A linked picture is read for its size, without the key, and goes out as the link. When that takes more than ten seconds or does not work, the usual value goes out. A stop ends the wait.
 
@@ -798,7 +872,7 @@ Different from the saved model:
 
 - An effort of `llm` that is not in `reasoning_efforts`, a list that is not empty, is left to the model, with the warning `setting-dropped`. For the saved model it becomes a listed one.
 - A picture step without an `aspect` counts with the `aspect_ratio` in its saved `modelOpts`. The rules of the table then decide: a listed one stays, any other becomes the first.
-- `edit` and `inpaint` with an automatic shape: when the setting for the shape holds `auto`, `match_input_image` or `adaptive` for the saved model, the wired model gets the shape of the picture as with `matchSource: true`. Not when `matchSource` is `false`.
+- `edit` and `inpaint` with an automatic shape: when the setting for the shape holds `auto`, `match_input_image` or `adaptive` for the saved model, the wired model gets the shape of the picture as with `matchSource: true`. When a wire brings the setting that holds the shape for the wired model, its value counts instead. Not when `matchSource` is `false`.
 
 `format: JSON` is left out for the saved model too when the catalog says that it has no `structured_output`: such an answer is billed and empty.
 
@@ -876,6 +950,7 @@ PNG pictures, PCM WAV sound of any length and matching MP4 clips (`combine` with
 | `vlettering` | Chromium or Chrome, `ffmpeg`, an H.264 encoder. With a clip also `ffprobe`. |
 | `upload` whose picture is a Texture maker recipe | Chromium or Chrome |
 | `resize`, `mask`, `qr`, `composite`, `depthshift` and every step that sends pictures to the provider, with an [SVG](#svg) | Chromium or Chrome |
+| `game`, `draw2d`, `build3d` | Chromium or Chrome, with its sandbox. For a `game` with a video also `ffmpeg` and `ffprobe`. |
 
 - Other formats need `ffmpeg` and `ffprobe` on `PATH`, version 4.4 or later. A step that finds them missing fails with `missing-tool`.
 - Chromium is found on `PATH`, in Playwright's folder, or at the path in `NANOODLE_CHROME` or `CHROME_PATH`. When a `qr` lacks it, the message also names the `look` that does without: `plain`.
@@ -921,7 +996,7 @@ PNG pictures, PCM WAV sound of any length and matching MP4 clips (`combine` with
 
 More than two channels become two. Without ffmpeg, a WAV file that has more becomes 16 kHz mono.
 
-The rotation that a camera stored in a picture or clip is applied, as in a browser. The one in a WebP is not, because browsers ignore it. The pixel shape of a clip counts in `vframes` and `combine`: pixels come out square. Of an animation, the first picture is used. A file that cannot be read, a video without sound and a start past the end have the code `media-failed`.
+The rotation that a camera stored in a picture or clip is applied, as in a browser. The one in a WebP is not, because browsers ignore it. The pixel shape of a clip counts in `vframes` and `combine`: pixels come out square. Of an animation, the first picture is used. A file that cannot be read, a video without sound and a start past the end have the code `media-failed`. So has a playlist (HLS, DASH or ffconcat) in place of a file, because ffmpeg would open the files and addresses that it lists.
 
 A step's time limit, the run's limit and Ctrl-C stop the programs that a step started. However a step ends, no program of it keeps running and its temporary files are removed, also the folder that Chrome leaves in the temporary folder when it is killed. A step that draws in Chromium also ends after two minutes, with `timeout`. `vlettering` gets two more minutes with each picture.
 
@@ -1140,7 +1215,7 @@ The drawing decides how many letters there are. Before the run, and before Chrom
 
 ### Video lettering
 
-The editor's own modules draw this film too, in the same Chromium. They need no video codec there: ffmpeg reads the clip and writes the film. `vlettering.mjs` in `page-assets` connects the two, and is the same file in every executor. The `README.md` there describes the addresses between them. So the same graph gives the same pictures with the same Chromium.
+The editor's own modules draw this film too, in the same Chromium. They need no video codec there: ffmpeg reads the clip and writes the film. `vlettering.mjs` in `page-assets` connects the two, and is the same file in every executor. The `README.md` there describes the addresses between them. So the same graph gives the same pictures with the same Chromium. Over a clip a few pixels can differ by one step of 255 from run to run, also in one executor.
 
 **Words.** An empty line starts a new page. A page that has more than 5 lines or 100 letters goes on in the next one. A line that starts with a time, such as `[0:12]` or `0:12-0:15`, starts a page at that moment. Lyrics (LRC) and subtitles (SRT) work as they are.
 

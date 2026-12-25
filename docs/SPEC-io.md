@@ -19,7 +19,7 @@ The second command gives `Hello — reader!`. Overrides last for one run. The fi
 
 ## Which inputs there are
 
-A field is an input when callers are meant to fill it and no wire feeds it. Steps marked `locked` have no inputs.
+A field is an input when callers are meant to fill it and no wire feeds it. A wire to or from a step that does not exist counts too, here and for the outputs: `inspect` warns about it, and the graph does not run. Steps marked `locked` have no inputs.
 
 | Step | Inputs |
 | --- | --- |
@@ -27,7 +27,8 @@ A field is an input when callers are meant to fill it and no wire feeds it. Step
 | `choice` | `selected`: one of the lines in `options` |
 | `upload`, `aupload`, `vupload`, `mupload` | `image`, `audio`, `video`, `model`. The `url` of a `mupload` is the default of its `model`. |
 | `llm` | `prompt`, and `system`, which is optional |
-| `image`, `tvideo`, `music`, `remix`, `tts` | `prompt` |
+| `image`, `tvideo`, `music`, `remix`, `tts`, `draw2d`, `build3d` | `prompt` |
+| `game` | `prompt`, and `game`, the text of a saved game to change, which is optional |
 | `inpaint` | `prompt`, `image` and `mask`. White in the mask marks what to repaint. `prompt` is optional when the catalog says that the model takes none. |
 | `model3d` | `prompt` or `image` or both, depending on the model. The picture is optional when the model also takes a prompt or a mesh, the prompt when it also takes a picture. |
 | `endpoint` | `prompt`. Optional when `text`, `image`, `audio` or `video` is wired, in every mode. |
@@ -137,6 +138,8 @@ The aspect of a picture, the size of a video, `negativePrompt`, `steps`, `guidan
 
 | Step | Setting | Kind | Default | Allowed |
 | --- | --- | --- | --- | --- |
+| `build3d` | rounds | number | `2` | — |
+| `build3d` | reasoningEffort | select | `low` | suggested: default, low, medium, high |
 | `cleanvoice` | url | text | — | — |
 | `combine` | dedup | boolean | `true` | true, false |
 | `composite` | layout | select | `over` | layer, over, row, grid |
@@ -154,6 +157,8 @@ The aspect of a picture, the size of a video, `negativePrompt`, `steps`, `guidan
 | `depthshift` | shiftY | number | `0` | — |
 | `depthshift` | frames | number | `24` | — |
 | `depthshift` | fps | number | `24` | — |
+| `draw2d` | rounds | number | `2` | — |
+| `draw2d` | reasoningEffort | select | `low` | suggested: default, low, medium, high |
 | `edit` | prompt | textarea | — | — |
 | `edit` | size | select | `1024x1024` | suggested: 1024x1024, 1024x1536, 1536x1024, auto |
 | `edit` | aspect | select | blank | — |
@@ -164,6 +169,8 @@ The aspect of a picture, the size of a video, `negativePrompt`, `steps`, `guidan
 | `endpoint` | auth | text | blank | — |
 | `extractaudio` | start | number | `0` | — |
 | `extractaudio` | length | number | — | — |
+| `game` | rounds | number | `3` | — |
+| `game` | reasoningEffort | select | `default` | suggested: default, low, medium, high |
 | `image` | size | select | `1024x1024` | suggested: 1024x1024, 1024x1536, 1536x1024, auto |
 | `image` | aspect | select | blank | — |
 | `image` | variations | number | `1` | — |

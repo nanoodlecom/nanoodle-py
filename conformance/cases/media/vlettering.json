@@ -322,6 +322,21 @@
     }
   },
   {
+    "name": "run-limit-from-the-start",
+    "note": "the time limit of the run also covers what comes before the first step: Chromium checks when the words start",
+    "requires": ["chrome", "ffmpeg", "h264"],
+    "killAfterMs": 120000,
+    "apiKey": null,
+    "args": ["--timeout-ms", "400"],
+    "graph": {
+      "nodes": [
+        { "id": "x", "type": "vlettering", "fields": { "text": "[0:01] a", "duration": "9" } }
+      ],
+      "links": []
+    },
+    "expect": { "exit": 1, "runError": "timeout", "clean": true }
+  },
+  {
     "name": "step-timeout",
     "note": "a step's time limit stops the browser and leaves nothing behind",
     "requires": ["chrome", "ffmpeg", "h264"],

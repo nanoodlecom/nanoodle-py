@@ -35,6 +35,14 @@ if (mode === "helper") console.error("helper says " + spawnSync("helper", ["a"],
 if (mode === "raw") console.error("raw answer: " + await (await fetch(base + "/raw")).text());
 if (mode === "closed") await fetch(flag("--input").slice(2)).catch((e) => console.error(e.cause.code));
 if (mode === "newsockets") for (let i = 0; i < 3; i++) await fetch(base + "/chat", { method: "POST", headers: { ...auth, connection: "close" }, body: '{"model":"m","n":1}' }).then((r) => r.text());
+if (mode === "chats") {
+  const said = [];
+  for (let i = 0; i < 5; i++) {
+    const r = await fetch(base + "/chat", { method: "POST", headers: auth, body: JSON.stringify({ model: "m", stream: true }) });
+    said.push(r.ok ? r.headers.get("content-type") + " " + await r.text() : String(r.status));
+  }
+  console.error(JSON.stringify(said));
+}
 if (mode === "hang") await new Promise((r) => setTimeout(r, 60000));
 if (mode === "wait") await new Promise((r) => { const t = setTimeout(r, 20000); process.on("SIGINT", () => { clearTimeout(t); r(); }); post({ model: "m", n: 1 }); });
 const reply = mode === "wait" ? { text: "hi", file: null } : await post(mode === "changing" ? { model: "m", n: 1, run: out.endsWith("again") } : mode === "float" ? '{"model":"m","n":1.0}' : { model: mode === "body" ? "wrong" : "m", n: 1, ...(mode === "extrakey" ? { more: true } : {}) });
@@ -157,6 +165,20 @@ test("an answer can wait for other requests, whatever the speed", async () => {
   held.unshift({ ...GOOD.routes[0], times: 1 });
   const r = await go("parallel", { routes: [held[0], { ...held[1], holdFor: 4 }, held[2]], expect: { ...expect, requestCount: 5, maxInFlight: 3 } });
   assert.deepEqual(r.failures, []);
+});
+
+test("a chat model answers differently from turn to turn, whole or in pieces", async () => {
+  writeFileSync(join(dir, "page.html"), "<p>one</p>");
+  const turns = [{ ...GOOD.routes[0], turns: ["```html\n{{text:page}}\n```", { say: "abcdef", reasoning: "hm", stream: 4, cost: 0.03 }, { events: [{ error: { message: "busy" } }, "[DONE]"] }, { status: 500, json: { error: 1 } }] }, ...GOOD.routes];
+  const assets = { ...GOOD.assets, page: { fixture: "../page.html", swap: { one: "two" } } }, expect = { requests: undefined, stderr: { $any: true } };
+  assert.deepEqual((await go("chats", { routes: turns, assets, expect: { ...expect, stderr: { $json: [
+    "application/json {\"choices\":[{\"message\":{\"content\":\"```html\\n<p>two</p>\\n```\"}}],\"cost\":0.01}",
+    { $re: "^text/event-stream data: .*\"reasoning\":\"hm\".*\\n\\ndata: .*\"abcd\".*\\n\\ndata: .*\"ef\"[\\s\\S]*\"cost\":0\\.03[\\s\\S]*data: \\[DONE\\]\\n\\n$" },
+    "text/event-stream data: {\"error\":{\"message\":\"busy\"}}\n\ndata: [DONE]\n\n", "500", { $re: "\"text\":\"hi\"" }] } } })).failures, []);
+  assert.ok(places(await go("chats", { routes: [turns[0], GOOD.routes[1]], assets, expect })).includes("requests"), "one request more than there are turns has no route");
+  assert.match(checkCase({ ...GOOD, routes: [{ path: "x", turns: [{ sya: "a" }] }] })[0], /unknown key "sya"/);
+  const wrong = await go("good", { assets: { ...assets, page: { fixture: "../page.html", swap: { three: "four" } } } });
+  assert.match(wrong.failures[0].actual, /does not hold three/);
 });
 
 test("a route can look at the request as a matcher", async () => {
