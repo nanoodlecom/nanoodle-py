@@ -9,11 +9,14 @@ import unittest
 from PIL import Image
 
 from tests._util import FAST, MockedTest
+from tests.harness import binary_response
 from tests.test_inline_images import PictureCase, inline, noise, opened, send
 from tests.test_video_jobs import wav
 
-from nanoodle import NanoodleError
+from nanoodle import NanoodleError, Workflow
+from nanoodle.iodef import SettingResolver, SettingSpec
 from nanoodle.media import make_data_url, parse_data_url
+from nanoodle.preflight import _apply_settings
 
 PNG = make_data_url(b"\x89PNG\r\n\x1a\n", "image/png")
 LINK = "https://cdn.example/i.png"
@@ -22,10 +25,10 @@ LINK = "https://cdn.example/i.png"
 class SpeechTest(unittest.TestCase):
     HEYGEN = {"values": ["ar", "en"], "autodetect_when_omitted": True}
 
-    def speak(self, language, listed, extra=None):
+    def speak(self, language, listed, extra=None, **fields):
         """(the language that goes out or None, the notices)."""
         catalog = listed and {"audio": [{"id": "m", "supported_parameters": {"language": listed}}]}
-        bodies, notices, _error = send("tts", {"language": language, "extraJson": extra}, {}, catalog,
+        bodies, notices, _error = send("tts", {"language": language, "extraJson": extra, **fields}, {}, catalog,
                                        [(200, {"url": "https://cdn.example/a.mp3"})])
         self.assertEqual(len(bodies), 1)
         return bodies[0].get("language"), notices
@@ -46,6 +49,52 @@ class SpeechTest(unittest.TestCase):
         self.assertEqual(self.speak("ar", self.HEYGEN, '{"language": "ar"}'), ("ar", []))
         sent, (notice,) = self.speak("xx", self.HEYGEN)
         self.assertEqual((sent, notice["code"]), (None, "setting-dropped"))
+
+    def test_the_first_language_goes_out_when_somebody_picked_it(self):
+        for language, picked in (("ar", "ar"), (" ar ", "ar"), ("ar", " ar ")):
+            self.assertEqual(self.speak(language, self.HEYGEN, languagePicked=picked), ("ar", []), (language, picked))
+        # A mark that was left behind by another choice says nothing about this one.
+        for picked in ("en", "AR", "", None, True, {}):
+            sent, notices = self.speak("ar", self.HEYGEN, languagePicked=picked)
+            self.assertEqual((sent, [n["code"] for n in notices]), (None, ["setting-dropped"]), picked)
+        # The mark does not send what the model does not list, or what needs no sending.
+        sent, (notice,) = self.speak("xx", self.HEYGEN, languagePicked="xx")
+        self.assertIn("does not list it", notice["message"])
+        self.assertIsNone(sent)
+        for none in ("", "auto"):
+            self.assertEqual(self.speak(none, self.HEYGEN, languagePicked=none), (None, []), none)
+        self.assertEqual(self.speak("ar", {"values": ["ar", "en"], "default": "ar"}, languagePicked="ar"), (None, []))
+
+    def test_a_language_from_a_setting_is_a_choice(self):
+        # Speech does not list its language as a setting yet, so the setting is made here.
+        speech = {"id": "n", "type": "tts", "fields": {"language": "en"}}
+        graph = Workflow.from_dict({"nodes": [speech], "links": []}).graph
+        spec = SettingSpec("n.language", "n", "language", "text", "Language")
+        _apply_settings(graph, SettingResolver([spec], graph), {"n.language": "ar"})
+        fields = graph.node("n").fields
+        self.assertEqual((fields["language"], fields["languagePicked"]), ("ar", "ar"))
+
+
+class WiredLanguageTest(MockedTest):
+    CATALOG = {"audio": [{"id": "m", "supported_parameters": {"language": SpeechTest.HEYGEN}}]}
+
+    def speak(self, wired, stored):
+        """(the languages that went out, the codes of the warnings) with ``wired`` on the language input."""
+        self.mock.reset()
+        self.mock.script("POST", "/api/v1/audio/speech", binary_response(b"ID3-mp3"))
+        result = self.wf_dict({
+            "nodes": [{"id": "t", "type": "text", "fields": {"text": wired}},
+                      {"id": "n", "type": "tts", "fields": {"model": "m", "prompt": "hi", **stored}}],
+            "links": [{"from": {"node": "t", "port": "text"}, "to": {"node": "n", "port": "language"}}],
+        }, catalog=self.CATALOG).run()
+        sent = [r.json.get("language") for r in self.mock.requests_to("/api/v1/audio/speech")]
+        return sent, [notice["code"] for notice in result.notices]
+
+    def test_a_wired_language_is_a_choice(self):
+        self.assertEqual(self.speak("ar", {"language": "en"}), (["ar"], []))
+        self.assertEqual(self.speak("ar", {"language": "ar"}), (["ar"], []))
+        self.assertEqual(self.speak("en", {"language": "ar", "languagePicked": "ar"}), (["en"], []))
+        self.assertEqual(self.speak("auto", {"language": "ar"}), ([None], []))
 
 
 class FrameRateTest(unittest.TestCase):

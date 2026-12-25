@@ -96,6 +96,8 @@ def _apply_settings(graph, resolver, settings):
         try:
             with blamed(target):
                 target.fields[spec.field] = setting_value(spec, value, target.fields.get(spec.field))
+            if spec.field == "language":
+                target.fields["languagePicked"] = target.fields[spec.field]     # a choice (speech_language)
         except NanoodleError as error:
             refused.append(error)
     if len(refused) == 1:

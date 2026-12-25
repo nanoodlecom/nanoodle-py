@@ -79,7 +79,8 @@ def speech_language(node, catalog):
     It goes out only to a model whose row lists languages. Until December 2026 the editor filled
     in the first one of the list where the row names no default, or says that the model detects
     the language by itself: "ar" for HeyGen. Nobody chose that one, and an English text must not
-    be read as Arabic. So there the first one never goes out.
+    be read as Arabic. So there the first one goes out only when it was picked: the editor saves a
+    picked language as ``languagePicked`` too, and a wire or a setting counts.
     """
     listed = as_dict(as_dict(supported(catalog_item(catalog, "audio", model_of(node)))).get("language"))
     values, stored = listed.get("values"), node.fields.get("language")
@@ -90,7 +91,10 @@ def speech_language(node, catalog):
     by_hand = 'To ask for it, put {"language": %s} into extraJson.' % json_text(language)
     if language not in values:
         return None, 'the language "%s" was not sent, because this model does not list it. %s' % (language, by_hand)
-    if language == values[0] and (listed.get("default") is None or listed.get("autodetect_when_omitted") is True):
+    mark = node.fields.get("languagePicked")
+    picked = mark is not None and js_trim(js_string(mark)) == language
+    if language == values[0] and not picked and (
+            listed.get("default") is None or listed.get("autodetect_when_omitted") is True):
         return None, ('the language "%s" was not sent, because the editor used to fill it in by itself. '
                       "The model detects the language. %s" % (language, by_hand))
     return language, None
