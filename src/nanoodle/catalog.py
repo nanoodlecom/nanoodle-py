@@ -42,6 +42,18 @@ def image_limit(item, key):
     return int(limit) if limit and limit >= 1 else 1
 
 
+def lists_aspect_ratio(catalog, model_id):
+    """Whether an image model takes a shape as aspect_ratio beside its size.
+
+    True when its row lists two or more ratios and they are not just its sizes over again:
+    then ``size`` carries the shape already (FIBO Edit 1.5). A blank entry stands for "not set".
+    """
+    params = supported(catalog_item(catalog, "image", model_id)) or {}
+    listed, sizes = params.get("aspect_ratio"), params.get("resolutions")
+    ratios = [ratio for ratio in listed if isinstance(ratio, str) and ratio] if isinstance(listed, list) else []
+    return len(ratios) > 1 and not (isinstance(sizes, list) and all(ratio in sizes for ratio in ratios))
+
+
 def video_input_mods(catalog, model_id):
     """The kinds of input a video model's row states, or None when it states none."""
     arch = (catalog_item(catalog, "video", model_id) or {}).get("architecture")

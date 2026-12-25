@@ -16,8 +16,10 @@ from .graph import (NODE_TYPES, classify_inbound, display_name, locked_node, opt
                     unconditional_competing_input_issues, wire_problem)
 from .inputs import input_value, setting_value, tidy_fields
 from .iodef import INPUT_SPECS, InputResolver, SettingResolver
-from .media import as_url
-from .requirements import UPLOAD_FIELDS, check_step, check_tool, needed_tools
+from .inline_images import inline_length
+from .media import MEDIA_INLINE_MAX, as_url
+from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, needed_tools, portrait_room,
+                           sound_too_long)
 from .transport import check_api_key, check_base_url
 
 
@@ -66,8 +68,9 @@ def apply_inputs(graph, found):
     Returns the ids of the input specs the caller named, so that a default does
     not fill an explicit blank.
     """
-    # Media that only local steps read may be of any size.
-    sending = {link.from_node for link in graph.links if graph.node(link.to_node).spec().get("network")}
+    # Media that only local steps read may be of any size. check_avatar_sounds looks at a sound for an avatar.
+    sending = {link.from_node for link in graph.links if graph.node(link.to_node).spec().get("network")
+               and not (link.from_port == link.to_port == "audio" and graph.node(link.to_node).type == "lipsync")}
     # Options that come by wire are not known yet: the saved ones say nothing about a choice.
     wired_options = {link.to_node for link in graph.links if link.to_port == "options"}
     supplied = set()
@@ -175,6 +178,27 @@ def check_steps(graph, steps, wires, catalog):
             _check_locked_inputs(node, {*ports, *wired_fields})
 
 
+def check_avatar_sounds(graph, steps, wires, supplied):
+    """Refuse the first avatar whose sound no request can carry, where that is known now.
+
+    A sound ``supplied`` for this run (the ids of its steps) counts even for an avatar that may
+    not run, or whose failure would be skipped.
+    """
+    sure = {node.id for node in steps}
+    for node in graph.nodes.values():
+        if node.type != "lipsync":
+            continue
+        inbound = wires.inbound(node.id)
+        held = {link.from_node: _held_media(graph, wires, (link.from_node, link.from_port)) for link in inbound}
+        sounds = [link.from_node for link in inbound if link.to_port == "audio"]
+        too_long = [source for source in sounds if inline_length(held[source]) > MEDIA_INLINE_MAX]
+        if not too_long or not (supplied.intersection(too_long) or (node.id in sure and too_long == sounds)):
+            continue
+        picture = next((held[link.from_node] for link in inbound if link.to_port == "image"), "")
+        with blamed(node):
+            raise sound_too_long(PORTRAIT_SHARE if picture is None else portrait_room(picture))
+
+
 def check_programs(steps, wires):
     """Refuse the run when a step that will run lacks a program."""
     checked = set()
@@ -225,6 +249,7 @@ def prepare(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog,
             node.fields["timeoutMs"] = _step_limit(node, wires)
     steps = certain_steps(graph, wires)
     check_steps(graph, steps, wires, catalog)
+    check_avatar_sounds(graph, steps, wires, {spec.node_id for spec, _value in found})
     if needs_network(graph):
         if not can_pay:
             raise NanoodleError("no API key — pass api_key=, set the NANOGPT_API_KEY "

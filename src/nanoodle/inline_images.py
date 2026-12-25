@@ -4,18 +4,33 @@ Pillow does this work, so a paid request never fails for want of ffmpeg.
 """
 
 import io
+import math
 
 from .errors import NanoodleError
+from .fields import json_text
 from .media import MEDIA_INLINE_MAX, is_data_url, make_data_url, parse_data_url
 from .transport import origin_of
 
-# Room for the rest of the request (model id, prompt, options) beside the picture.
+# Room for the pictures of a request, less some for the rest of it (model id, prompt, options).
 INLINE_IMAGE_BUDGET = MEDIA_INLINE_MAX - 128 * 1024
-# The longest side tried, in this order, until the picture fits.
-FIT_SIDES = (2048, 1448, 1024, 724, 512)
+# Long sides to try after the picture's own size. Each step halves the pixels.
+FIT_SIDES = (4096, 2896, 2048, 1448, 1024, 724, 512)
 MAX_SIDE = 8192     # the largest picture any step works on
-_JPEG_QUALITY = 90
+_JPEG_QUALITIES = (92, 80)      # to try at each size
+_MIN_SHARE = 16 * 1024          # a picture is not worth sending in fewer characters than this
 
+
+def inline_length(url):
+    """The characters a file takes in a request. A link takes next to none."""
+    return len(url) if is_data_url(url) else 0
+
+
+def text_length(text):
+    """The bytes a text takes in a request."""
+    return len(json_text(text).encode("utf-8"))
+
+
+# ---- one picture ------------------------------------------------------------------
 
 def _open(data):
     """A lazily read picture: its size is known, its pixels are not decoded yet."""
@@ -23,43 +38,144 @@ def _open(data):
     return Image.open(io.BytesIO(data))
 
 
-def _encoded(image, was_png):
-    out = io.BytesIO()
-    if was_png or image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
-        image.save(out, "PNG")
-        return make_data_url(out.getvalue(), "image/png")
-    image.convert("RGB").save(out, "JPEG", quality=_JPEG_QUALITY)
-    return make_data_url(out.getvalue(), "image/jpeg")
+class _Redrawn(object):
+    """A picture that can be written again at another size: a JPEG, or a PNG when parts of it
+    are see-through. A file with an alpha channel that hides nothing is opaque."""
+
+    def __init__(self, url):
+        from .pictures import _open_upright
+        image = _open_upright(parse_data_url(url)[1])
+        if image.mode == "RGBA" and image.getextrema()[3][0] < 255:
+            self.image, self.qualities = image, (None,)
+        else:
+            self.image, self.qualities = image.convert("RGB"), _JPEG_QUALITIES
+        # A JPEG keeps the profile that its colours are meant in, as a PNG does by itself.
+        profile = image.info.get("icc_profile") or b""
+        self.profile = profile if profile[16:20] == b"RGB " else None
+
+    def sizes(self):
+        """The sizes to try, largest first."""
+        from .pictures import resize_plan
+        own = min(MAX_SIDE, max(self.image.size))
+        for side in (own, *(side for side in FIT_SIDES if side < own)):
+            plan = resize_plan(*self.image.size, "fit", side, side)
+            yield plan["cw"], plan["ch"]
+
+    def at(self, size):
+        from PIL import Image
+        return self.image if size == self.image.size else self.image.resize(size, Image.Resampling.LANCZOS)
+
+    def written(self, image, quality):
+        out = io.BytesIO()
+        if quality is None:
+            image.save(out, "PNG")
+            return make_data_url(out.getvalue(), "image/png")
+        image.save(out, "JPEG", quality=quality, icc_profile=self.profile)
+        return make_data_url(out.getvalue(), "image/jpeg")
 
 
-def fit_image_inline(url, check_cancel=lambda: None):
-    """``url`` itself when it can be sent as it is, else the same picture made smaller.
+class _Unreadable(NanoodleError):
+    """A picture over the limit that nothing here can open."""
 
-    NanoGPT has no upload address: an inline picture over the limit is certain to
-    be refused, while image models return pictures that size every day.
+
+def fit_picture(url, budget=INLINE_IMAGE_BUDGET, check_cancel=lambda: None):
+    """(url, its size before, its size after) of a version with at most ``budget`` characters.
+
+    NanoGPT has no upload address: a request over the limit is certain to be refused, while
+    image models return pictures that size every day. A picture that fits, or is a link, comes
+    back as it is, with None for both sizes. An opaque one becomes a JPEG of its own size, and
+    loses pixels only when that is still too large.
     """
-    if not is_data_url(url) or len(url) <= INLINE_IMAGE_BUDGET:
-        return url
-    from PIL import Image, ImageOps
+    if inline_length(url) <= budget:
+        return url, None, None
+    check_cancel()
     try:
-        image = _open(parse_data_url(url)[1])
-        was_png = image.format == "PNG"
-        image = ImageOps.exif_transpose(image)
-        if image.mode in ("P", "1"):    # palettes cannot be blended
-            image = image.convert("RGBA" if "transparency" in image.info else "RGB")
-        for side in FIT_SIDES:
+        picture = _Redrawn(url)
+    except NanoodleError as error:
+        raise _Unreadable("image is too large to send inline (~4 MB max) and couldn't be made smaller (%s) — "
+                          "use a smaller image" % error, code="body-too-large") from None
+    for size in picture.sizes():
+        check_cancel()
+        image = picture.at(size)
+        for quality in picture.qualities:
             check_cancel()
-            smaller = image.copy()
-            smaller.thumbnail((side, side), Image.Resampling.LANCZOS)   # never makes it larger
-            fitted = _encoded(smaller, was_png)
-            if len(fitted) <= INLINE_IMAGE_BUDGET:
-                return fitted
-    except (NanoodleError, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-        raise NanoodleError("image is too large to send inline (~4 MB max) and couldn't be made smaller (%s) — "
-                            "use a smaller image" % error, code="body-too-large") from None
+            fitted = picture.written(image, quality)
+            if len(fitted) <= budget:
+                return fitted, picture.image.size, size
     raise NanoodleError("image is too large to send inline even after resizing (~4 MB max) — use a smaller image",
                         code="body-too-large")
 
+
+def smallest_length(url):
+    """The length of the smallest version fit_picture can make. A picture that cannot be read
+    stays as long as it is."""
+    try:
+        picture = _Redrawn(url)
+    except NanoodleError:
+        return len(url)
+    *_larger, size = picture.sizes()
+    return min(len(url), len(picture.written(picture.at(size), picture.qualities[-1])))
+
+
+# ---- all pictures of a request ----------------------------------------------------
+
+def _equal_share(lengths, room):
+    """The most characters each picture may have when they share the room. One that needs less
+    than an equal part leaves the rest to the others. Infinite when all fit as they are."""
+    waiting = sorted(length for length in lengths if length)
+    for i, length in enumerate(waiting):
+        share = room // (len(waiting) - i)
+        if length > share:
+            return share
+        room -= length
+    return math.inf if room >= 0 else room
+
+
+def send_pictures(engine, node, pictures, other, send, refused=lambda cause: None):
+    """Send a request with pictures in it, and return what ``send(urls)`` does.
+
+    They go out as they are when everything fits. Otherwise the originals are made to fit into
+    the room that the rest of the request leaves, each into the same share of it. ``pictures``
+    is a list of (url, what it is to the step). ``other`` counts the characters of the sound,
+    clips and long texts beside them, which are never made smaller. ``refused(cause)`` may give
+    a better error for files that cannot be made to fit. Nothing was sent then.
+    """
+    urls = [url for url, _what in pictures]
+    lengths = [inline_length(url) for url in urls]
+    share, cause = _equal_share(lengths, INLINE_IMAGE_BUDGET - other), None
+    if max(lengths, default=0) <= INLINE_IMAGE_BUDGET and (
+            not any(lengths) or sum(lengths) + other <= MEDIA_INLINE_MAX):
+        try:
+            return send(urls)
+        except NanoodleError as error:
+            # Only our own check of the size comes before anything is sent. Files that all have
+            # room are not what it is about.
+            if error.code != "body-too-large" or error.status is not None or share == math.inf:
+                raise
+            cause = error
+    together = NanoodleError("the files of this step are too large to send in one request (~4 MB limit) — "
+                             "use fewer, smaller or shorter ones, or hosted links", code="body-too-large")
+    if share < _MIN_SHARE:
+        raise refused(cause) or (together if any(lengths) else cause)
+    budget = min(share, INLINE_IMAGE_BUDGET)
+    try:
+        fitted = [fit_picture(url, budget, engine.check_cancel) for url in urls]
+    except NanoodleError as error:
+        if error.code != "body-too-large" or budget == INLINE_IMAGE_BUDGET:
+            raise
+        raise refused(error) or (error if isinstance(error, _Unreadable) else together) from None
+    for (_url, what), (_fitted, before, after) in zip(pictures, fitted):
+        if before is None:
+            continue
+        if before == after:
+            engine.note(node, "%s compressed to fit the ~4 MB send limit, still %d×%d" % (what, *after))
+        else:
+            engine.sent_changed(node, "image-resized", "%s made smaller to fit the ~4 MB send limit: %d×%d instead "
+                                                       "of %d×%d" % (what, *after, *before))
+    return send([url for url, _before, _after in fitted])
+
+
+# ---- masks --------------------------------------------------------------------------
 
 def _picture(url, read, what):
     """(picture, its size as it is shown) — a rotated photo's sides are swapped."""

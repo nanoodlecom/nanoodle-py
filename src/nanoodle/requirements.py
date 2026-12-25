@@ -18,6 +18,7 @@ from .fields import choice_options, is_blank, number_of
 from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT_RE,
                     optional_node)
 from .image_nodes import image_model_opts
+from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
 from .iodef import SETTING_SPECS
 from .lora import air_params, lora_params
 from .media import MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, is_data_url
@@ -105,6 +106,34 @@ def _refuses_portrait(model_id, catalog):
     item = catalog_item(catalog, "video", model_id) or {}
     stated = bool(item.get("capabilities")) or item.get("i2v") is False
     return stated and not lipsync_needs_portrait(model_id, catalog)
+
+
+# Characters of a request that are kept free for an avatar's picture. Enough for any JPEG at its smallest.
+PORTRAIT_SHARE = 512 * 1024
+# What a second of sound takes as a Trim step makes it: 16-bit mono WAV at 16 kHz, in base64.
+_TRIMMED_SECOND = 16000 * 2 * 4 / 3
+_WAV_HEAD = 100     # more than the characters before the first sample
+
+
+def portrait_room(url):
+    """The characters an avatar's picture needs at its smallest. A see-through one stays a PNG,
+    and may need more than the usual share."""
+    length = inline_length(url)
+    return length if length <= PORTRAIT_SHARE else max(PORTRAIT_SHARE, smallest_length(url))
+
+
+def sound_too_long(taken, cause=None):
+    """The error for an avatar whose sound cannot go out, not even beside the smallest version of
+    its picture, which takes ``taken`` characters. It says how much of the sound would fit, and
+    that much then does. ``cause`` is what it is when the picture leaves room for no sound at all.
+    """
+    seconds = int((INLINE_IMAGE_BUDGET - _WAV_HEAD - taken) // _TRIMMED_SECOND)
+    if seconds < 1:
+        return cause or NanoodleError("the picture leaves no room for sound (~4 MB limit of one request) — "
+                                      "use a smaller picture", code="body-too-large")
+    return NanoodleError("the audio is too long to send%s (~4 MB limit of one request). About %d seconds fit: "
+                         "put a Trim audio step with a length of %d or less before this one, or use a hosted link"
+                         % (" together with the picture" if taken else "", seconds, seconds), code="body-too-large")
 
 
 def _missing_model3d(node, ports, wired_fields, catalog):

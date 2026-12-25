@@ -13,7 +13,7 @@ from tests._util import FAST, MockedTest
 from tests.harness import MockNanoGPT, chat_response, image_response, video_status
 
 from nanoodle import NanoodleError, RunError
-from nanoodle.inline_images import INLINE_IMAGE_BUDGET, fit_image_inline, mask_to_source
+from nanoodle.inline_images import mask_to_source
 from nanoodle.media import MEDIA_INLINE_MAX, make_data_url, parse_data_url
 
 CHAT = "/api/v1/chat/completions"
@@ -242,32 +242,7 @@ class LoraTest(StepTest):
         self.assertEqual((body["customCivitaiAir"], body["negative_prompt"]), ("civitai:12@34", "fog"))
 
 
-class InlineImageTest(StepTest):
-    def test_a_picture_that_fits_is_sent_as_it_is(self):
-        for url in (picture((3, 3)), "https://x/large.png"):
-            self.assertIs(fit_image_inline(url), url)
-
-    def test_a_large_picture_is_made_smaller_and_keeps_its_kind(self):
-        for mode, fmt in (("RGB", "PNG"), ("RGBA", "PNG")):
-            url = picture((1500, 1000), mode, fmt, noise=True)
-            self.assertGreater(len(url), INLINE_IMAGE_BUDGET)
-            small = opened(fit := fit_image_inline(url))
-            self.assertLessEqual(len(fit), INLINE_IMAGE_BUDGET)
-            self.assertEqual((small.format, small.mode), (fmt, mode))
-            self.assertAlmostEqual(small.width / small.height, 1.5, places=2)
-
-    def test_a_large_picture_that_cannot_be_read_is_refused(self):
-        with self.assertRaises(NanoodleError) as ctx:
-            fit_image_inline("data:image/png;base64," + "A" * MEDIA_INLINE_MAX)
-        self.assertEqual(ctx.exception.code, "body-too-large")
-
-    def test_a_vision_step_sends_the_smaller_picture_once(self):
-        self.mock.script("POST", CHAT, chat_response("ok"))
-        with self.assertWarnsRegex(RuntimeWarning, "made smaller"):
-            self.run_step("vision", {"model": "m", "prompt": "p"},
-                          [("image", "upload", picture((1500, 1000), noise=True))])
-        self.assertEqual(len(self.mock.requests), 1)
-
+class RequestLimitTest(StepTest):
     def test_the_request_limit_counts_bytes_not_characters(self):
         text = "é" * (MEDIA_INLINE_MAX * 2 // 3)
         with self.assertRaises(RunError) as ctx:

@@ -13,13 +13,14 @@ import urllib.parse
 
 from .catalog import catalog_item, video_input_mods
 from .errors import NanoodleError
-from .fields import number_of
+from .fields import number_of, round_half_up
 from .graph import EDIT_IMG_RE, REF_PORT_RE
+from .inline_images import INLINE_IMAGE_BUDGET, inline_length, send_pictures
 from .lora import lora_params
-from .media import MEDIA_INLINE_MAX, MODEL_FILE_MIMES, as_url
-from .requirements import lipsync_needs_portrait
+from .media import MODEL_FILE_MIMES, as_url
+from .requirements import lipsync_needs_portrait, portrait_room, sound_too_long
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, media_ports, model_of, prompt_of, text_field
-from .unset import is_unset
+from .unset import is_unset, js_string
 
 VIDEO_SUBMIT = "/api/generate-video"
 VIDEO_STATUS = "/api/video/status"
@@ -70,6 +71,16 @@ def _video_dims(node, catalog=None):
         if (soft or _lists_param(params, key)) and not is_unset(value):
             out[key] = value
     return out
+
+
+def frame_rate(node, catalog=None):
+    """{the model's name for it: the step's frame rate}. Empty when the model lists none or
+    the step has none: the provider then picks one."""
+    model = catalog_item(catalog, "video", model_of(node)) or {}
+    params = as_dict(as_dict(model.get("supported_parameters")).get("parameters"))
+    key = next((key for key in ("fps", "frames_per_second") if _lists_param(params, key)), None)
+    rate = node.fields.get("fps")
+    return {} if key is None or node.type == "model3d" or is_unset(rate) else {key: rate}
 
 
 def _known_parameters(engine, node):
@@ -218,6 +229,9 @@ def _submit(engine, node, on_cost, prompt, sources, wired=None, drop_opts=()):
     body.update(sources)
     if node.type in ("tvideo", "ivideo", "vedit"):
         body.update(lora_params(node))
+    # The frame rate alone gives way to a modelOpts copy: for long that was the only way to set
+    # one, while the step's own holds the model's default until somebody changes it.
+    body.update(frame_rate(node, engine.catalog))
     options = as_dict(node.fields.get("modelOpts"))
     body.update({k: v for k, v in options.items() if k not in drop_opts})
     body.update(dims)       # the step's own settings win over stale modelOpts keys
@@ -252,10 +266,6 @@ def _wait(engine, node, run_id):
             raise NanoodleError("completed but no %s url" % port, code="empty-result")
         return {port: engine._media_ref(url, mime=mime),
                 **_asset_outputs(engine, _parse_status_assets(answer), url, kind)}
-
-
-def _generate(engine, node, on_cost, prompt, sources, wired=None, drop_opts=()):
-    return _wait(engine, node, _submit(engine, node, on_cost, prompt, sources, wired, drop_opts))
 
 
 def _video_status_url(output):
@@ -320,14 +330,19 @@ def _video_references(engine, node, inp):
 
 def run_tvideo(engine, node, inp, on_cost):
     prompt = prompt_of(node, "no prompt")
-    return _generate(engine, node, on_cost, prompt, {}, _video_references(engine, node, inp))
+    references = _video_references(engine, node, inp)
+    return _wait(engine, node, _submit(engine, node, on_cost, prompt, {}, references))
 
 
 def run_ivideo(engine, node, inp, on_cost):
-    sources = {"imageDataUrl": engine.fit_image(node, as_url(inp["image"]))}
+    prompt = text_field(node, "prompt").strip()
+    pictures = {"imageDataUrl": (as_url(inp["image"]), "source image")}
     if inp.get("endframe"):
-        sources["last_image"] = engine.fit_image(node, as_url(inp["endframe"]))
-    return _generate(engine, node, on_cost, text_field(node, "prompt").strip(), sources)
+        pictures["last_image"] = (as_url(inp["endframe"]), "end frame")
+
+    def submit(urls):
+        return _submit(engine, node, on_cost, prompt, dict(zip(pictures, urls)))
+    return _wait(engine, node, send_pictures(engine, node, pictures.values(), 0, submit))
 
 
 def _keyframe_time(node):
@@ -349,7 +364,7 @@ def _character_image(engine, node, inp):
         engine.input_dropped(node, "character image ignored — this model would make a new video from it "
                                    "instead of editing the clip")
         return {}
-    return {"imageDataUrl": engine.fit_image(node, as_url(inp["image"]))}
+    return {"imageDataUrl": (as_url(inp["image"]), "character image")}
 
 
 def _background(node, inp):
@@ -363,7 +378,10 @@ def _background(node, inp):
 
 
 def run_vedit(engine, node, inp, on_cost):
-    wired = {**_video_references(engine, node, inp), **_character_image(engine, node, inp)}
+    prompt = text_field(node, "prompt").strip()
+    clip, wired = _source("video", inp["video"]), _video_references(engine, node, inp)
+    beside = [*clip.values(), *(url for references in wired.values() for url in references)]
+    pictures = _character_image(engine, node, inp)
     known, params = _known_parameters(engine, node)
     # A listed model never gets what its row lacks, not even a copy that
     # modelOpts kept from another model. An unknown one gets what the graph says.
@@ -373,16 +391,21 @@ def run_vedit(engine, node, inp, on_cost):
         if inp.get("keyframe"):
             engine.input_dropped(node, "keyframe image ignored — this model doesn't take keyframes")
     elif inp.get("keyframe"):
-        wired["keyframes"] = [{"time": _keyframe_time(node),
-                               "image_url": engine.fit_image(node, as_url(inp["keyframe"]))}]
+        pictures["keyframes"] = (as_url(inp["keyframe"]), "keyframe image")
     if known and "background_image" not in params:
         drop_opts.append("background_image")
         if inp.get("background"):
             engine.input_dropped(node, "background image ignored — this model doesn't take one")
     elif inp.get("background"):
         wired.update(_background(node, inp))
-    return _generate(engine, node, on_cost, text_field(node, "prompt").strip(),
-                     _source("video", inp["video"]), wired, drop_opts)
+
+    def submit(urls):
+        sent = dict(zip(pictures, urls))
+        if "keyframes" in sent:
+            sent["keyframes"] = [{"time": _keyframe_time(node), "image_url": sent["keyframes"]}]
+        return _submit(engine, node, on_cost, prompt, clip, {**wired, **sent}, drop_opts)
+    other = sum(map(inline_length, beside))
+    return _wait(engine, node, send_pictures(engine, node, pictures.values(), other, submit))
 
 
 def _words(source):
@@ -392,27 +415,29 @@ def _words(source):
 
 _SOUND_LIMIT = _words(r"up to\s+(\d+(?:\.\d+)?)\s*seconds?")
 _SOUND_LENGTH = _words(r"audio.{0,15}duration")
-_TOO_LARGE = _words(r"large|inline|4 MB")
 _TWO_VOICES = _words(r"left.{0,6}audio|right.{0,6}audio|left and right")
 
 
-def _shorter_track(error):
-    """How many seconds of sound to send instead, or None when another length would not help.
+# Most seconds of mono sound at 24 kHz that ride in one request beside a picture.
+_MOST_TRIMMED = 60
+
+
+def _longest_track(error):
+    """The most seconds of sound that a refusal says this model takes, or None when it is final.
 
     Avatar models limit the length of the sound, and the catalog does not say so reliably.
-    Only what never left, or was refused without a price, a job or a redirect, may go out again.
+    Only what was refused without a price, a job or a redirect may go out again. A refusal that
+    just calls something too large does not say what would fit.
     """
     refused = error.code == "http" and getattr(error, "unbilled", False)
     if error.code == "x402":
         refused = error.status in (400, 413, 415, 422)
-    if not refused and error.code != "body-too-large":
+    if not refused:
         return None
     said = str(error)
     limit = _SOUND_LIMIT.search(said)
     if limit and _SOUND_LENGTH.search(said):
-        return min(60, max(1, float(limit[1]) - 0.1))
-    if _TOO_LARGE.search(said):
-        return 15       # a guess that also fits the models that take 30 seconds
+        return float(limit[1])
     if _TWO_VOICES.search(said) and error.code != "x402":
         raise NanoodleError("This avatar model needs two separate audio tracks (multi-speaker). "
                             "Pick a single-speaker avatar model.", code="unsupported-model-input") from None
@@ -435,20 +460,33 @@ def _trimmed_track(engine, url, seconds):
 
 
 def run_lipsync(engine, node, inp, on_cost):
-    prompt = text_field(node, "prompt").strip()
-    sources = {}
+    """Sound and portrait share one request. The portrait gives way. The sound is never cut to
+    make it fit, because the video would end in the middle of a sentence and be paid for."""
+    prompt, sound = text_field(node, "prompt").strip(), as_url(inp["audio"])
+    pictures = []
     if inp.get("image"):
         if lipsync_needs_portrait(model_of(node), engine.catalog):
-            sources["imageDataUrl"] = engine.fit_image(node, as_url(inp["image"]))
+            pictures.append((as_url(inp["image"]), "portrait image"))
         else:
             engine.input_dropped(node, "portrait image ignored — the catalog doesn't say this model animates one")
+    portrait = {}       # as it went out last
+
+    def post(track):
+        return _submit(engine, node, on_cost, prompt, {**portrait, **_source("audio", track)})
+
+    def submit(track, refused):
+        def send(urls):
+            portrait.update(zip(("imageDataUrl",), urls))
+            return post(track)
+        return send_pictures(engine, node, pictures, inline_length(track), send, refused)
     try:
-        run_id = _submit(engine, node, on_cost, prompt, {**sources, **_source("audio", inp["audio"])})
+        run_id = submit(sound, lambda cause: sound_too_long(portrait_room(pictures[0][0]) if pictures else 0, cause))
     except NanoodleError as error:
         # The one request that is sent again: nothing was started, and this time it is a different one.
-        seconds = _shorter_track(error)
-        if seconds is None:
+        longest = _longest_track(error)
+        if longest is None:
             raise
+        seconds = min(_MOST_TRIMMED, max(1, longest - 0.1))
         if error.code == "x402":
             advice = NanoodleError("%s — the track is too long for this model: shorten it to %ds with a Trim audio "
                                    "node before the next run. It was not trimmed here, because sending it again "
@@ -456,14 +494,22 @@ def run_lipsync(engine, node, inp, on_cost):
                                    code="x402", status=error.status)
             advice.payment_id = error.payment_id
             raise advice from None
-        engine.note(node, "the model takes no more than %ds of audio here — trimming the track" % round(seconds))
-        track = _trimmed_track(engine, as_url(inp["audio"]), seconds)
-        run_id = _submit(engine, node, on_cost, prompt, {**sources, "audioDataUrl": track})
+        track = _trimmed_track(engine, sound, seconds)
+        engine.sent_changed(node, "audio-trimmed", (
+            "only the first %s s of the audio were used: the provider takes at most %s s for this model%s" % (
+                js_string(round_half_up(seconds * 10) / 10), js_string(longest),
+                ", and about %d s fit into a request" % _MOST_TRIMMED if seconds < longest - 0.1 else "")))
+        # The same portrait again, unless this sound leaves less room for it than the first did.
+        if sum(map(inline_length, (*portrait.values(), track))) <= INLINE_IMAGE_BUDGET:
+            run_id = post(track)
+        else:
+            run_id = submit(track, lambda _cause, refusal=error: refusal)
     return _wait(engine, node, run_id)
 
 
 def _view_images(engine, node, views):
-    """The request key for several ordered views, or None when only the first one can be used."""
+    """(the request key for several ordered views, the views it takes), or None when only the
+    first one can be used."""
     from .estimate import model3d_view_spec
     spec = model3d_view_spec(engine.catalog, model_of(node))
     if not spec or len(views) < spec["min"]:
@@ -474,11 +520,7 @@ def _view_images(engine, node, views):
     if len(views) > spec["cap"]:
         engine.input_dropped(node, "dropped %d view image(s) over this model's limit of %d"
                              % (len(views) - spec["cap"], spec["cap"]))
-    sent = [engine.fit_image(node, view) for view in views[:spec["cap"]]]
-    if sum(map(len, sent)) > MEDIA_INLINE_MAX:
-        raise NanoodleError("view images are too large to send inline (~4 MB max) — "
-                            "use fewer or smaller images", code="body-too-large")
-    return {spec["key"]: sent}
+    return spec["key"], views[:spec["cap"]]
 
 
 def run_model3d(engine, node, inp, on_cost):
@@ -489,7 +531,7 @@ def run_model3d(engine, node, inp, on_cost):
     if prompt and not takes["text"]:
         engine.note(node, "This model takes an image only — the prompt stays, but this run ignores it.")
         prompt = ""
-    wired, drop_opts = {}, ()
+    wired, view_key = {}, None
     if inp.get("model"):
         if takes["mesh"]:
             wired["model_url"] = as_url(inp["model"]).strip()
@@ -498,9 +540,14 @@ def run_model3d(engine, node, inp, on_cost):
                                        "but this run ignores it.")
     image = takes["image"] and as_url(inp.get("image") or node.fields.get("image"))
     views = media_ports(inp, EDIT_IMG_RE) if image and "model_url" not in wired else []
+    pictures = [(image.strip(), "source image")] if image else []
     if len(views) > 1 and (several := _view_images(engine, node, views)):
-        # The views are the whole input: no stale image saved under another model.
-        wired.update(several)
-        image, drop_opts = "", MODEL3D_IMAGE_KEYS
-    sources = {"imageDataUrl": engine.fit_image(node, image.strip())} if image else {}
-    return _generate(engine, node, on_cost, prompt, sources, wired, drop_opts)
+        view_key, views = several
+        pictures = [(view, "view image") for view in views]
+
+    def submit(urls):
+        if view_key:    # the views are the whole input: no stale image saved under another model
+            return _submit(engine, node, on_cost, prompt, {}, {view_key: urls}, MODEL3D_IMAGE_KEYS)
+        return _submit(engine, node, on_cost, prompt, dict(zip(("imageDataUrl",), urls)), wired)
+    other = sum(map(inline_length, wired.values()))
+    return _wait(engine, node, send_pictures(engine, node, pictures, other, submit))

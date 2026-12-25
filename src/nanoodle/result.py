@@ -86,8 +86,9 @@ class RunResult(object):
         # A trim changes what the run paid for, so it is disclosed here as well as on the
         # progress stream — never silently.
         self.prompt_trims = prompt_trims or []
-        # what a step left out of its request because the model does not take it:
-        # [{code, message, node_id, name}], code "input-dropped".
+        # what a step left out of its request or sent otherwise than wired or set, and files that
+        # got lost: [{code, message, node_id, name}], code "input-dropped", "setting-dropped",
+        # "image-resized", "audio-trimmed" or "download".
         self.notices = notices or []
         # x402 deposits this run asked the wallet to send (empty on a keyed run):
         # [{node_id, payment_id, amount, pay_to, explorer_url, trace, status,

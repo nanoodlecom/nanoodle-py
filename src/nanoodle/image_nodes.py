@@ -2,10 +2,11 @@
 
 import re
 
-from .catalog import catalog_item, image_limit
+from .catalog import catalog_item, image_limit, lists_aspect_ratio
 from .errors import NanoodleError
-from .fields import number_of
+from .fields import is_blank, number_of
 from .graph import EDIT_IMG_RE
+from .inline_images import send_pictures
 from .lora import air_params, lora_params
 from .media import MEDIA_INLINE_MAX, as_url, b64_image_mime
 from .models import ASPECT_RATIO_MODELS
@@ -33,17 +34,20 @@ def asked_variations(value):
     return max(1, int(number_of(value) or 1))
 
 
-def image_extras(node):
-    """What the step's own fields add to a request. Raises on a setting that cannot
-    be sent, so asking before the run finds it before anything is paid."""
+def image_extras(node, catalog=None):
+    """What the step's own fields add to a request. A shape in modelOpts wins over the
+    step's. Raises on a setting that cannot be sent."""
     fields, model = node.fields, model_of(node)
     body = {**image_model_opts(fields.get("modelOpts")), **lora_params(node)}
     seed = number_of(fields.get("seed"))
     if seed is not None:
         body["seed"] = seed
     body.update(air_params(node))
-    if model in ASPECT_RATIO_MODELS:    # no other model gets an aspect left over from one that did
-        body["aspect_ratio"] = js_trim(text_field(node, "aspect")) or ASPECT_RATIO_MODELS[model]
+    if is_blank(body.get("aspect_ratio")) and (model in ASPECT_RATIO_MODELS or lists_aspect_ratio(catalog, model)):
+        aspect = fields.get("aspect")
+        shape = ASPECT_RATIO_MODELS.get(model) if is_unset(aspect) else js_string(aspect)
+        if shape:
+            body["aspect_ratio"] = shape
     return body
 
 
@@ -77,7 +81,7 @@ def _generate(engine, node, on_cost, prompt, n=1, **sources):
     if prompt:
         body["prompt"] = prompt  # omit when blank — upscalers run with no instruction
     body.update(sources)
-    body.update(image_extras(node))
+    body.update(image_extras(node, engine.catalog))
     return _images(engine._billed_json(engine._post_json(IMG_ENDPOINT, body), on_cost))
 
 
@@ -110,12 +114,10 @@ def run_edit(engine, node, inp, on_cost):
         # A graph can hold more references than the model it was switched to takes.
         engine.input_dropped(node, "dropped %d image(s) over this model's limit of %d" % (len(images) - most, most))
         images = images[:most]
-    images = [engine.fit_image(node, url) for url in images]
-    if sum(map(len, images)) > MEDIA_INLINE_MAX:
-        raise NanoodleError("reference images too large (~4 MB combined limit) — use fewer or smaller images",
-                            code="body-too-large")
-    return _all_images(engine, _generate(engine, node, on_cost, js_trim(text_field(node, "prompt")),
-                                         imageDataUrl=images if len(images) > 1 else images[0]))
+    prompt = js_trim(text_field(node, "prompt"))
+    return _all_images(engine, send_pictures(
+        engine, node, [(url, "source image") for url in images], 0,
+        lambda urls: _generate(engine, node, on_cost, prompt, imageDataUrl=urls if len(urls) > 1 else urls[0])))
 
 
 def run_inpaint(engine, node, inp, on_cost):
