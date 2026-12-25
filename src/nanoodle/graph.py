@@ -8,7 +8,7 @@ import itertools
 import math
 import re
 
-from .branches import PORTS as BRANCH_PORTS, is_branch_decider, plan_branches, potentially_skipped_nodes
+from .branches import is_branch_decider, plan_branches, potentially_skipped_nodes
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of, strict_json
 from .media import is_data_url
@@ -424,7 +424,6 @@ def competing_input_issues(links):
 
 
 _OPTIONAL_OUTPUTS = {
-    "decide": BRANCH_PORTS,
     "edit": ("layers",),
     "inpaint": ("layers",),
     "sprite-stack-render": ("video",),
@@ -433,7 +432,8 @@ _OPTIONAL_OUTPUTS = {
 
 
 def _always_brings(graph, link):
-    """Does the step before give this output whenever it runs?"""
+    """Does the step before give this output whenever it runs? A wire from the yes or no of a Decide counts: on the
+    other route it is not there at all."""
     source = graph.node(link.from_node)
     # A step that is skipped when it fails can have a fallback on the same input.
     if source.fields.get("onError") == "skip":

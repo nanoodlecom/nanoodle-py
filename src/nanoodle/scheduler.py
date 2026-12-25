@@ -535,9 +535,12 @@ class GraphRun(object):
             link for link in self.wires.inbound(node.id) if self._fills_field(node, link)
             and (link.to_port not in brought or is_setting_port(node.type, link.to_port))]), node.name)
         # The first wire that brings something unusable names the reason; a time limit is read last.
-        for link in sorted(links, key=lambda link: link.to_port == "timeoutMs"):
+        limit = None
+        for link in links:
             port = link.to_port
-            if is_setting_port(node.type, port):
+            if port == "timeoutMs":
+                limit = link
+            elif is_setting_port(node.type, port):
                 texts[port] = wired_text(self._value(link))
             elif self._fills_field(node, link):
                 ready.fields[port] = wired_field(node, port, self._value(link))
@@ -552,6 +555,8 @@ class GraphRun(object):
             floor = wired_frames_floor(self.wires, node.id)
             if floor > max(1, number_of(ready.fields.get("frames")) or 1):
                 ready.fields["frames"] = floor
+        if limit:
+            ready.fields["timeoutMs"] = wired_field(node, "timeoutMs", self._value(limit))
         return ready, not_sent
 
     def _fills_field(self, node, link):

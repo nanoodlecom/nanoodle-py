@@ -129,6 +129,15 @@ class ModelListTest(MockedTest):
                 self.assertEqual((error.code, "are not known" in str(error)), ("invalid-setting", True))
         self.assertEqual({request.method for request in self.mock.requests}, {"GET"})
 
+    def test_a_wired_time_limit_is_read_after_the_other_settings(self):
+        self.mock.script("POST", "/api/v1/chat/completions", {"json": {"choices": [{"message": {"content": "no size"}}]}})
+        self.mock.script("GET", self.LIST, {"json": {"data": CATALOG["image"]}})
+        for order in (1, -1):
+            wired = graph("size", "", source="llm")
+            wired["links"] = [*wired["links"], {"from": {"node": "t", "port": "text"},
+                                                "to": {"node": "n", "port": "timeoutMs"}}][::order]
+            self.assertEqual(self.refused(self.wf_dict(wired)).code, "invalid-setting")
+
     def test_a_transport_of_the_caller_may_fail_in_any_way(self):
         def broken(*_args, **_kwargs):
             raise RuntimeError("no network here")

@@ -423,6 +423,8 @@ def _check_model_input(node, ports, lists, catalog):
         if wired and not chat_model_can(catalog, model, capability):
             raise NanoodleError("%s cannot %s — pick a model that can, or remove the %s wire" % (model, what, port),
                                 code="unsupported-model-input")
+    if "document" in clips:
+        _check_reads_documents(catalog_item(catalog, "chat", model))
 
 
 def _check_held_media(node, ports, media, wired_fields, catalog):
@@ -476,7 +478,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         raise NanoodleError("pick a model first", code="no-model")
     if "model" not in wired_fields:
         _check_video_picture(node, ports, catalog)
-    message = _missing_media(node, ports, wired_fields, catalog, blank) or _missing_text(node, wired_fields, catalog)
+    message = _missing_media(node, ports, wired_fields, catalog, blank)
     if node.type == "choice" and "options" not in wired_fields and not choice_options(node.fields.get("options")):
         message = "no options — this Choice has no options to pick from"
     if message:
@@ -507,6 +509,9 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     if node.type == "tts" and "model" not in wired_fields:
         check_voice_sample(model_of(node), catalog, "audio" in ports, media.get("audio"),
                            None if "extraJson" in wired_fields else partial(extra_json, node))
+    message = _missing_text(node, wired_fields, catalog)
+    if message:
+        raise NanoodleError(message, code="missing-input")
     _check_settings(node, wired_fields, catalog)
     if node.type == "mixaudio" and "mode" not in wired_fields:
         _check_starts(node.fields, ports)
@@ -514,8 +519,6 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         check_mask_source(picture.solid, node.fields.get("from"))
     if picture and node.type == "qr" and "text" not in wired_fields:
         check_qr_picture(node.fields.get("text"), picture.short)
-    if node.type == "llm" and "document" in ports and "model" not in wired_fields:
-        _check_reads_documents(catalog_item(catalog, "chat", model_of(node)))
     _check_held_media(node, ports, media, wired_fields, catalog)
     if node.type == "endpoint" and not {"url", "mode"} & (ports | wired_fields):
         endpoint_url(endpoint_resolve_target(node, None)["url"])

@@ -14,7 +14,7 @@ from urllib.parse import quote, unquote
 from .errors import NanoodleError
 from .inline_images import INLINE_IMAGE_BUDGET, text_length
 from .media import MEDIA_INLINE_MAX, is_data_url
-from .unset import js_trim
+from .unset import js_trim, js_truthy
 
 # Ending of the file name -> media type.
 _TYPES = {"pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "csv": "text/csv"}
@@ -140,8 +140,10 @@ def check_document(url, text_wired=False):
 
 def document_text(url):
     """The text of a stored document: "" without a document, None when it has none."""
-    document = _read(url) if url else None
-    return _text_of(document) if document else None if url else ""
+    if not js_truthy(url):
+        return ""
+    document = _read(url)
+    return document and _text_of(document)
 
 
 def with_document(prompt, url):

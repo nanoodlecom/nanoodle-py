@@ -22,6 +22,9 @@
 
 ### Fixed
 - A text that a branching Decide or a Split text step brings to the `model` of a 3D step picks the model. It used to be taken for a mesh, and the step failed after the Decide was paid for.
+- An input that a branching Decide and another step both fill is refused before the Decide is paid for, when no answer can leave a single wire.
+- A `data:` URL whose base64 leaves out the padding can be saved and used by local steps. A very long damaged one no longer holds up the check before a run.
+- The estimate counts the characters of a text as nanoodle-js does. An emoji counts as two.
 
 ## 0.11.0 (2026-12-25)
 

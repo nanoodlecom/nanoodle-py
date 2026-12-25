@@ -297,7 +297,7 @@ def parse_data_url(url):
     mime = meta.split(";")[0] or "application/octet-stream"
     if ";base64" in meta.lower():
         try:
-            data = base64.b64decode(payload)
+            data = base64.b64decode(payload + "==")     # it may be left out, and needless padding is ignored
         except (binascii.Error, ValueError) as e:
             raise NanoodleError("invalid base64 in data: URL (%s)" % e)
     else:

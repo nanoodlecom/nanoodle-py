@@ -2,7 +2,10 @@
 
 import unittest
 
+from nanoodle import NanoodleError
+from nanoodle.graph import Node
 from nanoodle.models import VOICE_SAMPLES
+from nanoodle.requirements import check_step
 from nanoodle.voice_sample import UNKNOWN, _sample_key, is_unknown_sampler
 from tests._util import MockedTest
 from tests.harness import binary_response
@@ -26,6 +29,12 @@ class VoiceSampleTest(MockedTest):
             self.assertFalse(is_unknown_sampler(model, None))
         self.assertTrue(is_unknown_sampler("some-voice", None))
         self.assertFalse(is_unknown_sampler("some-voice", {"audio": [{"id": "some-voice"}]}))
+
+    def test_a_model_that_cannot_copy_a_voice_is_named_before_a_missing_text(self):
+        with self.assertRaises(NanoodleError) as caught:
+            check_step(Node("s", "tts", {"model": "some-voice"}), ["audio"],
+                       catalog={"audio": [{"id": "some-voice", "supported_parameters": {}}]})
+        self.assertEqual(caught.exception.code, "unsupported-model-input")
 
     def test_nothing_is_looked_up_for_a_graph_that_needs_no_list(self):
         self.mock.script("POST", "/api/v1/audio/speech", binary_response(b"ID3\4sound", cost=0))
