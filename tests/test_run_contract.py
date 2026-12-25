@@ -106,7 +106,8 @@ class PreflightTest(RunCase):
                     [step("c", "image", model="", prompt="p"), step("b", "image", model="m", prompt=" ")])
 
     def test_choice_without_options(self):
-        self.refuse("missing-input", "no options", [step("c", "choice", options=" \n")])
+        for fields in ({}, {"onError": "skip"}):      # nobody can pick, so no step before it is paid for
+            self.refuse("missing-input", "Choice", [step("c", "choice", options=" \n", **fields)])
 
     def test_decide_without_enough_to_decide(self):
         self.refuse("missing-input", "at least two labels",

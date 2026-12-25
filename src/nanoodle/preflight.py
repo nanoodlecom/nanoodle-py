@@ -152,7 +152,7 @@ def apply_defaults(graph, specs, supplied):
             continue
         if saved:
             fields[spec.field] = spec.default
-        elif not spec.optional and spec.kind != "choice":   # check_step reports a choice with no options
+        elif not spec.optional:
             missing.append((spec, node))
     if missing:
         node = missing[0][1]
