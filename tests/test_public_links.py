@@ -31,6 +31,8 @@ class CheckedLinkTest(unittest.TestCase):
             self.assertEqual(checked_link(link), link)
         self.assertEqual(checked_link(" HTTPS://Files.Example:443/a b.mp4\n"), "https://files.example/a%20b.mp4")
         self.assertEqual(checked_link("https:\\\\bücher.example\\x\\..\\é"), "https://xn--bcher-kva.example/%C3%A9")
+        for port, spelled in ((":", ""), (":00443", ""), (":00080", ":80"), (":0", ":0"), (":000", ":0")):
+            self.assertEqual(checked_link("https://files.example%s/a" % port), "https://files.example%s/a" % spelled)
 
     def test_others_are_refused_in_any_spelling(self):
         for link in ("", None, "a.mp4", "files.example/a.mp4", "http://files.example/a.mp4", "ftp://files.example/a.mp4",
