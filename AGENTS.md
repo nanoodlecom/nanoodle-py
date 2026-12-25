@@ -85,7 +85,7 @@ python -m nanoodle run greeting.json --json
 
 ## What depends on this repo
 
-- **Website.** `llms-full.txt` in [nanoodle](https://github.com/nanoodlecom/nanoodle) copies the README intro and the sections "At a glance", "Install", "Quickstart (library)", "CLI" and "Supported nodes". Keep those headings. After changing them, run `NANOODLE_PY=<this checkout> node scripts/gen-llms-full.mjs` there. The table under "Supported nodes" must keep its header `| runs | node types |` and three rows, and must not name `composite` or `depthshift`, which the editor does not have.
+- **Website.** `llms-full.txt` in [nanoodle](https://github.com/nanoodlecom/nanoodle) copies the README intro and the sections "At a glance", "Install", "Quickstart (library)", "CLI" and "Supported nodes". Keep those headings. After changing them, run `NANOODLE_PY=<this checkout> node scripts/gen-llms-full.mjs` there. The table under "Supported nodes" must keep its header `| runs | node types |` and three rows, and must not name `depthshift`, which the editor does not have.
 - **Links from outside** go to `#install`, `#render-a-3d-model-locally` and `#make-a-sprite-animation` in the README, and to `docs/`.
 - **`src/nanoodle/render3d_assets/`** and **`src/nanoodle/page_assets/`** have the same files as the `render3d-assets` and `page-assets` folders of nanoodle-js. `conformance/sync.mjs` checks them. Do not edit them here.
 - Existing keys of the report, events and names in `nanoodle.__all__` are public. Add, do not rename.

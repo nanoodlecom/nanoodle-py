@@ -495,8 +495,8 @@ class PlacesTest(DocsTest):
         self.assertEqual(len(table.splitlines()), 3)
         named = set(re.findall(r"[a-z][a-z0-9-]*", re.sub(r"\([^)]*\)", "", "".join(
             row.split("|")[2] for row in table.splitlines()))))
-        # upload stands for all three. The editor has no composite and no depthshift.
-        self.assertEqual(named, set(graph.NODE_TYPES) - {"aupload", "vupload", "composite", "depthshift"})
+        # upload stands for all three. The editor has no depthshift.
+        self.assertEqual(named, set(graph.NODE_TYPES) - {"aupload", "vupload", "depthshift"})
         for anchor in ("install", "render-a-3d-model-locally", "make-a-sprite-animation"):
             self.assertIn(anchor, anchors(readme))
 

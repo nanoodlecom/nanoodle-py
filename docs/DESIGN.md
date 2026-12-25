@@ -172,7 +172,7 @@ These steps are a loop: a chat model writes a page, Chromium plays it, the model
 
 - The page reads what models write, so it is not trusted. Check every message, and add no question that gives it more than the step needs.
 - `sealed_browser.py` starts both browsers. The sandbox is on, each request but the one for the page is refused, and each play gets a fresh profile. Playwright turns the sandbox off unless it is told otherwise, and keeps downloads.
-- Each browser has a Playwright of its own. A game can send so much that Playwright's helper program ends. That ends the plays only, and the game that was paid for stays.
+- Each browser has a Playwright of its own. A game can send so much that Playwright's helper program ends. That ends the plays only, and the game that was paid for stays. No repair follows: the error of a play has the code `media-failed` when its browser has gone, and none for what a page does wrong.
 - Each of these steps has one asyncio loop on a thread of its own. Requests and files go through `engine` on other threads, so a step limit, Ctrl-C and SIGTERM end both browsers also while a page hangs.
 - What goes to Playwright in a message takes long, half a minute for 60 MB. So its helper program fetches each page from a `PageServer` on this computer, once for all plays of that page.
 - `chat_stream.py` puts a streamed answer together. When the stream breaks, what came so far is kept and paid for, and nothing is sent again.

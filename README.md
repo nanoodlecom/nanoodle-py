@@ -196,21 +196,22 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, mask, qr, lettering, vlettering†, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, vframes, combine, soundtrack, trim, trimvideo, extractaudio, mixaudio |
-| NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§, game¶, draw2d¶, build3d¶ |
+| NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§, game¶, draw2d¶, build3d¶ |
 
-**composite** (several pictures into one) and **depthshift** (a picture with a depth map
-into a moving video) are local too. They need no key.
-
+These are all the steps of the editor. One more is not in it: **depthshift** makes a moving
+video out of a picture and its depth map. It is local and needs FFmpeg.
 [Every step with its ports, fields and needs](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-format.md#node-types-and-ports).
 
-- **mask:** makes a black and white picture for `inpaint` out of a cutout or by brightness.
-- † **Local media:** `resize`, `composite`, `mask`, trimming of PCM WAV and joining of matching
-  MP4 files with `dedup: false` work without FFmpeg. Everything else needs `ffmpeg` and
-  `ffprobe` on your `PATH`. So does `vlettering`. An SVG needs Chromium, [like `render3d`](#render-a-3d-model-locally).
+- † **FFmpeg:** these steps need `ffmpeg` and `ffprobe` on your `PATH`. Without them only `resize`,
+  trimming of PCM WAV and joining of matching MP4 files with `dedup: false` work.
+- **Chromium:** `render3d`, `lettering`, `vlettering`, most looks of `qr`, the steps marked ¶ and every
+  step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
+- **composite, mask:** `composite` puts several pictures into one. `mask` makes a black and white
+  picture for `inpaint` out of a cutout or by brightness.
 - \* **inpaint:** white in the mask is painted, black is kept.
-- † **decide:** picks a picture, chooses a label, scores, or answers yes or no. With
+- **decide:** picks a picture, chooses a label, scores, or answers yes or no. With
   pictures it needs FFmpeg.
 - ‡ **model3d:** turns pictures or a prompt into a 3D file, or works on a file you have.
   The output port is `model`, and models that also give depth, masks, points or a report
@@ -226,7 +227,6 @@ Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main
 The `game` step asks a chat model for a whole browser game. Then it plays the game in
 Chromium, shows the model what went wrong, and applies the repairs. It stops when every
 check holds. One check is a win that the step repeats from its keys on a fresh page.
-It needs the extra package and Chromium, [like `render3d`](#render-a-3d-model-locally).
 
 Save this as `game.json`. **A game costs about 0.10 to 2 USD.**
 
@@ -257,7 +257,7 @@ Few models can do this. Those that did it in our test are in `GAME_BUILDERS` in
 
 Wire 3D models (GLB files) into `mesh`, `mesh2` and so on for a 3D game. It uses their
 animations. Wire videos into `vid1`, `vid2` and so on: behind the title, as a cutscene, or on a
-screen in the game's world. That needs `ffmpeg`.
+screen in the game's world. Videos need FFmpeg.
 
 The game is code that a model wrote, so it runs in Chromium's own sandbox and reaches no
 network. Where that sandbox cannot start, as in most containers, the step says so. Set
@@ -297,14 +297,15 @@ skip the second command.
 
 ### Draw words and textures locally
 
-`qr` makes a code out of a link or a text, alone or on a picture. With `"look": "plain"` it is
-black and white and needs no other program. The other looks, such as `snow` and `marble`, need the
-extra package, Chromium and about half a minute.
+All of this is free. `qr` makes a code out of a link or a text, alone or on a picture. With
+`"look": "plain"` it is black and white and needs no other program. The other looks, such as `snow`
+and `marble`, take about half a minute.
+
+An image input can hold a recipe of the editor's Texture maker in place of a file, and draws it
+when it runs. That needs Chromium too.
 
 `lettering` sews words onto cloth. Wire a picture to `material` or `background` to make the
-letters or the ground from it. An image input can hold a recipe of the editor's Texture maker
-in place of a file, and draws it when it runs. Both need the extra package and Chromium,
-[like `render3d`](#render-a-3d-model-locally). All of this is free. Save this as `sign.json`:
+letters or the ground from it. Save this as `sign.json`:
 
 ```json
 {
@@ -318,8 +319,8 @@ nanoodle-py run sign.json --input Words="Open late" --set sign.finish=thread --o
 ```
 
 `vlettering` makes a film in which the words arrive, move and leave: titles over a clip that you
-wire to `video`, a lyric video for a song wired to `audio`, or a film of the words alone. It needs
-FFmpeg too. Change `lettering` to `vlettering` in `sign.json` and try
+wire to `video`, a lyric video for a song wired to `audio`, or a film of the words alone.
+Change `lettering` to `vlettering` in `sign.json` and try
 
 ```sh
 nanoodle-py run sign.json --set sign.finish=neon --set sign.duration=3 --out ./sign

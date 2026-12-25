@@ -160,9 +160,14 @@ def move_views(inp, chosen, runs, catalog):
     return moved
 
 
+# The steps that open a 3D file here, and the port for it. They read GLB.
+_OPENS_GLB = {"render3d": "model", "slice-3d": "model", "game": "mesh[0-9]*", "build3d": "mesh"}
+
+
 def feeds_glb_step(takers):
-    """Does one of these wires (engine.takers) lead to a step that opens a 3D file here? They read GLB."""
-    return any(out == into == "model" and ntype in ("render3d", "slice-3d") for out, into, ntype in takers)
+    """Does one of these wires (engine.takers) lead to a step that opens a 3D file here?"""
+    return any(out == "model" and ntype in _OPENS_GLB and re.fullmatch(_OPENS_GLB[ntype], into)
+               for out, into, ntype in takers)
 
 
 def _is_glb(option):

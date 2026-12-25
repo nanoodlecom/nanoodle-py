@@ -65,8 +65,8 @@ def header_size(data):
 # ---- the largest picture that a model takes -------------------------------------
 
 # The catalog list that has a step's model, "video" for the others.
-_LISTS = {"llm": "chat", "vision": "chat", "image": "image", "edit": "image", "inpaint": "image",
-          "model3d": "model3d"}
+_LISTS = {"llm": "chat", "vision": "chat", "game": "chat", "draw2d": "chat", "build3d": "chat",
+          "image": "image", "edit": "image", "inpaint": "image", "model3d": "model3d"}
 
 
 def upscale_factor(params, fields):
