@@ -322,6 +322,20 @@ class WholeExchangeTest(unittest.TestCase):
         self.assertIsNone(engine._poll_once(server.url, 0.3, "job-7"))
         self.assertLess(time.monotonic() - started, 1.5)
 
+    def test_an_answer_in_pieces_is_heard_as_it_comes_and_keeps_its_price_when_it_breaks_off(self):
+        heard, in_time, charged = threading.Event(), [], []
+
+        def script(n):
+            yield (b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 999\r\n\r\n"
+                   b'data: {"choices":[{"delta":{"content":"half"}}],"cost":0.25}\n\n')
+            in_time.append(heard.wait(3))
+            yield CLOSE
+        engine = Engine("k", self.server(script).url, default_http)
+        with self.assertRaises(NanoodleError) as ctx:
+            engine._streamed_json("/chat", {}, lambda text, _thought: heard.set() if text() == "half" else None,
+                                  lambda usd, _balance: charged.append(usd))
+        self.assertEqual((in_time, charged, ctx.exception.code), ([True], [0.25], "network"))
+
     def test_a_long_download_is_not_cut_off_while_it_makes_progress(self):
         def script(n):
             yield b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n"

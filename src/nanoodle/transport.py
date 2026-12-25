@@ -318,7 +318,8 @@ def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow
     hops = ()
     try:
         for _ in range(MAX_REQUESTS):
-            resp = ask_once(http, method, url, headers, body, timeout, leaving=leaving, answered=answered)
+            resp = ask_once(http, method, url, headers, body, timeout, leaving=leaving, answered=answered,
+                            arrived=arrived)
             if isinstance(resp, HttpResponse):
                 resp.redirects = hops
             target = redirect_target(resp, url)
