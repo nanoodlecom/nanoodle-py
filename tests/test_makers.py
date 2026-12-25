@@ -592,6 +592,11 @@ class BrowserStartTest(unittest.TestCase):
         self.assertNotRegex(step.error, "sandbox on this computer")
 
 
+def helpers():
+    """Playwright's helper programs, one for each browser."""
+    return [pid for pid in started_by(os.getpid()) if os.readlink("/proc/%d/exe" % pid).endswith("/node")]
+
+
 @needs_browser
 @unittest.skipUnless(sys.platform == "linux", "reads /proc")
 class StoppedStepTest(unittest.TestCase):
@@ -648,12 +653,19 @@ class StoppedStepTest(unittest.TestCase):
 
         def asked_for(seconds):
             return lambda _since: bool(asked) and time.monotonic() > asked[0] + seconds
+
+        def busy(since):        # as with a large page
+            now = asked_for(1)(since)
+            for pid in helpers() if now else ():
+                os.kill(pid, signal.SIGSTOP)
+            return now
         for name, page, answer, when, limit in (
                 ("while it starts", None, None, lambda s: s > 0.7, None),
                 ("while the loop page loads", slow, None, lambda s: s > 3, None),
                 ("while the loop page computes", endless, None, lambda s: s > 3, None),
                 ("while the model writes", None, wait, asked_for(0.1), None),
                 ("while a game hangs", None, hang, asked_for(2), None),
+                ("while Playwright is busy", None, hang, busy, None),
                 ("at its own limit", None, hang, None, 6000)):
             with self.subTest(name):
                 asked.clear()
@@ -662,8 +674,7 @@ class StoppedStepTest(unittest.TestCase):
     def test_a_game_that_ends_playwright_ends_only_its_own_plays(self):
         """An answer of 300 MB does that. Here somebody kills Playwright's helper program for the plays."""
         def answer(_body):
-            helpers = [pid for pid in started_by(os.getpid()) if os.readlink("/proc/%d/exe" % pid).endswith("/node")]
-            timer = threading.Timer(1, os.kill, (max(helpers), signal.SIGKILL))
+            timer = threading.Timer(1, os.kill, (max(helpers()), signal.SIGKILL))
             self.addCleanup(timer.join)
             timer.start()
             return fenced(ENDLESS)
