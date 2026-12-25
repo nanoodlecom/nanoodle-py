@@ -109,6 +109,15 @@ class PreflightTest(RunCase):
         for fields in ({}, {"onError": "skip"}):      # nobody can pick, so no step before it is paid for
             self.refuse("missing-input", "Choice", [step("c", "choice", options=" \n", **fields)])
 
+    def test_a_wired_time_limit_of_a_film_is_read_when_its_turn_comes(self):
+        """The check before a run looks at the words and settings that a Text step brings, not at this."""
+        wf = Workflow.from_dict({"nodes": [step("t", "text", text="16:9"), step("x", "vlettering", text="Hi")],
+                                 "links": [link("t", "text", "x", "timeoutMs")]})
+        with mock.patch("nanoodle.preflight.check_tool"), self.assertRaises(RunError) as ctx:
+            wf.run()
+        nodes = ctx.exception.result.nodes
+        self.assertEqual((nodes["t"].status, nodes["x"].code), ("done", "invalid-timeout"))
+
     def test_decide_without_enough_to_decide(self):
         self.refuse("missing-input", "at least two labels",
                     [step("d", "decide", model="m", mode="choose", question="q", options="one")],

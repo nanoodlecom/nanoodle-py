@@ -213,7 +213,7 @@ def _with_brought(graph, wires, node, wired_fields):
     fields, unknown = dict(node.fields), set()
     for field, (source, _port) in wired_fields.items():
         held = graph.node(source)
-        if wires.inbound(source) or held.type not in ("text", "choice"):
+        if wires.inbound(source) or held.type not in ("text", "choice") or field == "timeoutMs":
             unknown.add(field)
             continue
         text = held.fields.get("text") if held.type == "text" else chosen_option(
