@@ -781,6 +781,17 @@ class LostFileTest(RunCase):
         self.assertIn("id p0", str(ctx.exception))
         self.assertNotIn("secret", str(ctx.exception))
 
+    def test_a_link_of_the_provider_that_a_wire_brings_and_that_is_gone(self):
+        nodes = [step("t", "text", text="https://nano-gpt.com/api/images/content?id=p0&sig=secret"),
+                 step("v", "vision", model="m", q="what?")]
+        with self.assertRaises(RunError) as ctx:
+            self.run_step(nodes, {}, "id=p0", [link("t", "text", "v", "image")])
+        (error,) = ctx.exception.result.errors
+        self.assertEqual((error["code"], error["node_id"]), ("download", "v"))
+        self.assertTrue(error["url"].endswith("/api/images/content?id=p0&sig=secret"))
+        self.assertIn("id p0", error["message"])
+        self.assertNotIn("secret", error["message"])
+
 
 class ListOfPicturesTest(RunCase):
     """The ``images`` output holds a list. Every picture step can take it."""

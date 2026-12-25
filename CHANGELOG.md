@@ -63,6 +63,8 @@
 - An SVG that starts with a document type is recognised.
 - FBX, OBJ, STL, USDZ, 3MF and PLY models, AVIF, BMP and icon pictures, MKV clips and more kinds of sound are saved with their own ending instead of `.bin`, or `.glb` for a 3D model. Without a usable type from the server, the first bytes count, then the ending of the link.
 - An LLM step and a custom endpoint in chat mode are told the real format of a sound, also when its type is missing. The endpoint now gets a sound of any size.
+- The answer of a custom endpoint in JSON mode may contain an empty value (`null`). The step used to fail on it.
+- A lost file of NanoGPT that a wire brings to a step is named in the error, with its link in `url`.
 - A custom endpoint needs no prompt when a picture, sound or clip is wired into it. A wired address or mode of only spaces counts as empty, so the saved one is used.
 - A blank wired into the `image` of a 3D model means that there is no picture. With a prompt the step still sent the picture that was saved in it.
 - A mesh wired to a 3D model that nobody knows is sent. `hyper3d/lowpoly` also builds from a prompt or a picture. Both were refused or lost the mesh.

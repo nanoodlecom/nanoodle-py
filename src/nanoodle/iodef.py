@@ -488,7 +488,7 @@ def derive_settings(graph):
                                    open=limits.get("open", False), locked=locked))
         if node.type == "image" and node.fields.get("model") == "custom-civitai":
             out.append(SettingSpec("%s.customCivitaiAir" % node.id, node.id, "customCivitaiAir",
-                                   "text", "CivitAI model", default=node.fields.get("customCivitaiAir"),
+                                   "text", "CivitAI model", default=node.fields.get("customCivitaiAir") or "",
                                    node_name=name, locked=locked))
     return out
 

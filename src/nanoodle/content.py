@@ -68,7 +68,7 @@ def _absolute(link, base_url):
     return url
 
 
-def file_id(url):
+def _file_id(url):
     """The id in a content link, for a message that must leave the rest of the query out. It is
     all that is left to find the file by when the answer named no job."""
     query = _query(url)
@@ -76,12 +76,20 @@ def file_id(url):
     return next((i for i in ids if re.fullmatch(r"[\w.:-]{1,128}", i, re.ASCII)), None)
 
 
-def whole_link(link, base_url):
-    """A result's link as an address that anybody can place: a relative one belongs to the provider."""
+def lost_file(error, link, base_url, job=None):
+    """The error for a file that cannot be had, with a way to find it. Any other error is raised."""
+    if error.code not in ("download", "redirect"):
+        raise error
+    named = _file_id(link)
+    where = (" — the finished result is NanoGPT job %s" % job if job is not None
+             else " — the finished file has the id %s" % named if named else "")
+    lost = NanoodleError(str(error) + where, code="download", status=error.status)
     try:
-        return _absolute(js_trim(link), base_url)
+        lost.url = _absolute(js_trim(link), base_url)
     except NanoodleError:
-        return link
+        lost.url = link
+    lost.__cause__ = error
+    return lost
 
 
 def media_of(resp, url, json=False):

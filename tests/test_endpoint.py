@@ -114,8 +114,8 @@ class EndpointRunTest(MockedTest):
             self.assertEqual(endpoint_resolve_target(node, {"url": path})["url"], url)
 
     def test_json_answers_are_written_as_javascript_writes_them(self):
-        for text, out in (('{"data": {"a": 1.0, "b": [], "c": [true, 1e-7]}}',
-                           '{\n  "a": 1,\n  "b": [],\n  "c": [\n    true,\n    1e-7\n  ]\n}'),
+        for text, out in (('{"data": {"a": 1.0, "b": [], "c": [true, 1e-7, null]}}',
+                           '{\n  "a": 1,\n  "b": [],\n  "c": [\n    true,\n    1e-7,\n    null\n  ]\n}'),
                           ('\ufeff{"text": false}', "false"), ('{"data": null}', "")):
             self.assertEqual(self.reply("json", {"status": 200, "body": text})["Out"], out)
 

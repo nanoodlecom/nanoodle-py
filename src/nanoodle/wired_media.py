@@ -8,6 +8,7 @@ this network returned.
 
 import re
 
+from .content import lost_file
 from .endpoint import endpoint_resolve_target, is_local_link
 from .errors import NanoodleError
 from .fields import is_blank
@@ -84,7 +85,10 @@ class WiredMedia(object):
         if not isinstance(url, str):
             url = None
         elif source not in self.foreign:
-            url = self.engine.resolve_content_url(url)
+            try:
+                url = self.engine.resolve_content_url(url)
+            except NanoodleError as error:
+                raise lost_file(error, url, self.engine.base_url)
         elif not is_media_link(url):
             raise NanoodleError("a custom endpoint's answer is wired in as media, but it is not a web link or a file",
                                 code="invalid-input")

@@ -94,7 +94,7 @@ def strict_json(text):
 def indented_json(value, indent=""):
     """JSON to read, exactly as JavaScript's JSON.stringify(value, null, 2) writes it."""
     if not value or not isinstance(value, (dict, list)):
-        if is_scalar(value) and not isinstance(value, str):
+        if isinstance(value, (bool, int, float)):
             return js_string(value) if math.isfinite(value) else "null"
         return json.dumps(value, ensure_ascii=False)
     inner = indent + "  "

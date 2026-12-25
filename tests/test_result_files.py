@@ -76,6 +76,13 @@ class ReadTest(unittest.TestCase):
         with self.assertRaisesRegex(NanoodleError, "the report is not text"):
             self.files(HttpResponse(200, {"content-type": "text/plain"}, b"a\0b")).read(LINK)
 
+    def test_a_report_with_several_fields_is_json_to_read(self):
+        report = {"holes": 0, "closed": True, "notes": None, "sizes": [1.0, 2.5, None], "more": {}}
+        out, lost = run_job({"data": report})
+        self.assertEqual(lost, {})
+        self.assertEqual(out["text"], '{\n  "holes": 0,\n  "closed": true,\n  "notes": null,\n  "sizes": [\n    1,\n'
+                                      '    2.5,\n    null\n  ],\n  "more": {}\n}')
+
     def test_every_lost_output_is_named_once_and_the_rest_is_kept(self):
         def asset(label, name):
             return {"label": label, "url": "https://files.example/" + name}

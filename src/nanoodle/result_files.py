@@ -3,7 +3,7 @@ behind it: the provider's own links have no ending, and a reply may name no type
 
 import re
 
-from .content import file_id, whole_link
+from .content import lost_file
 from .endpoint import is_local_link
 from .errors import NanoodleError
 from .http_pool import origin_of
@@ -56,16 +56,7 @@ class ResultFiles:
             return self._lost(error, link)
 
     def _lost(self, error, link):
-        """The error for a paid file that cannot be had, with a way to find it. Any other error is raised."""
-        if error.code not in ("download", "redirect"):
-            raise error
-        job, named = self._engine.run_ids().get(self._node.id), file_id(link)
-        where = (" — the finished result is NanoGPT job %s" % job if job is not None
-                 else " — the finished file has the id %s" % named if named else "")
-        lost = NanoodleError(str(error) + where, code="download", status=error.status)
-        lost.url = whole_link(link, self._engine.base_url)
-        lost.__cause__ = error
-        return lost
+        return lost_file(error, link, self._engine.base_url, self._engine.run_ids().get(self._node.id))
 
     def _stays_closed(self, link):
         """Is this a link to the user's own network that a provider elsewhere returned? It must not choose what is
