@@ -7,6 +7,8 @@ this network returned.
 """
 
 import re
+import threading
+from concurrent.futures import Future, wait
 
 from .content import lost_file
 from .endpoint import endpoint_resolve_target
@@ -15,13 +17,13 @@ from .fields import is_blank
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, display_name
 from .media import as_url, is_media_link, make_data_url, sniff_mime
 from .transport import shown_url
-from .unset import js_trim
+from .unset import js_string, js_trim
 from .web_address import is_local_link
 
 # The ports that take a whole list of pictures.
 _LIST_PORTS = {"edit": EDIT_IMG_RE, "llm": IMG_PORT_RE, "decide": IMG_PORT_RE}
-# The steps that take the link to a sound as a setting too.
-LINKED_SOUND_STEPS = ("transcribe", "cleanvoice")
+# The steps that take the link to a sound as a setting too -> the links that stand in for a wired sound.
+_LINKED_SOUND_STEPS = {"transcribe": re.compile("https:", re.I), "cleanvoice": re.compile("https?:", re.I)}
 _USUAL_TYPE = {"image": "image/png", "video": "video/mp4", "audio": "audio/mpeg", "model": "model/gltf-binary"}
 
 
@@ -53,13 +55,13 @@ class WiredMedia(object):
         self.engine = engine
         self.graph = graph
         self.runs = runs
-        # The steps whose output a custom endpoint wrote, also when a local step only passes it on -> the ids
-        # of those endpoints. Their links are never read with the user's key: the endpoint would choose what
-        # the key opens.
+        # The steps whose output a custom endpoint wrote, also when a local step or a Decide only passes it on
+        # -> the ids of those endpoints. Their links are never read with the user's key: the endpoint would
+        # choose what the key opens.
         self.foreign = {}
         for nid in order:
             node = graph.node(nid)
-            if node.spec().get("network"):
+            if node.spec().get("network") and node.type != "decide":
                 continue
             writers = {nid} if node.type == "endpoint" else set().union(
                 *(self.foreign.get(link.from_node, ()) for link in wires.inbound(nid)))
@@ -103,14 +105,16 @@ class WiredMedia(object):
         """The link, or the file behind it when it is a local one that this step cannot use as it is."""
         if not is_local_link(link):
             return link
-        paid, foreign, endpoint = node.spec().get("network"), source in self.foreign, node.type == "endpoint"
-        if foreign and not self._is_from_home(source, link):
+        paid, endpoint = node.spec().get("network"), node.type == "endpoint"
+        writer = self._writer(source, link)
+        home = writer == "home"
+        if writer == "stranger":
             if endpoint:
                 return link
             raise _strangers_link(link)
-        if not paid and not (foreign and endpoint):
+        if not paid and not (home and endpoint):
             return link
-        if not foreign and is_local_link(self.engine.base_url):
+        if not home and is_local_link(self.engine.base_url):
             return link
         found = re.search("audio|video|^model$", port)
         kind = found[0] if found else "image"
@@ -120,32 +124,64 @@ class WiredMedia(object):
                                   "a public link" % (shown_url(link), why, instead), code="download")
             error.url = link
             raise error
-        if not foreign and not self._is_users(link):
+        if not home and not self._is_users(link):
             refuse("only an input step or a custom endpoint may bring such a link", "Put the file into an input step")
-        file = self.engine.shared(self.files, (kind, link), lambda: file_of_kind(self.engine, link, kind))
-        if file is None and paid and foreign:
+        file = self._file(link, kind)
+        if file is None and paid and home:
             # The server may still be writing it, and without it the step cannot be paid for.
             file = file_of_kind(self.engine, link, kind)
         if file is None and paid:
-            refuse("the %s could not be read there" % kind, "Have your server return the file itself" if foreign
+            refuse("the %s could not be read there" % kind, "Have your server return the file itself" if home
                    else "Put the file itself into the input step")
         return link if file is None else file
+
+    def _file(self, link, kind):
+        """The file behind a link, read once for all steps. The read has a thread of its own, so the limit of
+        one step does not end it for the others."""
+        mine = Future()
+        file = self.files.setdefault((kind, link), mine)
+
+        def read():
+            try:
+                mine.set_result(file_of_kind(self.engine, link, kind))
+            except BaseException as error:   # noqa: BLE001 - whoever waits for it gets it
+                mine.set_exception(error)
+        if file is mine:
+            threading.Thread(target=read, daemon=True).start()
+        while not file.done():
+            self.engine.check_cancel()
+            wait([file], timeout=0.05)
+        return file.result()
+
+    def linked_sound(self, node, inp, source):
+        """The link in the step stands in for a wired sound: ``inp`` with the file behind it, when it is a local
+        one. ``source`` is the step that brings the link, None when it is saved."""
+        link = js_trim(js_string(node.fields.get("url") or ""))
+        stands_in = _LINKED_SOUND_STEPS.get(node.type)
+        if not stands_in or not stands_in.match(link) or not (is_blank(inp.get("audio")) and is_blank(inp.get("video"))):
+            return inp
+        sound = self.open(node, "audio", source or node.id, link)
+        return inp if sound == link else {**inp, "audio": sound}
 
     def _is_users(self, link):
         """Did the user put this link into an input step, or into the setting of a step that takes one?"""
         def held(node):
             if node.type.endswith("upload"):
                 return node.fields.values()
-            return (node.fields.get("url"),) if node.type in LINKED_SOUND_STEPS else ()
+            return (node.fields.get("url"),) if node.type in _LINKED_SOUND_STEPS else ()
         return any(isinstance(value, str) and js_trim(value) == js_trim(link)
                    for node in self.graph.nodes.values() for value in map(as_url, held(node)))
 
-    def _is_from_home(self, source, link):
-        """Did a custom endpoint on this computer or its network return exactly this link, which ``source``
-        gives or passes on?"""
-        return any(as_url(item) == link for writer in self.foreign[source] & self.at_home
-                   for value in (self.runs[writer].out or {}).values()
-                   for item in (value if isinstance(value, list) else (value,)))
+    def _writer(self, source, link):
+        """Whose rule a local link follows that ``source`` gives or passes on: "home" when a custom endpoint on
+        this computer or its network returned exactly this link as a file, "stranger" when another endpoint may
+        have written it, else None. What the one at home says in words can be anybody's: a chat repeats what it
+        is told."""
+        writers = self.foreign.get(source, set())
+        returned = any(as_url(item) == link for writer in writers & self.at_home
+                       for port, value in (self.runs[writer].out or {}).items() if port != "text"
+                       for item in (value if isinstance(value, list) else (value,)))
+        return "home" if returned else "stranger" if writers - self.at_home else None
 
     def check_endpoint(self, node, inp, sound_from):
         """Note where a custom endpoint is, before it is asked. In a chat the sound itself goes out, so it
@@ -153,6 +189,5 @@ class WiredMedia(object):
         target, sound = endpoint_resolve_target(node, inp), as_url(inp.get("audio"))
         if is_local_link(target["url"]):
             self.at_home.add(node.id)
-        if (target["mode"] == "chat" and sound_from in self.foreign and is_local_link(sound)
-                and not self._is_from_home(sound_from, sound)):
+        if target["mode"] == "chat" and is_local_link(sound) and self._writer(sound_from, sound) == "stranger":
             raise _strangers_link(sound)

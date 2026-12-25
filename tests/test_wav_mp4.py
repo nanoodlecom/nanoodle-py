@@ -74,7 +74,7 @@ class WavTest(unittest.TestCase):
         raw = array.array("f", (0, 0.5, -1, 1.5)).tobytes()
         clip = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(raw), b"WAVE", b"fmt ", 16, 3, 2, 8000, 64000, 8, 32,
                            b"data", len(raw)) + raw
-        self.assertEqual(list(samples_of(wav.cut(clip, 0, 0, "full"))), [0, 16383, -32768, 32767])
+        self.assertEqual(list(samples_of(wav.cut(clip, 0, 0, "full"))), [0, 16384, -32768, 32767])
 
     def test_many_channels_become_one_without_ffmpeg(self):
         clip = tone(1, 16000, 6)

@@ -13,7 +13,7 @@ from .catalog import MODEL3D_IMAGE_DEFAULT, catalog_item, model3d_input_mods, mo
 from .errors import NanoodleError
 from .fields import is_blank, number_of, round_half_up
 from .graph import EDIT_IMG_RE
-from .inline_images import INLINE_IMAGE_BUDGET, inline_length, send_pictures
+from .inline_images import INLINE_IMAGE_BUDGET, inline_length, send_pictures, text_length
 from .job_files import asset_outputs, reply_of, status_assets
 from .lora import lora_params
 from .media import as_url
@@ -122,7 +122,7 @@ def _send(engine, node, on_cost, prompt, saved, sent, wires, pictures=()):
             own["keyframes"] = [{"time": _keyframe_time(node), "image_url": own["keyframes"]}]
         fitted = [still._replace(value=url) for still, url in zip(stills, urls[len(pictures):])]
         return _submit(engine, node, on_cost, prompt, saved, {**sent, **wire_keys([*others, *fitted]), **own})
-    beside = {"video": sum(map(inline_length, sent.values())), "audio": 0, "text": 0}
+    beside = {"video": sum(map(inline_length, sent.values())), "audio": 0, "text": text_length(prompt)}
     for wire in others:
         beside[wire.kind] += inline_length(wire.value)
     all_pictures = [*((url, what) for _key, url, what in pictures), *((s.value, port_name(s.port)) for s in stills)]
@@ -264,7 +264,8 @@ def run_lipsync(engine, node, inp, on_cost):
         def send(urls):
             portrait.update(zip(("imageDataUrl",), urls))
             return post(track)
-        return send_pictures(engine, node, pictures, {"audio": inline_length(track)}, send, refused)
+        beside = {"audio": inline_length(track), "text": text_length(prompt)}
+        return send_pictures(engine, node, pictures, beside, send, refused)
     try:
         run_id = submit(sound, lambda cause: sound_too_long(portrait_room(pictures[0][0]) if pictures else 0, cause))
     except NanoodleError as error:
@@ -338,7 +339,8 @@ def run_model3d(engine, node, inp, on_cost):
         urls = dict(zip((*sent, "reference"), urls))
         saved = place_pictures(settings, plan, urls.get, urls.get("reference"))
         return _submit(engine, node, on_cost, prompt, saved, {"imageDataUrl": urls[plan.image]} if plan.image else {})
-    run_id = send_pictures(engine, node, pictures, {"model": inline_length(mesh)}, submit)
+    beside = {"model": inline_length(mesh), "text": text_length(prompt)}
+    run_id = send_pictures(engine, node, pictures, beside, submit)
     found = model3d_result(_finished(engine, node, run_id), model, returns)
     if not found:
         raise NanoodleError("completed but no model url, other file or report", code="empty-result")

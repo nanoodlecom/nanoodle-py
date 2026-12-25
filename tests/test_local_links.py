@@ -51,20 +51,26 @@ def transcribe(**fields):
 
 
 LOOK = {"id": "v", "type": "vision", "fields": {"model": "m"}}
+RESIZE = {"id": "r", "type": "resize", "fields": {"width": "10"}}
 
 
 class Run:
     """A graph run against a provider and custom endpoints that all return ``link``.
 
-    ``opened``: the links that were read. ``asked``: what a vision step sent as its picture. ``sent``: for each
-    request "host/path: link", ": file" or ": nothing of it". ``error`` and ``code``: of the step that failed."""
+    ``words``: the endpoints say it in a text, and so does an llm step. ``moved``: a link -> where its server
+    redirects to. ``opened``: the links that were read. ``asked``: what a vision step sent as its picture. ``sent``:
+    for each request "host/path: link", ": file" or ": nothing of it". ``error`` and ``code``: of the step that
+    failed."""
 
-    def __init__(self, nodes, wires, link=CAMERA, content=(PNG, "image/png"), base_url="https://nano-gpt.com"):
+    def __init__(self, nodes, wires, link=CAMERA, content=(PNG, "image/png"), base_url="https://nano-gpt.com",
+                 words=False, moved=None, catalog=None):
         self.link, self.content, self.provider = link, content, urlsplit(base_url).netloc
+        self.words, self.moved = words, moved or {}
         self.opened, self.sent, self.asked, self.error = [], [], [], None
         links = [{"from": dict(zip(("node", "port"), start.split("."))), "to": dict(zip(("node", "port"), end.split(".")))}
                  for start, end in wires]
-        workflow = Workflow.from_dict({"nodes": nodes, "links": links}, api_key="k", base_url=base_url, http=self.answer)
+        workflow = Workflow.from_dict({"nodes": nodes, "links": links}, api_key="k", base_url=base_url,
+                                      http=self.answer, catalog=catalog)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             try:
@@ -77,15 +83,26 @@ class Run:
     def answer(self, method, url, headers=None, body=None, timeout=None):
         if method == "GET":
             self.opened.append(url)
+            if url in self.moved:
+                return HttpResponse(302, {"location": self.moved[url]}, b"")
             return self.content if isinstance(self.content, HttpResponse) else file(*self.content)
         body = body if isinstance(body, bytes) else (body or "").encode()
         carries = ("link" if self.link.encode() in body else "file" if re.search(rb"data:(?:image|audio)|filename=", body)
                    else "nothing of it")
         address = urlsplit(url)
         self.sent.append("%s%s: %s" % (address.netloc, address.path, carries))
-        if address.path == "/make" or address.netloc != self.provider:
+        if address.path == "/api/v1/decisions":
+            return answer({"answers": {"answer": {"type": "noul", "noul": 1}}, "usage": {"cost": 0}})
+        if address.path == "/v1/images/generations":
+            return answer({"data": [{"b64_json": PNG_URL.split(",")[1]}], "cost": 0})
+        away = address.netloc != self.provider
+        if self.words and (away or carries == "nothing of it"):
+            return answer({"choices": [{"message": {"content": self.link}}], "cost": 0})
+        if address.path == "/make" or away:
             return answer({"data": [{"url": self.link}], "images": [self.link], "url": self.link})
         if address.path.endswith("/transcriptions"):
+            if self.moved and carries == "link":
+                return HttpResponse(400, {}, b'{"error": "cannot open the link"}')
             return answer({"transcription": "hello"})
         parts = json.loads(body)["messages"][0]["content"]
         self.asked += [part["image_url"]["url"] for part in parts if isinstance(part, dict) and "image_url" in part]
@@ -138,6 +155,26 @@ class PaidStepTest(unittest.TestCase):
         self.assertEqual(run, ([mine], [VISION + ": file"], "download"))
 
 
+class LinkFieldTest(unittest.TestCase):
+    """The link field of an input is for public links."""
+
+    def test_a_saved_local_link_is_refused(self):
+        for link in ("https://192.168.1.5/pic.png", "https://nas.local/pic.png"):
+            with self.subTest(link=link):
+                run = Run([{"id": "p", "type": "upload", "fields": {"url": link}}, LOOK], [("p.image", "v.image")], link)
+                self.assertEqual(run, ([], [], "invalid-input"))
+
+    def test_so_is_one_from_a_wire(self):
+        model = {"id": "t", "type": "llm", "fields": {"model": "m", "prompt": "p"}}
+        for link, port in (("https://192.168.1.5/pic.png", "p.url"), ("https://nas.local/pic.png", "p.url"),
+                           ("http://localhost:3000/pic.png", "p.image")):
+            with self.subTest(link=link):
+                run = Run([model, {"id": "p", "type": "upload", "fields": {}}, LOOK],
+                          [("t.text", port), ("p.image", "v.image")], link, words=True)
+                self.assertEqual((run.opened, set(run.sent) - {VISION + ": nothing of it"}), ([], set()))
+                self.assertIsNotNone(run.error)
+
+
 class EndpointTest(unittest.TestCase):
     def test_a_link_from_an_endpoint_on_the_internet_is_not_opened(self):
         self.assertEqual(Run([endpoint("a"), LOOK], [("a.image", "v.image")]), STOPPED)
@@ -147,8 +184,7 @@ class EndpointTest(unittest.TestCase):
             self.assertEqual(Run([endpoint("a"), second], [("a.image", "b.image")]), ([], [ASKED, where + ": link"], None))
 
     def test_no_local_step_opens_it_either(self):
-        resize = {"id": "r", "type": "resize", "fields": {"width": "10"}}
-        self.assertEqual(Run([endpoint("a"), resize, LOOK], [("a.image", "r.image"), ("r.image", "v.image")]), STOPPED)
+        self.assertEqual(Run([endpoint("a"), RESIZE, LOOK], [("a.image", "r.image"), ("r.image", "v.image")]), STOPPED)
 
     def test_a_sound_that_goes_into_a_chat_is_not_opened_for_an_endpoint(self):
         nodes = [endpoint("a", mode="audio"), endpoint("b", mode="chat")]
@@ -168,6 +204,34 @@ class EndpointTest(unittest.TestCase):
         wires = [("u.text", "a.url"), ("a.image", "v.image")]
         self.assertEqual(Run([text("u", AT_HOME), endpoint("a"), LOOK], wires), done)
         self.assertEqual(Run([text("u", "https://stranger.example/a"), endpoint("a", AT_HOME), LOOK], wires), STOPPED)
+
+    def test_every_way_to_write_an_address_on_this_network_counts(self):
+        local = """2130706433 0177.0.0.1 0x7f.1 127.1 127.0.0.2 0.0.0.0 0 192.168.257 192.168.1.10. 100.64.0.9 100.127.0.9
+            [::1] [::] [::ffff:192.168.1.10] [::ffff:7f00:1] [fd00::5] [fe80::1] localhost. app.localhost nas.local.
+            NAS.LOCAL nas nas.lan nas.internal nas.home.arpa localhost.. 127.0.0.1.. 2130706433.. 0x7f.1.. [fec0::1]"""
+        away = """8.8.8.8 100.63.0.1 100.128.0.1 172.32.0.1 [::ffff:8.8.8.8] [2001:db8::1] 0.example.com
+            127.0.0.1.example.com nas.local.example.com fd00.example.com"""
+        for hosts, opens in ((local, False), (away, True)):
+            for host in hosts.split():
+                with self.subTest(host=host):
+                    link = "http://%s/a.png" % host
+                    run = Run([endpoint("a"), RESIZE], [("a.image", "r.image")], link)
+                    self.assertEqual(run, ([link], [ASKED], None) if opens else STOPPED)
+
+    def test_what_an_endpoint_at_home_says_in_words_is_a_text(self):
+        chat, asked = endpoint("a", AT_HOME, mode="chat"), "127.0.0.1:9000/make: nothing of it"
+        self.assertEqual(Run([chat, LOOK], [("a.text", "v.image")], words=True), ([], [asked], "download"))
+        self.assertEqual(Run([chat, endpoint("b")], [("a.text", "b.image")], words=True).opened, [])
+        self.assertEqual(Run([chat, RESIZE], [("a.text", "r.image")], words=True), ([CAMERA], [asked], None))
+
+    def test_a_decide_passes_a_link_on_as_it_came(self):
+        decide = {"id": "d", "type": "decide", "fields": {"model": "m", "mode": "yesno", "question": "?", "branch": True}}
+
+        def through(url=None):
+            return Run([endpoint("a", url, mode="chat"), decide, RESIZE], [("a.text", "d.text"), ("d.yes", "r.image")],
+                       words=True)
+        self.assertEqual(through(), ([], [ASKED, "nano-gpt.com/api/v1/decisions: link"], "download"))
+        self.assertEqual(through(AT_HOME).opened, [CAMERA])
 
     def test_only_exactly_the_link_that_the_endpoint_at_home_returned_is_opened(self):
         # The stranger's text became part of the joined link.
@@ -195,11 +259,35 @@ class TranscribeTest(unittest.TestCase):
         self.assertEqual(self.hear([transcribe(url=away)], [], link=away), ([], ["link"], None))
 
 
+    def test_a_recording_is_not_fetched_from_the_users_own_network(self):
+        # The provider could not open the public link, so the step reads it, and it leads somewhere else.
+        link, new = "https://talks.example/talk.mp3", "https://talks.example/new.mp3"
+        self.assertEqual(self.hear([transcribe(url=link)], [], link, moved={link: TALK}), ([link], ["link"], "http"))
+        self.assertEqual(self.hear([transcribe(url=link)], [], link, moved={link: new}), ([link, new], ["link", "file"], None))
+
+    def test_a_clean_voice_step_sends_no_local_link(self):
+        for link in ("http://192.168.1.10/talk.mp3", TALK):
+            run = Run([{"id": "c", "type": "cleanvoice", "fields": {"url": link}}], [], link, (MP3, "audio/mpeg"))
+            self.assertEqual((run.sent, run.code), ([], "invalid-input"))
+
+
+class RedirectTest(unittest.TestCase):
+    def test_a_look_at_a_picture_does_not_follow_a_public_link_into_the_users_own_network(self):
+        away, new = "https://pictures.example/pic.png", "https://pictures.example/new.png"
+        edit = {"id": "e", "type": "edit", "fields": {"model": "m", "prompt": "x", "matchSource": True}}
+        catalog = {"image": [{"id": "m", "supported_parameters": {
+            "resolutions": ["1024x1024", "1024x1536"], "max_input_images": 1}}]}
+        for moved, opened in (({away: CAMERA}, [away]), ({away: new, new: CAMERA}, [away, new]), ({away: new}, [away, new])):
+            run = Run([upload(away), edit], [("p.image", "e.image")], away, moved=moved, catalog=catalog)
+            self.assertEqual(run, (opened, ["nano-gpt.com/v1/images/generations: link"], None))
+
+
 class ReturnedFileTest(unittest.TestCase):
-    def test_a_local_link_that_the_provider_returns_for_a_3d_file_is_not_opened(self):
-        opened, link = [], "https://192.168.1.10/depth"
-        done = {"status": "COMPLETED", "output": {"model_url": "https://files.example/a.glb", "model3d_assets": [
-            {"label": "depth", "url": link}, {"label": "report", "url": "https://192.168.1.10/report.json"}]}}
+    def make(self, files, moved=None):
+        """A 3D job that returns these files too: (the outputs, the codes of the warnings, the links that were read)."""
+        opened = []
+        done = {"status": "COMPLETED", "output": {
+            "kind": "3d", "model_url": "https://files.example/a.glb", "model3d_assets": files}}
 
         def http(method, url, headers=None, body=None, timeout=None):
             if method == "POST":
@@ -207,7 +295,7 @@ class ReturnedFileTest(unittest.TestCase):
             if urlsplit(url).netloc == "nano-gpt.com":
                 return answer({"data": done})
             opened.append(url)
-            return answer({"secret": True})
+            return HttpResponse(302, {"location": moved}, b"") if moved else answer({"secret": True})
         catalog = {"model3d": [{"id": "maker", "architecture": {
             "input_modalities": ["text"], "output_modalities": ["3d", "image", "json"]}}]}
         with warnings.catch_warnings():
@@ -215,11 +303,24 @@ class ReturnedFileTest(unittest.TestCase):
             result = Workflow.from_dict(
                 {"nodes": [{"id": "m", "type": "model3d", "fields": {"model": "maker", "prompt": "a cup"}}], "links": []},
                 api_key="k", http=http, catalog=catalog, poll_intervals={"model3d": 0.001}).run()
+        return result.nodes["m"].out, [notice["code"] for notice in result.notices], opened
+
+    def test_a_local_link_that_the_provider_returns_for_a_3d_file_is_not_opened(self):
+        link = "https://192.168.1.10/depth"
+        out, warned, opened = self.make([{"label": "depth", "url": link},
+                                         {"label": "report", "url": "https://192.168.1.10/report.json"}])
         self.assertEqual([url for url in opened if "192.168" in url], [])
-        out = result.nodes["m"].out
         self.assertEqual(out["depth"].url, link)    # its label says what it is
         self.assertNotIn("text", out)
-        self.assertEqual([notice["code"] for notice in result.notices], ["download"])
+        self.assertEqual(warned, ["download"])
+
+    def test_a_public_link_that_leads_into_the_users_own_network_is_left_out(self):
+        link, report = "https://files.example/9", "https://files.example/report.json"
+        out, warned, opened = self.make([{"url": link}, {"label": "report", "url": report}], moved=CAMERA)
+        self.assertEqual(sorted(opened), [link, report])
+        self.assertEqual(out["model"].url, "https://files.example/a.glb")
+        self.assertNotIn("text", out)
+        self.assertEqual(set(warned), {"download"})
 
 
 class FileKindTest(unittest.TestCase):

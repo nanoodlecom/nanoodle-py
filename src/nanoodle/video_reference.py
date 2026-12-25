@@ -8,6 +8,7 @@ sends, what it refuses before paying and what the estimate counts.
 ``wired`` is always the list of ports that bring something, ``opts`` the options for the model.
 """
 
+import math
 import re
 from collections import namedtuple
 
@@ -261,13 +262,14 @@ def _list_max(entry, key):
     for param in named:
         most = js_number(_given(param.get("maxItems"), param.get("max_items"),
                                 0 if param.get("type") in ("text", "string") else param.get("max")))
-        if most > 0:
-            return most
+        if most >= 1:
+            return math.floor(most) if math.isfinite(most) else most
     for param in named:
         found = _LIMIT_RE.search(_text(param.get("description")))
-        if found:
-            word = found[1].lower()
-            return _NUMBER_WORDS.index(word) + 2 if word in _NUMBER_WORDS else int(word) or 1
+        word = found[1].lower() if found else "0"
+        most = _NUMBER_WORDS.index(word) + 2 if word in _NUMBER_WORDS else int(word)
+        if most:
+            return most
     whole = key == _list_key(entry, "ref") and re.search(r"\bup to (\d+) (?:reference )?images\b", entry.description, _I)
     return int(whole[1]) if whole else None
 
@@ -332,7 +334,7 @@ def _ports(ntype, entry, opts):
                 cap -= 1
         if word == "refvideo" and edit and re.search("alongside source", _says(entry, key), _I):
             cap -= 1
-        out[word] = Port(key, cap)
+        out[word] = Port(key, max(0, cap))
 
     # Not a list that has to replace the prompt: these steps always send one.
     for key in JSON_PORTS:

@@ -116,6 +116,12 @@ class DecidePureTest(unittest.TestCase):
         with self.assertRaisesRegex(NanoodleError, "nothing to judge"):
             decide_run({"mode": "yesno"}, "m", "", [], None, None, None)
 
+    def test_a_number_as_the_answer_marks_its_label_as_the_winner(self):
+        out = decide_run({"mode": "choose", "options": "1\n2"}, "m", "judge", [], None, lambda body: {"answers": {"answer": {
+            "type": "choice", "choice": 2, "probabilities": {"1": 0.2, "2": 0.8}}}, "usage": usage(0.00001)}, None)
+        self.assertEqual(out["text"], "2")
+        self.assertEqual([(row["label"], row["win"]) for row in out["decision"]["rows"]], [("1", False), ("2", True)])
+
     def test_gate_raises_a_gate_not_a_failure(self):
         with self.assertRaises(DecideGateClosed) as cm:
             decide_run({"mode": "yesno", "gate": "true", "question": "Cat?"}, "m", "a dog", [], None,

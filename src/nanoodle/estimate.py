@@ -2376,21 +2376,24 @@ def _video_request_fields(model, f, node_type, sent):
     return out
 
 
+# Under these names a wired picture, clip or sound replaces a saved one (video_nodes._submit).
+_VIDEO_OWN_MEDIA = {"image": ("imageDataUrl",), "video": ("videoUrl", "videoDataUrl"), "audio": ("audioUrl", "audioDataUrl")}
+
+
 def _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys):
     """The check of a video step's modelOpts (_free_form_guesses), to call with
     whether the length matters. Keys that never go out as saved are no media:
-    the step's own settings (``sent``), what a wire brings under the model's own
-    key (``wire_keys``, from video_sent_keys), and on a video edit the background
-    image or keyframes it drops where its entry does not take them, or replaces
-    with a wired one, and the character image a wire replaces (video_nodes.run_vedit)."""
-    f, params, mods, gone = _fields(node), run.entry.params, run.entry.mods, {*sent, *wire_keys}
+    the step's own settings (``sent``), what a wire brings under its own name or
+    the model's key (``wire_keys``, from video_sent_keys), and on a video edit the
+    background image or keyframes it drops where its entry does not take them, or
+    replaces with a wired one (video_nodes.run_vedit)."""
+    f, params = _fields(node), run.entry.params
+    gone = {*sent, *wire_keys, *(key for port in run.ports for key in _VIDEO_OWN_MEDIA.get(port, ()))}
     if _ntype(node) == "vedit":
         if not _truthy(params.get("background_image")) or wiring.feeds(node, "background"):
             gone.add("background_image")
         if _dict(params.get("keyframes")).get("type") != "array" or wiring.feeds(node, "keyframe"):
             gone.add("keyframes")
-        if wiring.feeds(node, "image") and "image" in mods and "video" in mods and "text" not in mods:
-            gone.add("imageDataUrl")
     handled = {"seconds" if (dims0 is not None and not _truthy(dims0.get("duration")) and _truthy(dims0.get("seconds")))
                else "duration"}
     if _billing_rule(lp) == FRAME_LIMIT_BILLING:

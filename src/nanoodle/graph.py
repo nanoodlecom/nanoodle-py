@@ -621,8 +621,9 @@ def materialize(data, warnings=None):
     return graph
 
 
-def topo_order(graph):
-    """Kahn topological order over non-comment nodes; cycles raise naming the nodes.
+def topo_order(graph, links=None):
+    """Kahn topological order over non-comment nodes; cycles raise naming the nodes. ``links`` are the valid ones
+    when none are given.
 
     Every wire counts, also a second one between the same two nodes: that
     decides which of two equal output names gets the suffix, as in JavaScript.
@@ -630,7 +631,7 @@ def topo_order(graph):
     ids = [nid for nid, n in graph.nodes.items() if not n.spec().get("note")]
     indeg = {nid: 0 for nid in ids}
     down = {nid: [] for nid in ids}
-    for l in graph.valid_links():
+    for l in graph.valid_links() if links is None else links:
         if l.from_node in indeg and l.to_node in indeg:
             indeg[l.to_node] += 1
             down[l.from_node].append(l.to_node)

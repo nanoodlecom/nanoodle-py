@@ -6,11 +6,14 @@ longer film takes no more memory.
 """
 import asyncio
 import contextlib
+import hashlib
 import http.client
+import io
 import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -20,9 +23,10 @@ import tracemalloc
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qsl
 
 from nanoodle import NanoodleError, RunError, Workflow
-from nanoodle.chromium import PageServer
+from nanoodle.chromium import PageServer, _PageRequest
 from nanoodle.engine import Engine
 from nanoodle.iodef import SETTING_SPECS
 from nanoodle.media import make_data_url
@@ -213,10 +217,27 @@ class FilmTest(unittest.TestCase):
         self.folder = tempfile.mkdtemp(prefix="nanoodle-test-")
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         self.film = self.enterContext(contextlib.closing(_Film(self.folder, None, lambda: None)))
+        self.sent = 0
 
     def picture(self, size=64):
         row = bytes(range(4)) * size
-        self.film.film({"width": str(size), "height": str(size), "fps": "30"}, (row for _ in range(size)))
+        self.film.film({"width": str(size), "height": str(size), "fps": "30", "picture": str(self.sent)},
+                       (row for _ in range(size)))
+        self.sent += 1
+
+    def test_an_older_request_for_a_picture_adds_nothing(self):
+        def request(first):
+            query = {"width": "4", "height": "4", "fps": "30", "picture": "0"}
+            return self.film.film(query, first())
+
+        def older():
+            yield b"\1" * 40
+            request(lambda: iter([b"\1" * 30, b"\1" * 34]))
+            yield b"\2" * 24
+        with patch.object(_Film, "_begin", lambda film, *_: setattr(film, "_encoder", Mock(stdin=io.BytesIO()))):
+            request(older)
+        self.assertEqual(self.film._encoder.stdin.getvalue(), b"\1" * 64)
+        self.assertEqual(self.film._pictures, 1)
 
     def test_the_encoder_dies_in_the_middle(self):
         for _ in range(3):
@@ -310,6 +331,41 @@ class DrawnFilmTest(unittest.TestCase):
             with self.assertRaises(RunError) as caught:
                 film(duration="3").run()
         self.assertEqual(caught.exception.result.nodes["x"].code, "media-failed")
+
+    def test_a_picture_whose_request_breaks_off_is_sent_again_and_the_film_is_the_same(self):
+        # The connection is cut once for each of these pictures: before its first byte, when all of it is there, and
+        # in the middle. The first pictures of this finish differ enough to tell them apart in the film.
+        def drawn():
+            return hashlib.sha256(film(duration="0.2", finish="marquee").run()["Film"].bytes()).hexdigest()
+        whole, cuts, broken = drawn(), {"0": "before", "1": "after", "3": "between"}, []
+        answer, head, pieces = _PageRequest.do_POST, _PageRequest._head, _PageRequest._pieces
+
+        def hang_up(request):
+            request.close_connection = True
+            request.connection.shutdown(socket.SHUT_RDWR)
+
+        def cut_answer(request):
+            number = dict(parse_qsl(request.path.partition("?")[2])).get("picture")
+            request.cut = cuts.pop(number, None)
+            if request.cut:
+                broken.append(number)
+            if request.cut == "before":
+                return hang_up(request)
+            answer(request)
+
+        def cut_head(request, *args, **more):
+            if getattr(request, "cut", None) == "after":
+                hang_up(request)
+            head(request, *args, **more)
+
+        def cut_pieces(request):
+            for piece in pieces(request):
+                yield piece
+                if request.cut == "between":
+                    hang_up(request)
+        with patch.multiple(_PageRequest, do_POST=cut_answer, _head=cut_head, _pieces=cut_pieces):
+            self.assertEqual(drawn(), whole)
+        self.assertEqual(broken, ["0", "1", "3"])
 
     @unittest.skipUnless(sys.platform == "linux", "reads /proc")
     def test_the_browser_keeps_no_picture(self):

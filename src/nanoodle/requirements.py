@@ -140,7 +140,7 @@ def lipsync_needs_portrait(model_id, catalog):
 def _refuses_portrait(model_id, catalog):
     """Whether the catalog says so; a row that lists nothing about it does not."""
     item = catalog_item(catalog, "video", model_id) or {}
-    stated = bool(item.get("capabilities")) or item.get("i2v") is False
+    stated = bool(as_dict(item.get("capabilities"))) or item.get("i2v") is False
     return stated and not lipsync_needs_portrait(model_id, catalog)
 
 
@@ -437,6 +437,8 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         raise NanoodleError(message, code="missing-input")
     if node.type in _UPLOADS and UPLOAD_FIELDS[node.type] not in wired_fields:
         input_media(node.type, node.fields, UPLOAD_FIELDS[node.type])
+        if re.fullmatch(r"\s*data:[^,]*,?\s*", js_string(node.fields.get(UPLOAD_FIELDS[node.type], "")), re.I):
+            raise NanoodleError("the saved file is cut off — choose it again", code="invalid-input")
     if node.type == "model3d" and "model" not in wired_fields:
         _check_model3d(node, ports, wired_fields, catalog, blank)
     if node.type == "transcribe":
@@ -469,7 +471,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         pictures = _count_pictures(ports, lists)
         if 0 in lists.values():     # a list that nobody knows yet may well hold two
             pictures = max(2, pictures)
-        if not ("mode" in wired_fields and node.fields.get("branch") is not True) and reads not in wired_fields:
+        if not wired_fields & {"mode", "branch", reads}:
             decide_question_for(mode, node.fields, pictures)
         if not pictures and "text" not in ports and "question" not in wired_fields and is_blank(
                 node.fields.get("question")):

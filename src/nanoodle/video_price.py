@@ -80,11 +80,11 @@ def video_job_usd(p, f, dur, clip):
     rule = _text(_dict(p.get("mode_billing")).get(
         "reference_to_video_with_video" if clips else "reference_to_video_image_only"))
     more = re.search(r"([0-9]+)[^.]* seconds.* plus ", rule)
-    if more and _truthy(p.get("per_second_by_resolution")):
+    rate = at(p.get("per_second_by_resolution"))
+    if more and rate is not None:
         if not _OUTPUT_ONLY_RE.fullmatch(rule):
             guess_clip_length()
-        rate = at(p["per_second_by_resolution"])
-        return rate and rate * (dur + (min(int(more[1]), dur) if "up to" in rule else int(more[1])))
+        return rate * (dur + (min(int(more[1]), dur) if "up to" in rule else int(more[1])))
     if not clips:
         return None
 

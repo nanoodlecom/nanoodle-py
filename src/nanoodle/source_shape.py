@@ -34,7 +34,7 @@ def sides_of(text):
     return (width, height, m[2] == ":") if width > 0 and height > 0 else None
 
 
-def _shape_of(value):
+def shape_of(value):
     """(ratio, pixels) of "1024x1536", "2:3" or "portrait"; pixels is None for a bare ratio. None for other words."""
     text = js_trim("" if value is None else js_string(value)).lower()
     sides = (*_NAMED[text], False) if text in _NAMED else sides_of(text)
@@ -48,7 +48,7 @@ def _shapes_of(listed):
     """[(value, ratio, pixels)] of the listed values that are shapes: 1k and 2k are sizes. [] when they
     all have the same one."""
     shapes = [(value, *shape) for value in listed if not re.fullmatch(r"[0-9.]+[kK]", value)
-              for shape in (_shape_of(value),) if shape and shape[0]]
+              for shape in (shape_of(value),) if shape and shape[0]]
     return shapes if len({round_half_up(ratio * 100) for _value, ratio, _pixels in shapes}) > 1 else []
 
 
@@ -56,7 +56,7 @@ def _nearest_shape(shapes, size, chosen):
     """The shape nearest to a picture of ``size``. Among those that are about as near, the closest in
     pixels to the chosen one."""
     width, height = size
-    wanted = (_shape_of(chosen) or (None, None))[1]
+    wanted = (shape_of(chosen) or (None, None))[1]
     rated = [(abs(math.log(pixels / wanted)) if wanted and pixels else 0, abs(math.log(ratio * height / width)), value)
              for value, ratio, pixels in shapes]
     least = min(off for _grown, off, _value in rated)

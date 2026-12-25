@@ -29,7 +29,10 @@ class EstimateCasesTest(unittest.TestCase):
                         "links": [{"id": "l-" + port, "from": {"node": "s-" + port, "port": OUTPUT[source["type"]]},
                                    "to": {"node": "v", "port": port}} for port, source in wires.items()]}
                     item, = estimate_graph_cost(graph, {kind: [case["model"]]}).items
-                    self.assertLess(abs(item["usd"] - step["usd"]), 1e-9, "%s (%s)" % (item["usd"], item.get("guesses")))
+                    if step["usd"] is None:
+                        self.assertIsNone(item["usd"])
+                    else:
+                        self.assertAlmostEqual(item["usd"], step["usd"], 9, item.get("guesses"))
                     self.assertEqual(item["basis"], step["basis"], item.get("guesses"))
 
 

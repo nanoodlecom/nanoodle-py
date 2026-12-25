@@ -173,7 +173,7 @@ def decide_outputs(mode, ans, q, imgs, usage, model):
     stated = {"confidence": ans["confidence"]} if "confidence" in ans else {}
     first = imgs[0] if imgs else ""
     if mode == "pick":
-        k = str(ans.get("choice") or "")
+        k = js_string(ans.get("choice") or "")
         try:
             idx = int(re.sub(r"^image_", "", k)) or 1
         except ValueError:
@@ -186,9 +186,9 @@ def decide_outputs(mode, ans, q, imgs, usage, model):
                 "decision": d}
     if mode == "choose":
         d.update(stated)
-        d["rows"] = [{"label": key, "p": _num(probs.get(key)), "win": key == ans.get("choice")}
+        d["rows"] = [{"label": key, "p": _num(probs.get(key)), "win": key == js_string(ans.get("choice"))}
                      for key in q["criteria"]]
-        return {"text": str(ans.get("choice") or ""), "image": first, "decision": d}
+        return {"text": js_string(ans.get("choice") or ""), "image": first, "decision": d}
     if mode == "score":
         sc = _num(ans.get("score")) + 1  # 1 = the first (worst) level
         d["score"] = sc

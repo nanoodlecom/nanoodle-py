@@ -28,12 +28,6 @@ LIMIT_S = 120.0
 _ORIGIN = "https://render.invalid/"
 _TYPES = {".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
           ".json": "application/json", ".woff2": "font/woff2"}
-# Playwright makes a copy of everything that a page sends, which takes longer than drawing it, and keeps the last
-# ones. It does not look into a Blob.
-_SEND_BLOBS = """
-    const { fetch } = window;
-    window.fetch = (address, more) => fetch(address, more?.body ? { ...more, body: new Blob([more.body]) } : more);
-"""
 # The check before a run asks once for all steps, so this names none of them.
 _INSTALL = ("This step needs Chromium. Run python -m pip install 'nanoodle[render3d]' "
             "and python -m playwright install chromium, or open this workflow in the editor.")
@@ -275,8 +269,6 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
                 context = browser.new_context(service_workers="block")
                 if server is None:
                     context.route("**/*", partial(_serve_asset, assets))
-                else:
-                    context.add_init_script(_SEND_BLOBS)
                 page = context.new_page()
                 opened = _Page(page, cancel_check)
                 page.goto((server.origin + "/" if server else _ORIGIN) + address, timeout=left_ms())

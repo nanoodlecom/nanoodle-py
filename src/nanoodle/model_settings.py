@@ -24,7 +24,7 @@ from .fields import (is_blank, is_scalar, is_true, is_word, json_text, number_of
                      yes_no)
 from .models import (AIR_MODEL_RE, ASPECT_RATIO_MODELS, AUDIO_FORMAT_MODELS, AUDIO_LANGUAGE_RE, CUSTOM_AIR_MODEL,
                      EXTRA_IMAGE_SIZES, FILLED_IN_LANGUAGES, SAMPLE_COUNT_MODELS, SOUND_EFFECT_RE)
-from .source_shape import is_automatic, sides_of, source_shape
+from .source_shape import shape_of, sides_of, source_shape
 from .steps import as_dict, model_of
 from .unset import is_unset, js_number, js_parse_float, js_string, js_trim, js_truthy
 
@@ -46,16 +46,16 @@ def _range_of(entry):
     return (low, high) if low is not None and high is not None and low < high else None
 
 
-_NAMED_SHAPES = {"square": 1, "landscape": 3 / 2, "portrait": 2 / 3}
+def _far_apart(a, b):
+    ratio = a / b if b else 0
+    return abs(math.log(ratio)) if ratio > 0 else math.inf
 
 
-def _shape_of(text):
-    """Width over height of "16:9", "1920x1080" or "landscape", else None."""
-    named = _NAMED_SHAPES.get(text.lower())
-    if named:
-        return named
-    sides = sides_of(text)
-    return sides and sides[0] / sides[1]
+def _unlike(shape, other):
+    """How different two shapes are. The ratio counts four times as much as the pixels, which a bare ratio
+    does not have."""
+    pixels = _far_apart(shape[1], other[1]) if shape[1] and other[1] else 0
+    return 4 * _far_apart(shape[0], other[0]) + pixels
 
 
 def _first_number(text):
@@ -74,11 +74,7 @@ def _closest(text, options):
             if far < least:
                 best, least = option, far
         return best
-
-    def apart(a, b):
-        ratio = a / b if b else 0
-        return abs(math.log(ratio)) if ratio > 0 else math.inf
-    return nearest(_shape_of, apart) or nearest(_first_number, lambda a, b: abs(a - b)) or options[0]
+    return nearest(shape_of, _unlike) or nearest(_first_number, lambda a, b: abs(a - b)) or options[0]
 
 
 def _is_same(value, other):
@@ -95,7 +91,8 @@ def _from_list(value, options, default):
     if listed is not None:
         return listed if isinstance(value, str) else value
     if default == "auto" and re.match(r"[0-9]+\s*[xX×*]", text):
-        same = next((o for o in options if ":" in o and _shape_of(o) == _shape_of(text)), None)
+        ratio = (shape_of(text) or (None,))[0]
+        same = next((o for o in options if ":" in o and (shape_of(o) or (None,))[0] == ratio), None)
         if same:
             return same
     return default if default in options else _closest(text, options)
@@ -187,13 +184,9 @@ def _image_lists(node, params):
     return [*sizes, *EXTRA_IMAGE_SIZES.get(model_of(node), ())] if sizes else sizes, beside
 
 
-def leaves_shape_to_model(node, row):
-    """Does a picture step leave the shape to its model? Only the setting that holds the shape counts, and
-    only for a model that the catalog has."""
-    if not row:
-        return False
-    _sizes, shapes = _image_lists(node, as_dict(supported(row)))
-    return is_automatic(node.fields.get("aspect" if shapes else "size"))
+def shape_field(node, row):
+    """The field of a picture step that holds the shape for the model of this row."""
+    return "aspect" if _image_lists(node, as_dict(supported(row)))[1] else "size"
 
 
 def _as_chosen(value):
@@ -239,17 +232,18 @@ def image_settings(node, row, taken=None, source=None):
         if not _is_same(size, send["size"]):
             not_sent.append({"field": "size", "value": size, "used": send["size"]})
 
-    aspect, copied = fields.get("aspect"), not is_unset(taken.get("aspect_ratio"))
-    if not is_unset(aspect) or not copied:
+    aspect, copy = fields.get("aspect"), taken.get("aspect_ratio")
+    if not is_unset(aspect) or is_unset(copy):
         own = ASPECT_RATIO_MODELS.get(model_of(node)) if params is None else None
         if shapes:
-            used = shapes[0] if is_unset(aspect) else _from_list(js_string(aspect), shapes, shapes[0])
-            send["aspect_ratio"] = used
+            # Older graphs keep their shape among the settings.
+            default = copy if copy in shapes else shapes[0]
+            used = send["aspect_ratio"] = default if is_unset(aspect) else _from_list(js_string(aspect), shapes, default)
             if not is_unset(aspect) and not _is_same(aspect, used):
                 not_sent.append({"field": "aspect", "value": aspect, "used": used})
         elif own:
             send["aspect_ratio"] = own if is_unset(aspect) else js_string(aspect)
-        elif params is None and not is_unset(aspect) and not copied:
+        elif params is None and not is_unset(aspect) and is_unset(copy):
             not_sent.append({"field": "aspect", "value": aspect})
 
     choice = None
@@ -298,8 +292,8 @@ _VIDEO_SHAPES = {"landscape": "16:9", "portrait": "9:16", "square": "1:1"}
 def _size_parts(text):
     """(tier, shape, area) of "1080p_9:16", "720*1280" or "portrait". The area is 0 where no pixels are named."""
     tier, rest = re.fullmatch(r"([0-9]+p|)_?(.*)", js_trim(text), re.S).groups()
-    pixels = re.fullmatch(r"([0-9]+)\s*[xX×*]\s*([0-9]+)", rest)
-    return tier, _shape_of(_VIDEO_SHAPES.get(rest.lower(), rest)), int(pixels[1]) * int(pixels[2]) if pixels else 0
+    width, height, bare = sides_of(_VIDEO_SHAPES.get(rest.lower(), rest)) or (0, 1, True)
+    return tier, width / height, 0 if bare else width * height
 
 
 def _size_in_shape(value, sizes, default):

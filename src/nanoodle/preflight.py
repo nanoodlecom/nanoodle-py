@@ -73,20 +73,19 @@ def resolve_inputs(graph, specs, unlisted, inputs):
     return [(resolver.resolve(key), value) for key, value in inputs.items()]
 
 
-# Input step -> the steps that send something else than its file, and avatars, for which check_avatar_sounds looks.
-_CHECKED_LATER = {"aupload": ("trim", "mixaudio", "vlettering", "lipsync"),
-                  "vupload": ("trimvideo", "extractaudio", "vframes", "vlettering")}
+# Input step -> port of the next step, without its number -> the steps that need no small file there: they send
+# something else than the file, or have a limit of their own. For avatars check_avatar_sounds looks.
+_CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsync")},
+                  "vupload": {"video": ("trimvideo", "extractaudio", "vframes", "vlettering")}}
 
 
 def _has_to_fit(graph, spec, wires):
-    """Is a file for this input to be refused when it is too large for a request? A clip is, unless it only feeds
-    the steps above, where Mix audio has a port for each sound: audio, audio2, …"""
-    outbound = wires.outbound(spec.node_id)
-    if spec.kind == "model3d":      # most stay here
-        return any(graph.node(link.to_node).spec().get("network") for link in outbound)
-    steps = _CHECKED_LATER.get(graph.node(spec.node_id).type, ())
+    """Is a file for this input to be refused when it is too large for a request? It is, unless it only feeds
+    the steps above."""
+    outbound, ports = wires.outbound(spec.node_id), _CHECKED_LATER.get(graph.node(spec.node_id).type, {})
     return not outbound or not all(
-        link.from_port == spec.kind == re.sub("[0-9]+$", "", link.to_port) and graph.node(link.to_node).type in steps
+        link.from_port == spec.field
+        and graph.node(link.to_node).type in ports.get(re.sub("[0-9]+$", "", link.to_port), ())
         for link in outbound)
 
 
@@ -221,7 +220,9 @@ def _with_brought(graph, wires, node, wired_fields):
             continue
         text = held.fields.get("text") if held.type == "text" else chosen_option(
             choice_options(held.fields.get("options")), held.fields.get("selected"))
-        fields[field] = wired_field(node, field, text)
+        # An optional text that was left empty leaves the field alone (quiet_wires.py).
+        if not (held.type == "text" and optional_node(held) and is_blank(text)):
+            fields[field] = wired_field(node, field, text)
     return Node(node.id, node.type, fields, node.name), unknown
 
 

@@ -38,7 +38,7 @@ _EXT_MIME = {
     ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".mkv": "video/x-matroska",
     ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".ply": "model/ply",
     ".fbx": "model/fbx", ".obj": "model/obj", ".stl": "model/stl", ".usdz": "model/vnd.usdz+zip", ".3mf": "model/3mf",
-    ".txt": "text/plain", ".json": "application/json",
+    ".txt": "text/plain", ".json": "application/json", ".html": "text/html", ".htm": "text/html",
 }
 
 _MIME_EXT = {
@@ -53,7 +53,7 @@ _MIME_EXT = {
     "model/gltf-binary": "glb", "model/gltf+json": "gltf",
     "model/ply": "ply", "application/ply": "ply", "application/x-ply": "ply",
     "model/fbx": "fbx", "model/obj": "obj", "model/stl": "stl", "model/vnd.usdz+zip": "usdz", "model/3mf": "3mf",
-    "text/plain": "txt", "application/json": "json",
+    "text/plain": "txt", "application/json": "json", "text/html": "html",
 }
 
 
@@ -277,11 +277,12 @@ def kind_of_file(url):
 
 
 def inline_sizes(body):
-    """How many characters of each kind of file a JSON body holds, for request_too_large."""
-    sizes = {}
+    """How many characters of each kind of file and of text a JSON body holds, for request_too_large."""
+    sizes = {"text": len(body)}
     for part in re.finditer(r'("model_url":)?"(data:[^"]*)|"input_audio":\{"data":"[^"]*', body):
         kind = "model" if part[1] else kind_of_file(part[2]) if part[2] else "audio"
         sizes[kind] = sizes.get(kind, 0) + len(part[0])
+        sizes["text"] -= len(part[0])
     return sizes
 
 

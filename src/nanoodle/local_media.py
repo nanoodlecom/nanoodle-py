@@ -328,11 +328,22 @@ def h264_args(size=(1280, 720), fps=30, crf=18, preset=None, bitrate=None, secon
 
 # ---- files --------------------------------------------------------------------------
 
+def _is_playlist(data):
+    """Whether this is a list of other files: HLS, DASH or ffmpeg's own. ffmpeg would open each one, whatever
+    path or address it names. It looks for DASH in the first megabyte, up to a zero byte."""
+    start = data[:1 << 20].partition(b"\0")[0].decode("utf-8-sig", "replace")
+    return re.search(r"\A\s*(?:#EXTM3U|ffconcat)|<MPD", start, re.I) is not None
+
+
 def _write_bytes(folder, name, data, url=""):
-    """Write one input. The bytes decide the extension; the link only helps with unknown ones."""
+    """Write one input. The bytes decide the extension; the link only helps with unknown ones. ffmpeg runs an
+    .avs file as a script."""
+    if _is_playlist(data):
+        raise NanoodleError("this is a playlist, a list of other files, and not the picture, sound or video itself",
+                            code="media-failed")
     named = re.match(r"https?:[^?#]*\.([a-z0-9]{2,5})(?:[?#]|$)", as_url(url), re.I)
     extension = ext_for_mime(sniff_mime(data))
-    if extension == "bin" and named:
+    if extension == "bin" and named and named[1].lower() != "avs":
         extension = named[1].lower()
     path = os.path.join(folder, "%s.%s" % (name, extension))
     with open(path, "wb") as f:

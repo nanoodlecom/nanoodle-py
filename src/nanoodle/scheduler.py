@@ -9,7 +9,6 @@ Every wire is looked at once, so the work grows with steps plus wires.
 import heapq
 import math
 import queue
-import re
 import threading
 import time
 from concurrent.futures import Future, wait
@@ -18,7 +17,7 @@ from .branches import plan_branches
 from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
-from .fields import is_blank, number_of, wired_text
+from .fields import number_of, wired_text
 from .graph import (NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire,
                     wired_frames_floor)
 from .inputs import defaults_of, takes_text, wired_field
@@ -29,8 +28,7 @@ from .prompt_caps import learn_prompt_cap, with_fitted_prompt
 from .quiet_wires import without_quiet_wires
 from .result import NodeRun, RunResult, main_port
 from .steps import model_of
-from .unset import js_trim
-from .wired_media import LINKED_SOUND_STEPS, WiredMedia
+from .wired_media import WiredMedia
 from .wired_model import fit_wired_model
 
 # Steps in flight at once, the same in the three executors. They mostly wait for
@@ -176,7 +174,7 @@ class _Step(object):
 
     def __init__(self, node, links, limit_ms):
         self.node = node
-        self.links = links        # the wires that bring something, see _resolve
+        self.links = links        # the wires that bring something, see _ready
         self.limit_ms = limit_ms
         self.deadline = None      # set when it starts, like the future
         self.future = None
@@ -443,7 +441,7 @@ class GraphRun(object):
 
     def _time_limit(self, node, links):
         """The step's own limit in milliseconds, which a wire can bring. One that cannot be read is
-        reported by _resolve."""
+        reported by _ready."""
         wired = next((link for link in links if link.to_port == "timeoutMs"), None)
         if wired is None:
             return node.fields.get("timeoutMs")
@@ -523,57 +521,62 @@ class GraphRun(object):
 
     # ---- on the worker thread -------------------------------------------------
 
-    def _resolve(self, node, links):
-        """(the step with the values its wires carry, its inputs, the settings that a wired model does not
-        take). A wire that brought nothing leaves its field as if unwired."""
-        brought = {link.to_port: link.from_node for link in links}
+    def _ready(self, node, links):
+        """(the step with the values its wires carry, the settings that a wired model does not take). A wire
+        that brought nothing leaves its field as if unwired."""
+        brought = {link.to_port for link in links}
         unwired = [link.to_port for link in self.wires.inbound(node.id)
                    if is_field_wire(node, link) and link.to_port not in brought]
-        fields, inputs, wired = {**node.fields, **defaults_of(node, unwired)}, {}, {}
+        fields, wired = {**node.fields, **defaults_of(node, unwired)}, {}
         # The first wire that brings something unusable names the reason; a time limit is read last.
         for link in sorted(links, key=lambda link: link.to_port == "timeoutMs"):
-            port, value = link.to_port, self._value(link)
             if is_field_wire(node, link):
-                wired[port] = wired_field(node, port, value)
+                port = link.to_port
+                wired[port] = wired_field(node, port, self._value(link))
                 if port == "language":
                     wired["languagePicked"] = wired[port]     # a choice (audio_settings)
-            elif takes_text(node, port):
-                inputs[port] = wired_text(value)
-            else:
-                inputs[port] = self.media.bring(node, port, link.from_node, value)
         ready, not_sent = Node(node.id, node.type, {**fields, **wired}, node.name), []
         if "model" in wired:
             ready.fields, not_sent = fit_wired_model(ready, node, self.catalog, brought)
-            if node.type == "model3d":
-                inputs = move_views(inputs, model_of(node), model_of(ready), self.catalog)
-        if node.type in LINKED_SOUND_STEPS and is_blank(inputs.get("audio")) and is_blank(inputs.get("video")):
-            # The link in the step stands in for a wired sound.
-            link = js_trim(ready.fields.get("url") or "")
-            if re.match("https:", link, re.I):
-                sound = self.media.open(node, "audio", brought.get("url", node.id), link)
-                if sound != link:
-                    inputs["audio"] = sound
         if node.type == "vframes":
             # The count can come from a wire; every wired frame must stay reachable. Nothing else
             # changes it: one outside its limits is refused, not moved into them.
             floor = wired_frames_floor(self.wires, node.id)
             if floor > max(1, number_of(ready.fields.get("frames")) or 1):
                 ready.fields["frames"] = floor
+        return ready, not_sent
+
+    def _inputs(self, ready, node, links):
+        """What the wires bring to the ports of ``ready``, which is ``node`` with the values of its wires."""
+        brought, inputs = {link.to_port: link.from_node for link in links}, {}
+        for link in links:
+            port, value = link.to_port, self._value(link)
+            if not is_field_wire(node, link):
+                inputs[port] = (wired_text(value) if takes_text(node, port)
+                                else self.media.bring(node, port, link.from_node, value))
+        if node.type == "model3d" and "model" in brought:
+            inputs = move_views(inputs, model_of(node), model_of(ready), self.catalog)
+        inputs = self.media.linked_sound(ready, inputs, brought.get("url"))
         if node.type == "endpoint":
             self.media.check_endpoint(ready, inputs, brought.get("audio"))
-        return ready, inputs, not_sent
+        return inputs
 
     def _work(self, nid, step):
         engine = self.engine
         with engine.step_limit(step.deadline, step.limit_ms and _node_timeout(step)):
             engine.check_cancel()
-            node, inputs, not_sent = self._resolve(step.node, step.links)
+            node, not_sent = self._ready(step.node, step.links)
+            fitted, trimmed = with_fitted_prompt(node, node.fields, catalog=self.catalog, learned=self.prompt_caps)
+            node = Node(node.id, node.type, fitted, node.name)
             engine.check_cancel()
             self._worker_progress({"type": "node-start", "node_id": nid, "name": self._name(nid)})
             engine.check_cancel()
             started = time.monotonic()
+            inputs = self._inputs(node, step.node, step.links)
+            engine.check_cancel()
             engine.own_settings(node, ({}, not_sent))
-            node = self._fit_prompt(node)
+            if trimmed:
+                self._note_trim(node, trimmed)
             try:
                 out = engine.run_node(node, inputs, lambda usd, balance: self._on_cost(nid, usd, balance))
             except NodeCancelled:
@@ -601,15 +604,12 @@ class GraphRun(object):
             engine.check_cancel()
             return out, time.monotonic() - started
 
-    def _fit_prompt(self, node):
+    def _note_trim(self, node, trimmed):
         """Prompt length caps (see prompt_caps.py). Many image/video models reject an
         over-long prompt at the route, and in a graph the prompt is WRITTEN by an
         upstream LLM — so the caller has nothing to shorten. Trim it to fit rather
         than send a request certain to 400, and report the trim. The graph's own
         prompts are never rewritten to avoid this."""
-        fitted, trimmed = with_fitted_prompt(node, node.fields, catalog=self.catalog, learned=self.prompt_caps)
-        if trimmed is None:
-            return node
         # A fitted prompt changed what this run pays for — never silent, even headless.
         record = {"node_id": node.id, "name": self._name(node.id), "from": trimmed["from"],
                   "to": trimmed["to"], "cap": trimmed["cap"]}
@@ -621,7 +621,6 @@ class GraphRun(object):
         self.engine.check_cancel()
         _disclose("node %s: prompt trimmed %d -> %d characters — %s rejects prompts over %d"
                   % (node.id, trimmed["from"], trimmed["to"], node.fields.get("model"), trimmed["cap"]))
-        return Node(node.id, node.type, fitted, node.name)
 
     def _on_cost(self, nid, usd, balance):
         """Count what an answer said it cost. False when the result is already made without it."""

@@ -28,7 +28,7 @@ from .model_settings import not_sent_message
 from .public_link import input_media
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait, mesh_source   # noqa: F401 - roles public
 from .result_files import ResultFiles
-from .steps import (WAITING, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
+from .steps import (WAITING, api_message, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
                     text_field)
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, ask_once, default_http,
                         download_to_file, follow_download, may_pass, origin_of, send, shown_url, within_origin)
@@ -756,7 +756,9 @@ class Engine(object):
         if status == 402 or (_FUNDS_RE if status < 500 else _FUNDS_ON_5XX_RE).search(body):
             raise NanoodleError("out of balance — this run needs more credit. "
                                 "Top up at nano-gpt.com, then run again.", code="funds", status=status)
-        raise NanoodleError("%d: %s" % (status, body[:160]), code="http", status=status)
+        # The reason in full: how to go on can stand at its end. Anything else may be a whole page.
+        said = api_message(body)
+        raise NanoodleError("%d: %s" % (status, said[:1000] if said else body[:160]), code="http", status=status)
 
     def _post(self, path, content_type, body):
         """POST a generation once. Nothing here may send it a second time."""

@@ -3,15 +3,15 @@
 import re
 import time
 
-from .catalog import catalog_item, image_limit, takes_no_prompt
+from .catalog import catalog_item, image_limit, supported, takes_no_prompt
 from .errors import NanoodleError
 from .fields import number_of
 from .graph import EDIT_IMG_RE
-from .inline_images import inline_length, mask_to_source, model_pictures, picture_size, send_pictures
+from .inline_images import inline_length, mask_to_source, model_pictures, picture_size, send_pictures, text_length
 from .lora import air_params, lora_params
 from .media import as_url, b64_image_mime
 from .model_settings import image_settings
-from .steps import media_ports, model_of, prompt_of, text_field
+from .steps import as_dict, media_ports, model_of, prompt_of, text_field
 from .unset import js_string, js_trim
 
 IMG_ENDPOINT = "/v1/images/generations"          # note: NOT /api/v1
@@ -113,10 +113,13 @@ def _all_images(engine, images):
 
 def run_image(engine, node, inp, on_cost):
     prompt = prompt_of(node, "no prompt")
-    count = asked_variations(node.fields.get("variations"))
-    most = image_limit(catalog_item(engine.catalog, "image", model_of(node)), "max_output_images")
-    images = _generate(engine, node, on_cost, prompt, _settings(engine, node),
-                       n=count if most is None else min(count, most))
+    row = catalog_item(engine.catalog, "image", model_of(node))
+    count, most = asked_variations(node.fields.get("variations")), image_limit(row, "max_output_images")
+    if most is not None:
+        # Some models make, and bill, the same number whatever they are asked for.
+        fixed = number_of(as_dict(supported(row)).get("fixed_image_count")) or 0
+        count = fixed if fixed > 1 else min(count, most)
+    images = _generate(engine, node, on_cost, prompt, _settings(engine, node), n=count)
     refs = [engine._media_ref(url) for url, _layer in images]
     chosen = int(number_of(node.fields.get("sel")) or 0)
     return {"image": refs[min(max(0, chosen), len(refs) - 1)], "images": refs}
@@ -132,7 +135,7 @@ def run_edit(engine, node, inp, on_cost):
     prompt = "" if takes_no_prompt(engine.catalog, model_of(node)) else js_trim(text_field(node, "prompt"))
     own = _settings(engine, node, images[0])
     return _all_images(engine, send_pictures(
-        engine, node, [(url, "source image") for url in images], {},
+        engine, node, [(url, "source image") for url in images], {"text": text_length(prompt)},
         lambda urls: _generate(engine, node, on_cost, prompt, own, imageDataUrl=urls if len(urls) > 1 else urls[0])))
 
 
@@ -160,4 +163,5 @@ def run_inpaint(engine, node, inp, on_cost):
     def send(urls):
         same = urls[0] == source or picture_size(urls[0]) == drawn
         return paint(urls[0], mask if same else mask_for(urls[0]))
-    return _all_images(engine, send_pictures(engine, node, [(source, what)], {"image": inline_length(mask)}, send))
+    beside = {"image": inline_length(mask), "text": text_length(prompt)}
+    return _all_images(engine, send_pictures(engine, node, [(source, what)], beside, send))

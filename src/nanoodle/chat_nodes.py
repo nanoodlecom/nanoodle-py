@@ -96,8 +96,7 @@ def run_llm(engine, node, inp, on_cost):
     prompt = prompt_of(node, "no prompt")
     pictures = [(url, "wired image") for url in media_ports(inp, IMG_PORT_RE)]
     system = js_trim(text_field(node, "system"))
-    # What goes out beside the pictures, and the characters it takes. A chat model reads whole documents, so
-    # here the text needs room of its own.
+    # What goes out beside the pictures, and the characters it takes.
     clips, beside = [], {"text": text_length(prompt) + text_length(system)}
     if inp.get("audio"):
         clips.append(_audio_input(engine, inp["audio"]))

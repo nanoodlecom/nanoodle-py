@@ -8,8 +8,8 @@ from .unset import js_number, js_string, js_trim
 
 
 def _num(x):
-    """A catalog figure as a number, or None. A boolean is not a price here."""
-    if isinstance(x, bool) or x is None:
+    """A catalog figure as a number, or None. Neither yes/no nor a list is one."""
+    if isinstance(x, bool) or not isinstance(x, (int, float, str)):
         return None
     n = js_number(x)
     return n if math.isfinite(n) else None

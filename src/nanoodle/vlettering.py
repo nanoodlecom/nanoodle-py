@@ -2,9 +2,11 @@
 ffmpeg reads the clip behind the words and writes the film. Pictures only pass through, a few at a time.
 """
 import contextlib
+import math
 import os
 import re
 import subprocess
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -142,6 +144,9 @@ class _Film(object):
         self._closed = False
         self._encoder = None
         self._fps = self._pictures = 0
+        self._taken = 0             # bytes of the next picture that ffmpeg has already
+        self._request = None        # the newest one with a picture
+        self._writing = threading.Lock()
         self.percents = deque()     # what the page says of its progress, for the step's own thread
 
         def living(answer):
@@ -179,17 +184,33 @@ class _Film(object):
             file.writelines(pieces)
 
     def film(self, query, pieces):
-        if self._encoder is None:
-            self._begin(*(number_of(query[name]) for name in ("width", "height", "fps")))
+        """Take one picture. When its request breaks off, it comes again in another one, and goes on after the
+        bytes that ffmpeg has."""
+        picture, request = int(query["picture"]), object()
+        self._request = request
+        with self._writing:
+            if self._encoder is None:
+                self._begin(*(number_of(query[name]) for name in ("width", "height", "fps")))
+            skip = math.inf if picture < self._pictures else self._taken
+        # One piece after the other: the page draws no faster than ffmpeg writes.
+        for piece in pieces:
+            with self._writing:
+                if self._request is not request:
+                    return
+                self._write(piece[min(skip, len(piece)):])
+            skip = max(0, skip - len(piece))
+        with self._writing:
+            if picture == self._pictures:
+                self._pictures, self._taken = picture + 1, 0
+
+    def _write(self, piece):
         try:
-            # One piece after the other: the page draws no faster than ffmpeg writes.
-            for piece in pieces:
-                self._encoder.stdin.write(piece)
+            self._encoder.stdin.write(piece)
             self._encoder.stdin.flush()
         except OSError:
             self._encoder.wait()    # so that check() knows why
             raise
-        self._pictures += 1
+        self._taken += len(piece)
 
     def _begin(self, width, height, fps):
         self._fps = fps

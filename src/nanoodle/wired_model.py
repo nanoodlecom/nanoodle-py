@@ -8,7 +8,8 @@ everything.
 import re
 
 from .catalog import catalog_item
-from .model_settings import chat_settings, leaves_shape_to_model
+from .model_settings import chat_settings, shape_field
+from .source_shape import is_automatic
 from .steps import as_dict, model_of
 from .unset import is_unset, js_number, js_string, js_truthy
 
@@ -50,8 +51,12 @@ def _for_pictures(node, row, saved_row, wired):
     if "modelOpts" not in wired:
         fields["modelOpts"] = fit_options(opts, declared_options(as_dict(row.get("supported_parameters"))),
                                           fields.get("size"))
-    # A shape that the saved model takes from the picture is a wish: the next model may name it differently.
-    if node.type != "image" and fields.get("matchSource") is not False and leaves_shape_to_model(node, saved_row):
+    # A shape that is left to the saved model is a wish: the next model may name it differently. One that came
+    # by wire was chosen for the next model.
+    chosen = shape_field(node, row)
+    if chosen not in wired:
+        chosen = shape_field(node, saved_row) if saved_row else None
+    if node.type != "image" and fields.get("matchSource") is not False and is_automatic(node.fields.get(chosen)):
         fields["matchSource"] = True
     return fields
 

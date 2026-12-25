@@ -71,6 +71,14 @@ class PictureCase(unittest.TestCase):
 
 
 class FitPictureTest(PictureCase):
+    def test_a_turn_that_is_noted_in_a_webp_is_not_applied_as_in_browsers(self):
+        turned = Image.Exif()
+        turned[0x0112] = 6
+        for fmt, shape in (("WEBP", 2), ("JPEG", 0.5)):
+            url = noise(3000, 1500, fmt, exif=turned)
+            made = opened(fit_picture(url, budget=len(url) - 1)[0])
+            self.assertEqual(made.width / made.height, shape, fmt)
+
     def test_what_fits_and_links_stay_as_they_are(self):
         for url in (inline("image/png", INLINE_IMAGE_BUDGET), "https://cdn.example/large.png"):
             fitted, before, after = fit_picture(url)

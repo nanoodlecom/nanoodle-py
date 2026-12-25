@@ -112,6 +112,6 @@ def cut(data, start, length, sound, default=None, check_cancel=lambda: None):
         for value in samples[places.start:places.stop] if own else map(mean_at, places):
             value = value / share - silence / scale
             value = -1.0 if value < -1 else 1.0 if value > 1 else value if value == value else 0.0
-            block.append(int(value * (32768 if value < 0 else 32767)))
+            block.append(min(32767, math.floor(value * 32768 + 0.5)))
         out += struct.pack("<%dh" % len(block), *block)
     return _header(len(out), rate, channels if own else 1) + bytes(out)

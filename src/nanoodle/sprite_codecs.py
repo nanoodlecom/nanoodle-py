@@ -107,7 +107,7 @@ def _rgba_row(row, width, depth, mode, palette, transparent):
         alpha = bytes(0 if samples[i:i + pixel_size] == transparent else 255
                       for i in range(0, len(samples), pixel_size))
     if depth == 16:
-        samples = bytes((s[0] + 128) // 257 for s in struct.iter_unpack(">H", row))
+        samples = row[::2]      # like browsers, only the high byte
     elif depth < 8:
         samples = bytes(s * (255 // ((1 << depth) - 1)) for s in samples)
     if mode == 6:

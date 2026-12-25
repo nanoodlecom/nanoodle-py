@@ -1204,6 +1204,21 @@ class StrictFreeFormTest(unittest.TestCase):
                 self.assertIsNone(p["strict"]["usd"], what)
                 self.assertTrue(any(FREE_FORM in g for g in p["strict"]["guesses"]), what)
 
+    def test_a_saved_file_that_a_wire_replaces_is_no_reason_for_a_guess(self):
+        for ntype, takes, port, source, names in (("ivideo", "image", "image", "upload", ("imageDataUrl",)),
+                                                  ("vedit", "video", "video", "vupload", ("videoUrl", "videoDataUrl")),
+                                                  ("lipsync", "audio", "audio", "aupload", ("audioUrl", "audioDataUrl"))):
+            row = {"id": "m", "architecture": {"input_modalities": ["text", "image", takes]}, "pricing": {"per_second": 0.1},
+                   "supported_parameters": {"parameters": {"duration": {"type": "number", "default": 5}}}}
+            given = [{"id": "s", "type": source, "fields": {"optional": True}}]
+            wire = {"from": {"node": "s", "port": port}, "to": {"node": "n", "port": port}}
+            for name in names:
+                node = {"id": "n", "type": ntype, "fields": {
+                    "model": "m", "prompt": "p", "modelOpts": {name: "https://cdn.example/old"}}}
+                for wires in ([], [wire]):
+                    guessed = has(priced(node, {"video": [row]}, wires, given), "sends media from modelOpts")
+                    self.assertEqual(guessed, not wires, name)
+
 
 if __name__ == "__main__":
     unittest.main()

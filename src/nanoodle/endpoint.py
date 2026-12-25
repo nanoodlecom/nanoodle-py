@@ -16,7 +16,7 @@ from urllib.parse import quote, urljoin
 from .errors import NanoodleError
 from .fields import indented_json, is_blank
 from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type, sniff_mime
-from .steps import as_dict, first_text
+from .steps import api_message, as_dict, first_text
 from .transport import origin_of, same_origin
 from .unset import js_string, js_trim
 from .web_address import web_address
@@ -273,20 +273,8 @@ def _shape_hint(mode):
     }.get(mode, '{ "text" } or { "data": ... }')
 
 
-def _api_message(body):
-    try:
-        j = json.loads(re.sub(r"^\d{3}:\s*", "", str(body or "")))
-    except ValueError:
-        return None
-    j = as_dict(j)
-    err = j.get("error")
-    msg = first_text(err, as_dict(err).get("message"), j.get("message"), j.get("detail"), j.get("title"))
-    msg = re.sub(r"\s+", " ", str(msg or "")).strip()
-    return msg or None
-
-
 def endpoint_http_error(status, body):
-    extracted = _api_message(body)
+    extracted = api_message(body)
     hint = ""
     if status == 404:
         hint = "check the custom endpoint URL"

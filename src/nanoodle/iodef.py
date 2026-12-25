@@ -8,7 +8,7 @@ from typing import Any, List, NamedTuple, Optional, Tuple, Union
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_word
-from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, display_name, frame_count, locked_node, optional_node,
+from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
                     topo_order, wired_frames_floor)
 from .steps import sound_ports
 from .unset import js_string, js_trim
@@ -302,7 +302,7 @@ def derive_inputs(graph, catalog=None, unlisted=None):
     """
     out = []
     unlisted = unlisted if unlisted is not None else []
-    wires = graph.wires()
+    wires = WireIndex(graph.links)
     for node in graph.nodes.values():
         if locked_node(node):
             continue
@@ -478,10 +478,10 @@ def derive_outputs(graph):
     """Sinks (non-empty outputs, no outgoing link) keyed by display name;
     duplicates suffixed ' 2', ' 3' in topo order; primary port first."""
     try:
-        order = topo_order(graph)
+        order = topo_order(graph, graph.links)
     except NanoodleError:   # a cycle: still list the outputs, run() reports it
         order = list(graph.nodes)
-    wires = graph.wires()
+    wires = WireIndex(graph.links)
     sinks = []
     for nid in order:
         node = graph.node(nid)
@@ -514,7 +514,7 @@ def derive_outputs(graph):
 
 def derive_settings(graph):
     out = []
-    wires = graph.wires()
+    wires = WireIndex(graph.links)
     for node in graph.nodes.values():
         name = (str(node.name).strip() or None) if node.name else None
         locked = locked_node(node)

@@ -1,5 +1,6 @@
 """How a step's executor reads its fields and its wired media."""
 
+import json
 import re
 
 from .errors import NanoodleError
@@ -58,6 +59,17 @@ def first_text(*values):
 
 def as_dict(value):
     return value if isinstance(value, dict) else {}
+
+
+def api_message(body):
+    """The reason in the JSON of an error answer, None when it has none."""
+    try:
+        answer = as_dict(json.loads(re.sub(r"^\d{3}:\s*", "", body or "")))
+    except ValueError:
+        return None
+    error = answer.get("error")
+    said = first_text(error, as_dict(error).get("message"), *(answer.get(key) for key in ("message", "detail", "title")))
+    return " ".join((said or "").split()) or None
 
 
 DONE = frozenset(("COMPLETED", "SUCCEEDED"))
