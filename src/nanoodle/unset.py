@@ -153,6 +153,14 @@ def js_parse_float(v):
     return float(t)
 
 
+def js_truthy(v):
+    """Whether JavaScript reads a JSON value as true: None, False, 0, NaN and blank are false;
+    anything else, an empty dict or list too, is true."""
+    if isinstance(v, (int, float)):
+        return v == v and v != 0
+    return v is not None and v != ""
+
+
 def is_unset(v):
     """True when a setting counts as left empty (see the module note)."""
     if isinstance(v, bool):

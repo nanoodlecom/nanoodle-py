@@ -119,7 +119,7 @@ nanoodle-py run poster.noodle-graph.json --input "Idea=A ramen shop on a rainy n
 | `--json` | Print one JSON report. Without `--out` it saves no outputs and gives each file in `url`. |
 | `--env-file FILE` | Read `NANOGPT_API_KEY` from a `.env` file. |
 | `--timeout-ms N` | Stop after this many milliseconds. `--timeout` is in seconds. |
-| `--catalog FILE` | A saved list of models, for better checks. |
+| `--catalog FILE` | A saved list of models, for better checks and for settings that only some models take. |
 
 Exit codes: `0` success, `1` failed, `2` typed wrong, `130` stopped with Ctrl-C. After
 Ctrl-C the report still has every finished output and the ids of accepted jobs, which

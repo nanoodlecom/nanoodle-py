@@ -10,36 +10,61 @@ import os
 import re
 
 from .errors import NanoodleError
-from .fields import (color_of, is_blank, is_scalar, kind_name, number_of, shown, text_of, timeout_ms,
-                     wired_text)
+from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
+                     strict_json, text_of, timeout_ms, wired_text)
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import MEDIA_INLINE_MAX, MediaRef, is_media_link, make_data_url, media_from_file
 from .models import current_model
 from .unset import js_string, js_trim
 
 MEDIA_KINDS = ("image", "audio", "video", "model3d")
-_TRUE_WORDS = ("true", "1", "yes", "on")
-_FALSE_WORDS = ("false", "0", "no", "off")
 
 
 def _field_kinds():
     """(node type, field) -> kind, for every field that holds one text or one number."""
     kinds = {("inpaint", "prompt"): "textarea", ("model3d", "prompt"): "textarea",
-             ("choice", "options"): "textarea", ("endpoint", "system"): "textarea"}
+             ("choice", "options"): "textarea", ("endpoint", "system"): "textarea",
+             ("edit", "negativePrompt"): "textarea", ("inpaint", "negativePrompt"): "textarea"}
     for specs in (INPUT_SPECS, SETTING_SPECS):
         for ntype, rows in specs.items():
             kinds.update({(ntype, row[0]): row[2] for row in rows})
     return kinds
 
 
+def _option_words(options):
+    return {option.lower(): option for option in options}
+
+
+def _field_words():
+    """(node type, field) -> the words of every yes/no field and closed list of choices, for known_word."""
+    words = {(ntype, field): BOOLEAN_WORDS if kind == "boolean" else _option_words(options)
+             for ntype, rows in SETTING_SPECS.items() for field, _label, kind, _default, options, *more in rows
+             if kind == "boolean" or (kind == "select" and options and not (more and more[0].get("open")))}
+    del words["decide", "gate"]     # it stops everything below it, so only true and "true" switch it on
+    return words
+
+
 _FIELD_KINDS = _field_kinds()
+_FIELD_WORDS = _field_words()
 _TEXT_KINDS = ("text", "textarea", "model")
 # How each kind that not every text can be is read (None: it can't), and what messages call it.
 _READERS = {"number": (number_of, "a number"), "color": (color_of, "a color such as #efe6d2")}
 # Text arrives here and at every port called "text"; every other input port takes media.
 _TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode")}
-# These fields take an object or a list from a wire as it is. An effort that is one counts as none.
-_OBJECT_FIELDS = ("modelOpts", "loras", "reasoningEffort")
+
+
+def _json_of(kind):
+    def read(text):
+        try:
+            value = strict_json(text)
+        except (ValueError, RecursionError):
+            return None
+        return value if isinstance(value, kind) else None
+    return read
+
+
+# Fields that hold an object or a list. By wire they arrive as JSON text.
+_WIRED_JSON = {"modelOpts": (_json_of(dict), "a JSON object"), "loras": (_json_of(list), "a JSON list")}
 
 
 # ---- run inputs ------------------------------------------------------------------
@@ -131,9 +156,9 @@ def setting_value(spec, value, stored):
     if is_blank(value) or value == stored:
         return value
     if spec.kind == "boolean":
-        word = js_trim(js_string(value)).lower()
-        if word in _TRUE_WORDS + _FALSE_WORDS:
-            return "true" if word in _TRUE_WORDS else "false"
+        word = known_word(BOOLEAN_WORDS, value)
+        if word in ("true", "false"):
+            return word
         raise refuse("is a switch — use true or false, got %r", value)
     if spec.kind in _READERS:
         read, what = _READERS[spec.kind]
@@ -147,10 +172,9 @@ def setting_value(spec, value, stored):
         return value
     options = fixed_setting_options(spec)
     if options:
-        text = js_trim(js_string(value))
-        for option in options:
-            if text.lower() == option.lower():
-                return option
+        option = known_word(_option_words(options), value)
+        if option in options:
+            return option
         raise NanoodleError("invalid choice %r for setting %s — options: %s"
                             % (value, spec.key, ", ".join(options)), code="invalid-setting")
     return value
@@ -163,14 +187,17 @@ def tidy_fields(node, wires):
 
     Text is text in JavaScript's spelling, a model id is trimmed, and a number
     or color is one; one that cannot be read counts as not set, so the step's default
-    applies. A list or object where text belongs is refused, or counts as not set
-    under a wire. The stored value is what is left when such a wire brings nothing.
+    applies. A yes/no value and a choice get the spelling the steps compare. A list or
+    object where text belongs is refused, or counts as not set under a wire. The stored
+    value is what is left when such a wire brings nothing.
     """
     for field, value in list(node.fields.items()):
-        kind = _FIELD_KINDS.get((node.type, field))
+        kind, words = _FIELD_KINDS.get((node.type, field)), _FIELD_WORDS.get((node.type, field))
         if value is None or kind is None:
             continue
-        if kind in _TEXT_KINDS:
+        if words:
+            node.fields[field] = known_word(words, value)
+        elif kind in _TEXT_KINDS:
             if not is_scalar(value) and wires.fed(node.id, field):
                 node.fields[field] = None
                 continue
@@ -187,19 +214,23 @@ def defaults_of(node, fields):
 
 
 def wired_field(node, field, value):
-    """The value a wire puts into ``field``. A number or color that cannot be read is an error here:
-    the sender meant something, and the default would be a different paid request."""
+    """The value a wire puts into ``field``. A number, color or JSON that cannot be read is an error
+    here: the sender meant something, and the default would be a different paid request."""
     if field == "timeoutMs":
         return timeout_ms(wired_text(value), "node %s timeoutMs" % node.id)
-    if field in _OBJECT_FIELDS:
-        return value
+    if field == "reasoningEffort" and not is_scalar(value):
+        return None
     text = wired_text(value)
-    kind = _FIELD_KINDS.get((node.type, field))
-    if kind in _READERS and not is_blank(text):
-        read, what = _READERS[kind]
+    kind, words = _FIELD_KINDS.get((node.type, field)), _FIELD_WORDS.get((node.type, field))
+    if words:
+        return known_word(words, text)
+    if kind in _READERS or field in _WIRED_JSON:
+        if is_blank(text):
+            return None
+        read, what = _READERS.get(kind) or _WIRED_JSON[field]
         value = read(text)
         if value is None:
-            raise NanoodleError("%s expects %s, got %s" % (field, what, shown(text)), code="invalid-setting")
+            raise NanoodleError("%s expects %s, got %s" % (field, what, shown(text[:60])), code="invalid-setting")
         return value
     if kind == "model" and text:
         return current_model(node.type, text)

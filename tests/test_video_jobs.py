@@ -110,6 +110,8 @@ class CatalogTest(JobTest):
         face, clip = ("upload", "https://host/face.png", "image"), ("vupload", "https://host/in.mp4", "video")
         for node_type, uploads, kind, row in (
                 ("vedit", [clip, face], "video", {"architecture": {"input_modalities": ["text", "video"]}}),
+                # The same reason as in the other executors when the clip is missing too.
+                ("vedit", [face], "video", {"architecture": {"input_modalities": ["text", "video"]}}),
                 ("model3d", [face], "model3d", {"modalities": ["text"]})):
             with self.subTest(type=node_type):
                 wf = self.step({"id": "v", "type": node_type, "fields": {"model": "m", "prompt": "p"}}, uploads,

@@ -4,13 +4,12 @@ Mirrors the loader semantics of the nanoodle editor (applyGraphData) and the
 exported-app runtime (play.html RUNTIME_JS runGraph step 1).
 """
 
-import json
 import math
 import re
 
 from .branches import PORTS as BRANCH_PORTS, potentially_skipped_nodes
 from .errors import LoadWarning, NanoodleError
-from .fields import is_true, number_of
+from .fields import is_true, number_of, strict_json
 from .models import RETIRED_DECIDE_MODELS, current_model
 from .texture_recipe import texture_recipe
 from .unset import js_string, js_trim
@@ -129,7 +128,7 @@ NODE_TYPES = {
 _LORA_FIELDS = ("loras", "loraUrl", "loraStrength")
 _IMAGE_FIELDS = ("model", "prompt", "size", "seed", "modelOpts", "customCivitaiAir", "aspect",
                  "negativePrompt", *_LORA_FIELDS)
-_VIDEO_FIELDS = ("model", "prompt", "resolution", "aspect", "duration", "modelOpts")
+_VIDEO_FIELDS = ("model", "prompt", "resolution", "aspect", "duration", "fps", "num_samples", "modelOpts")
 _AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
 _WIRE_FIELDS = {
     "text": ("text",),
@@ -141,7 +140,7 @@ _WIRE_FIELDS = {
     "join": ("sep",),
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
-    "image": (*_IMAGE_FIELDS, "variations", "sel"),
+    "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
     "edit": _IMAGE_FIELDS,
     "inpaint": _IMAGE_FIELDS,
     "slice-3d": ("preset", "clip", "frames", "slices", "resolution", "palette", "outline", "upAxis"),
@@ -164,9 +163,9 @@ _WIRE_FIELDS = {
     "vframes": ("frames", "gap", "dir", "stride", "startSec", "endSec"),
     "combine": ("dedup",),
     "soundtrack": ("loop",),
-    "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "negative_prompt", "seed"),
+    "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
     "remix": (*_AUDIO_FIELDS, "lyrics", "duration"),
-    "tts": (*_AUDIO_FIELDS, "voice", "speed", "instructions"),
+    "tts": (*_AUDIO_FIELDS, "voice", "language", "speed", "instructions"),
     "trim": ("start", "length"),
     "extractaudio": ("start", "length"),
     "transcribe": ("model", "language"),
@@ -443,10 +442,8 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
 
 def parse_graph_json(data):
     """Parse a saved graph. Strict JSON, except that a leading byte-order mark is skipped."""
-    def refuse(name):
-        raise ValueError("%s is not valid JSON" % name)
     try:
-        return json.loads(data[1:] if data[:1] == "\ufeff" else data, parse_constant=refuse)
+        return strict_json(data[1:] if data[:1] == "\ufeff" else data)
     except RecursionError:
         raise NanoodleError("invalid workflow JSON — nested too deeply", code="invalid-json") from None
     except ValueError as error:

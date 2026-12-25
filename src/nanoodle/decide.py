@@ -11,7 +11,7 @@ import re
 from functools import partial
 
 from .errors import NanoodleError
-from .fields import is_true, number_of
+from .fields import is_true, is_word, number_of
 from .steps import as_dict
 from .unset import js_string
 
@@ -60,8 +60,8 @@ def _num(v):
 def decide_mode(f):
     if (f or {}).get("branch") is True:
         return "yesno"
-    m = (f or {}).get("mode")
-    return m if m in ("choose", "score", "yesno") else "pick"
+    saved = (f or {}).get("mode")
+    return next((mode for mode in ("choose", "score", "yesno") if is_word(saved, mode)), "pick")
 
 
 def decide_lines(s):

@@ -2,11 +2,12 @@
 
 import re
 
+from .catalog import supported
 from .errors import NanoodleError
 from .fields import number_of
 from .models import (AIR_MODEL_RE, AIR_NO_NEGATIVE_RE, CUSTOM_AIR_MODEL, IMAGE_LORA_RE, IMAGE_NO_LORA_RE,
                      LORA_FAMILIES, LORA_SLOTS)
-from .steps import model_of, text_field
+from .steps import as_dict, model_of, text_field
 from .unset import js_string, js_trim
 
 
@@ -39,11 +40,21 @@ def lora_family(model_id):
     return next((family for words, family in LORA_FAMILIES if all(word in model for word in words)), None)
 
 
-def model_takes_lora(kind, model_id):
-    model = str(model_id or "")
+def takes_lora(node, row=None):
+    """Do the step's LoRAs go out? The catalog row of a video model lists them. The rows of image
+    models never do, so there the id decides."""
+    model = model_of(node)
     if lora_family(model) is None:
         return False
-    return kind == "video" or bool(IMAGE_LORA_RE.search(model) and not IMAGE_NO_LORA_RE.search(model))
+    if node.type in ("image", "edit", "inpaint"):
+        return bool(IMAGE_LORA_RE.search(model) and not IMAGE_NO_LORA_RE.search(model))
+    if node.type not in ("tvideo", "ivideo", "vedit"):
+        return False
+    params = supported(row)
+    if params is None:
+        return True
+    params = params if params.get("parameters") is None else as_dict(params["parameters"])
+    return any(key.lower().startswith("lora_url") for key in params)
 
 
 def _text(value):
@@ -59,14 +70,12 @@ def _rows(fields):
     return [(url, 1 if strength is None else strength) for url, strength in pairs if url]
 
 
-def lora_params(node):
+def lora_params(node, row=None):
     """The step's LoRAs under the names its model takes them by; {} when it takes none."""
-    model = model_of(node)
-    kind = "image" if node.type in ("image", "edit", "inpaint") else "video"
-    rows = _rows(node.fields) if model_takes_lora(kind, model) else []
+    rows = _rows(node.fields) if takes_lora(node, row) else []
     if not rows:
         return {}
-    family = lora_family(model)
+    family = lora_family(model_of(node))
     slots = LORA_SLOTS.get(family, 1)
     loras = [(_lora_url(url), strength) for url, strength in rows[:slots]]
     if slots > 1:

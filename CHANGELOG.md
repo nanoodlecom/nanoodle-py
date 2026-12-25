@@ -6,6 +6,8 @@
 - **The Lettering step runs.** `lettering` cuts words from cloth or from a wired picture and sews them onto cloth or another picture. It is free and local, and needs the extra `render3d` and Chromium like `render3d`. Its pictures are the editor's, because the editor's own module draws them.
 - **An image input can hold a Texture maker recipe in place of a picture.** Such a graph used to end with `missing-input`, for example one from a share link, which carries only the recipe. Now the step draws the picture when it runs. That is free, needs Chromium, and happens once for equal recipes in one run. A saved picture, `inputs` and a wire win over the recipe. `wf.inputs` and `inspect` show the recipe as the input's default, which is then a dict.
 - **An SVG works in `resize`, `inpaint`, `composite`, `depthshift` and `decide`.** It is drawn at the size the editor gives it, which needs the extra `render3d` and Chromium. Scripts in it do not run, and nothing is fetched for it.
+- **The settings that only some models take reach the model, as in the editor.** Pictures send `aspect`, `negativePrompt`, `steps`, `guidance` and `promptExpansion`, video sends `fps` and `num_samples`, Music sends `num_samples` and Speech sends `language`. Most need the model catalog. `wf.settings` and `inspect` list them, and `settings`, `--set` and wires can change them. On `edit` and `inpaint` that holds for `aspect` only, and the others go out as saved.
+- **A setting that the model does not get as chosen is reported** in `result.notices`, and in `warnings` of the report, with the new code `setting-not-sent`. It names the setting and the model.
 - Settings have a new kind, `color`: six hexadecimal digits, with or without `#`.
 - **A video can be wired into an LLM step.** An `https` link goes out as it is, any other clip inline, up to about 4 MB. With `catalog`, a model that cannot watch video is refused before anything is paid.
 - `catalog` takes a sixth list, `decision`. A Decide step reads its picture limits there first, then under `chat`, and the estimate finds its price there. A text-only model in that list is refused before anything is paid.
@@ -14,6 +16,10 @@
 - **Everything that a step returned is saved, not only its main output.** A run used to pay for four variations and keep one. The other pictures, the matte, cutout and maps that come with a video or 3D model, the layout and preview of `slice-3d`, the picture and scores of `decide` and the layer notes of `edit` are now in `extraOutputs`, and with `--save-step` in `stepFiles`. One that cannot be saved fails the run with `output-save-failed` and its link.
 - **The type of a hosted file is known once it was read.** `MediaRef.mime` of a 3D result is `None` until `bytes()` or `save()`. It used to be `model/gltf-binary` whatever the file was. `suggested_extension()` goes by the ending of the link until then.
 - An LLM step with a wired sound or clip is a guess in the estimate, because it is billed by its length. With `strict` it is `unpriced`.
+- **With a catalog, a value that the model does not offer goes out as one that it does**, as in the editor. For a video that is the default, for a number of samples and for the length of Music and Remix the nearest one. It used to go out as it was. A blank `resolution` of a video goes out as the default too. The size of a picture becomes the first one that the model offers, and a `reasoningEffort` becomes `medium`, or the first one offered.
+- **With a catalog, a LoRA goes only to a video model that lists one**, and a `reasoningEffort` only to a model that reasons, as in the editor.
+- **A song model that needs lyrics and has none stops the run before it starts**: Mureka Generate Song and Yue2, in Music and Remix. The provider used to refuse the request, after the steps before it were paid.
+- **An `inpaint` or `model3d` whose only picture is an empty `optional` upload stops the run before it starts**, also when a picture is saved in the step. The check before a run used to count the saved one.
 - A missing Chromium is reported in the same words for every step that needs it. A `render3d` that takes too long still ends with the code `timeout`. Its message is now "Render 3D exceeded the two-minute limit", and the download of the model counts too.
 - A wired number of pictures outside 1 to 48 is refused by `vframes` with `invalid-setting`, like a saved one. It used to be moved into those limits.
 
@@ -35,6 +41,16 @@
 - More than 255 labels in a Decide step end with the code `invalid-setting`, as in JavaScript. The code was `invalid-input`.
 - Very small numbers in a text made from JSON, such as the cost in `decision`, are written as `0.000004`. They were `4e-06`.
 - A `render3d` video with a `transparent` background has soft edges on black. They were jagged.
+- **Mirelo SFX makes the number of samples that is saved in the step.** Music and video steps used to make, and bill, two. The file type goes out under the name the model knows, and sound effect models no longer get lyrics or `instrumental`.
+- **The estimate of a video step follows its `fps` and `num_samples`.** A 60 fps upscale was priced at half its cost.
+- **The estimate no longer gives a fixed price for an avatar or a video edit whose length nobody states.** It took the default length of the list, often 5 seconds or 1, also with `strict`. A length saved in the step before counts as known only when that step makes a clip of it. A video edit whose size follows the source clip is a guess too, and so is a model that bills references by tokens.
+- Transcribe and Clean voice are priced by the length of the recording when the step before has a `duration`. Without one the price is a guess, and with `strict` it is `unpriced`. It was always one minute or 30 seconds.
+- The estimate uses the rate for a reference video in a video edit (SkyReels V4, PixVerse V6, MiniMax H3 Max). It was priced at about half.
+- A picture, clip or voice that goes to a video model with only a minimum in the list, such as Grok Imagine Video 1.5 Lite, makes its price a guess, because it can cost extra.
+- Meshy T3 Preview estimates use the catalog entry for the selected textures, rigging and animation.
+- `yes`, `on`, `no` and `off`, and a choice in another case such as `END`, now work in every step when they are saved or arrive by wire. Only `settings` and `--set` read them. A blank one is the default.
+- `modelOpts` and `loras` take a wire: the text is read as JSON. It used to be ignored. Text that does not fit ends the step before its request.
+- A wired end frame wins over a `last_image` left in `modelOpts`.
 - `render3d` failed when `run()` was called on a thread with a running asyncio loop, as in a notebook.
 - Ctrl-C while the check before a run looked for Chromium ended with a traceback from Playwright. The report says `cancelled` now.
 - `render3d` left a folder named `org.chromium.Chromium.*` in the temporary folder when full Chromium was stopped with Ctrl-C.

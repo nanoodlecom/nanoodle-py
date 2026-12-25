@@ -38,37 +38,43 @@ Get the lists from the provider's public model pages, such as `https://nano-gpt.
 ## What is priced
 
 The estimate prices what the run sends, with the [same defaults](SPEC-engine.md#empty-lengths-and-sizes). Empty means not set, `0` included.
+Give the run the same lists, with `catalog` or `--catalog`. Without them it [leaves out settings](SPEC-engine.md#settings-that-only-some-models-take) that only the list knows and sends a length as it was saved, so the bill can differ.
 
 | Topic | What is priced | A guess when |
 | --- | --- | --- |
 | Text steps | 1000 tokens in, 500 or `maxTokens` out | a sound or clip is wired in: it is billed by its length. Never exact. `maxTokens` below 1 has no price |
 | Decide | the tokens in, twice for `pick`. The price comes from the list `decision`, else from `chat` | never exact |
-| Image size | the size on the step, else `1024x1024` | the list has no price for that size |
+| Image size | the size that the run sends: the one on the step when the model offers it, else its first size | the list has no price for that size |
 | Number of pictures | `variations` on Image, up to `max_output_images` in the list (1 when it is not there). One on Edit and Inpaint. Or the fixed number of the model | — |
-| Reference pictures | the extra charge in the list | the model bills actual use |
+| Reference pictures | the extra charge in the list | the model bills actual use, or large references by tokens |
 | Video length | the length on the step, else the default in the list, at least the minimum the model bills. Models that bill whole seconds are rounded up. | see below |
-| Video resolution | the one on the step, else the default in the list | the list has no price for it |
+| Video resolution | the one on the step, else the default in the list | the list has no price for it, or `auto` follows the size of a source |
+| Frame rate | the one on the step, else the default in the list | — |
 | Sound in a video | the default in the list, or the model's own switch in `modelOpts` | another switch is set that may change the price |
 | End frame | the start-to-end price, when the list has one | — |
-| Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second | the length is not known |
-| Video as source | `duration` of the step before | not known. Models that bill by the second of source video are then `unpriced` |
-| Music, Remix | a length that the model takes, else the default in the list, else 30 seconds | the price depends on a length that nobody states |
+| Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second. Not below the length that is sent beside the voice | the length of the voice is not known, or the length that is sent costs more |
+| Video as source | the length that is sent, else `duration` of the step before. The rate is the one for an edit, else the one for a reference video | neither is known, the list bills the clip as well, or it lists no clip among the inputs of the model. Models that bill by the second of source video are `unpriced` when the step before has no `duration` |
+| Music, Remix | the length on the step, held to the range in the list as the run does, else the default in the list, else 30 seconds | the price depends on a length that nobody states |
 | Speech | the text, else 600 characters | — |
-| Transcribe | one minute, whatever the real length | — |
-| Clean voice | one minute, whatever the real length | — |
+| Transcribe, Clean voice | the length of the recording: `duration` of the step before, else 30 seconds | that length is not known and the price depends on it |
 | Price per minute | every started minute | — |
 | Per song or per sample | the number that is sent, else the default in the list, else the most it allows | the list has no default |
 | 3D model | the input that is sent (text, picture, several pictures or a mesh) and the chosen variant | what is wired differs from what the model takes |
 | Minimum charge | always applied | it is the only price in the list |
+
+The `duration` of the step before is a known length when that step is an upload or a `render3d`, or when it sends the length to a model that takes one. An avatar can last as long as its voice instead, so its length is not known. A saved length that is not known is still priced, as a guess.
+
+For a few video models the list gives only a minimum, and this package has the measured price per second. A picture, clip or voice that goes out to one of them can cost extra, so the price is a guess then.
 
 ### Lengths of video
 
 | Case | Priced as |
 | --- | --- |
 | A length that the model lists | that length |
-| A length between two listed ones | the next one up, as a guess |
-| Longer than all listed ones | the length asked for, as a guess |
-| A fraction where the model takes whole seconds | the next whole second, as a guess |
+| Any other length on the step | what the run sends in its place: the model's default, or the nearest step when the model takes a range in fine steps |
+| A length in `modelOpts` between two listed ones | the next one up, as a guess |
+| A length in `modelOpts` longer than all listed ones | the length asked for, as a guess |
+| A fraction in `modelOpts` where the model takes whole seconds | the next whole second, as a guess |
 | No length, and no default in the list | the longest listed one, as a guess |
 | Text that is no number, such as `"auto"` | a guess, unless the model lists that text |
 | A model without a length setting | Text→Video and Image→Video still send one, so it is a guess where the length changes the price |
@@ -84,6 +90,6 @@ The estimate prices what the run sends, with the [same defaults](SPEC-engine.md#
 
 ### Always a guess
 
-- A wire sets the model, length, size, number or free settings. The saved value is priced.
+- A wire sets the model, length, size, frame rate, number or free settings. The saved value is priced.
 - The list has the same model id twice with different prices. The dearest counts.
 - The list bills in a way that the estimate does not know.

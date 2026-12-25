@@ -6,7 +6,7 @@ from dataclasses import dataclass, field as dc_field
 from typing import Any, List, NamedTuple, Optional, Union
 
 from .errors import NanoodleError
-from .fields import choice_options, chosen_option
+from .fields import choice_options, chosen_option, is_word
 from .graph import (MAX_FRAMES, NODE_TYPES, Graph, Node, display_name, frame_count, locked_node, optional_node,
                     topo_order, wired_frames_floor)
 
@@ -83,6 +83,7 @@ INPUT_SPECS = {
 _OPEN = {"open": True}
 _ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4"]
 _SIZES = ["1024x1024", "1024x1536", "1536x1024", "auto"]   # play.html SIZES verbatim
+_FILM = [("fps", "Frames per second", "select", "", None), ("num_samples", "Samples", "number", None, None)]
 SETTING_SPECS = {
     "llm": [("model", "Model", "model", None, None),
             ("temperature", "Temperature", "number", "0.8", None),
@@ -102,31 +103,38 @@ SETTING_SPECS = {
                ("gate", "Gate: stop downstream on no", "boolean", None, None)],
     "image": [("model", "Model", "model", None, None),
               ("size", "Image size", "select", "1024x1024", _SIZES, _OPEN),
+              ("aspect", "Aspect ratio", "select", "", None),
               ("variations", "Variations", "number", "1", None),
-              ("seed", "Seed", "number", None, None)],
+              ("seed", "Seed", "number", None, None),
+              ("negativePrompt", "Negative prompt", "textarea", None, None),
+              ("steps", "Steps", "number", None, None),
+              ("guidance", "Guidance", "number", None, None),
+              ("promptExpansion", "Prompt expansion", "boolean", None, None)],
     "edit": [("model", "Model", "model", None, None),
              ("prompt", "Edit instruction", "textarea", None, None),
              ("size", "Image size", "select", "1024x1024", _SIZES, _OPEN),
+             ("aspect", "Aspect ratio", "select", "", None),
              ("seed", "Seed", "number", None, None)],
     "tvideo": [("model", "Model", "model", None, None),
                ("resolution", "Resolution", "select", "", None),
                ("aspect", "Aspect ratio", "select", "16:9", _ASPECTS, _OPEN),
-               ("duration", "Duration", "select", "5", ["5", "10"], _OPEN)],
+               ("duration", "Duration", "select", "5", ["5", "10"], _OPEN), *_FILM],
     "ivideo": [("model", "Model", "model", None, None),
                ("prompt", "Motion prompt", "textarea", None, None),
                ("resolution", "Resolution", "select", "", None),
                ("aspect", "Aspect ratio", "select", "16:9", _ASPECTS, _OPEN),
-               ("duration", "Duration", "select", "5", ["5", "10"], _OPEN)],
+               ("duration", "Duration", "select", "5", ["5", "10"], _OPEN), *_FILM],
     "vedit": [("model", "Model", "model", None, None),
               ("prompt", "Edit instruction", "textarea", None, None),
-              ("resolution", "Resolution", "select", "", None)],
+              ("resolution", "Resolution", "select", "", None), *_FILM],
     "lipsync": [("model", "Model", "model", None, None),
                 ("prompt", "Guidance prompt", "textarea", None, None),
-                ("resolution", "Resolution", "select", "", None)],
+                ("resolution", "Resolution", "select", "", None), *_FILM],
     "music": [("model", "Model", "model", None, None),
               ("lyrics", "Lyrics", "textarea", None, None),
               ("instrumental", "Instrumental", "boolean", None, None),
               ("duration", "Duration (s)", "number", None, None),
+              ("num_samples", "Samples", "number", None, None),
               ("negative_prompt", "Negative prompt", "textarea", None, None),
               ("seed", "Seed", "number", None, None)],
     "remix": [("model", "Model", "model", None, None),
@@ -134,6 +142,7 @@ SETTING_SPECS = {
               ("duration", "Duration (s)", "number", None, None)],
     "tts": [("model", "Model", "model", None, None),
             ("voice", "Voice", "text", None, None),
+            ("language", "Language", "text", None, None),
             ("speed", "Speed", "number", "1", None),
             ("instructions", "Voice instructions", "textarea", None, None)],
     "transcribe": [("model", "Model", "model", None, None),
@@ -148,6 +157,7 @@ SETTING_SPECS = {
     "join": [("sep", "Separator (use \\n for a line break)", "text", " ", None)],
     "inpaint": [("model", "Model", "model", None, None),
                 ("size", "Image size", "select", "1024x1024", _SIZES, _OPEN),
+                ("aspect", "Aspect ratio", "select", "", None),
                 ("seed", "Seed", "number", None, None)],
     # local media knobs (play.html SETTING_SPECS) — shape-affecting for vframes
     "render3d": [("mode", "Output", "select", "image", ["image", "video"]),
@@ -432,7 +442,7 @@ def derive_outputs(graph):
         if node.type == "endpoint":
             from .endpoint import endpoint_out_port
             ports = [endpoint_out_port(node)[0]]
-        if node.type == "render3d" and node.fields.get("mode") == "video":
+        if node.type == "render3d" and is_word(node.fields.get("mode"), "video"):
             ports = ["video", "image"]
         # vframes grows frame1..frameN from max(fields.frames, wired floor)
         if node.type == "vframes":
@@ -456,7 +466,7 @@ def derive_settings(graph):
             if node.type == "vframes" and field == "frames":
                 # Shape-affecting: never offer a count below the highest wired frame.
                 smin = wired_frames_floor(wires, node.id)
-            if node.type == "slice-3d" and node.fields.get("preset") == "character":
+            if node.type == "slice-3d" and is_word(node.fields.get("preset"), "character"):
                 from .sprite_geometry import preset_fields
                 value = preset_fields(node.fields).get(field, default)
                 default = str(value) if kind == "number" else value

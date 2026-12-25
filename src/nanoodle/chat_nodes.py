@@ -8,6 +8,7 @@ from .errors import NanoodleError
 from .fields import is_true, number_of
 from .graph import IMG_PORT_RE
 from .media import MediaRef, as_url, check_inline_clip, clip_type, is_data_url, make_data_url, sound_format
+from .model_settings import chat_settings
 from .models import FIXED_SAMPLING_MODELS
 from .steps import as_dict, media_ports, model_of, prompt_of, text_field
 from .unset import js_trim
@@ -101,8 +102,7 @@ def run_llm(engine, node, inp, on_cost):
     messages = [{"role": "system", "content": system}] if system else []
     messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})
     temperature, max_tokens = number_of(fields.get("temperature")), number_of(fields.get("maxTokens"))
-    effort = "" if isinstance(node.fields.get("reasoningEffort"), (dict, list)) else text_field(node, "reasoningEffort")
-    options = {"reasoning_effort": effort if effort not in ("", "default") else None}
+    options = engine.own_settings(node, chat_settings(node, catalog_item(engine.catalog, "chat", model_of(node))))
     if temperature is not None:
         options["temperature"] = temperature
     if max_tokens:      # a cap of zero is no cap, as the estimate prices it

@@ -22,8 +22,9 @@ from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
 from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, is_media_link
+from .model_settings import not_sent_message
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
-from .steps import WAITING, as_dict, job_status, media_ports, port_number, text_field
+from .steps import WAITING, as_dict, job_status, media_ports, model_of, port_number, text_field
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, default_http,
                         download_to_file, may_pass, origin_of, send, shown_url, to_any_host, within_origin)
 from .video_nodes import VIDEO_SUBMIT, _asset_outputs, _parse_status_assets   # noqa: F401
@@ -962,6 +963,17 @@ class Engine(object):
                              "node_id": node.id, "name": display_name(node)})
         self.note(node, message)
 
+    def own_settings(self, node, settings):
+        """The request keys of model_settings' answer, after saying, also in the result, which of the
+        step's settings its model does not use."""
+        send, not_sent = settings
+        for entry in not_sent:
+            message = not_sent_message(entry, model_of(node))
+            self.notices.append({"code": "setting-not-sent", "message": message,
+                                 "node_id": node.id, "name": display_name(node)})
+            self.note(node, message)
+        return send
+
     def output_dropped(self, node, message, url):
         """Say, also in the result, that the step worked but one of its files could not be collected.
         ``url`` may be signed, so only the result has it."""
@@ -1045,7 +1057,8 @@ class Engine(object):
         fn = _EXECUTORS.get(node.type)
         if fn is None:
             raise NanoodleError("node type %r cannot be executed" % node.type, code="unknown-node-type")
-        check_step(node, [port for port, value in inp.items() if value], catalog=self.catalog)
+        filled = {port for port, value in inp.items() if value}
+        check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled)
 
         def on_reply(usd, balance):
             # The amount first: a run that is over does not take it, and must then still know

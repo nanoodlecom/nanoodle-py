@@ -170,10 +170,11 @@ def check_steps(graph, steps, wires, catalog):
     """Refuse what is certain to fail: no model, no media, too few options, too large a clip."""
     for node in steps:
         ports, wired_fields = classify_inbound(node, wires.inbound(node.id))
-        ports = {port: source for port, source in ports.items() if not _brings_nothing(graph, wires, source)}
+        blank = {port for port, source in ports.items() if _brings_nothing(graph, wires, source)}
+        ports = {port: source for port, source in ports.items() if port not in blank}
         media = {port: _held_media(graph, wires, source) for port, source in ports.items()}
         with blamed(node):
-            check_step(node, ports, wired_fields, catalog, media)
+            check_step(node, ports, wired_fields, catalog, media, blank)
             _check_locked_inputs(node, {*ports, *wired_fields})
 
 
