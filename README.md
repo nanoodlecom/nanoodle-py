@@ -197,7 +197,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 | runs | node types |
 |---|---|
 | local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, mask, qr, lettering, endpoint (POST to a URL in the graph; no NanoGPT key) |
-| local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
+| local media† | resize, vframes, combine, soundtrack, trim, trimvideo, extractaudio, mixaudio |
 | NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
 
 **composite** (several pictures into one) and **depthshift** (a picture with a depth map
@@ -306,7 +306,8 @@ to start with `https://`, and it must not lead to your own computer or network.
 
 Files travel inside the request, so they are limited to about 4.4 MB (3.5 MB for
 Transcribe). Larger pictures are compressed, and made smaller only when that is not enough.
-`result.notices` then has both sizes. Other files are refused before paying.
+`result.notices` then has both sizes. Other files are refused before paying. A Trim video step
+makes a video small enough.
 
 ### Progress and errors
 

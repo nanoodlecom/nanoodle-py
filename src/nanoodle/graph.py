@@ -20,6 +20,7 @@ IMG_PORT_RE = re.compile(r"^img\d*$")        # llm vision slots, decide candidat
 EDIT_IMG_RE = re.compile(r"^image\d*$")      # edit multi-reference: image, image2, ...
 VID_PORT_RE = re.compile(r"^vid\d*$")        # combine clips
 CLIP_PORT_RE = re.compile(r"^clip\d*$")      # combine clips (spec alias)
+SOUND_PORT_RE = re.compile(r"^audio[0-9]*$")  # mixaudio sounds
 REF_PORT_RE = re.compile(r"^ref\d*$")        # tvideo + vedit reference images
 VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)$")   # model3d: further views after image
 MAX_FRAMES = 48
@@ -113,6 +114,10 @@ NODE_TYPES = {
     "tts":        {"title": "Speech",           "outputs": [("audio", "audio")], "network": True},
     "trim":       {"title": "Trim audio",       "outputs": [("audio", "audio")],
                    "static": ["audio"]},
+    "mixaudio":   {"title": "Mix audio",        "outputs": [("audio", "audio")],
+                   "dynamic": [SOUND_PORT_RE]},
+    "trimvideo":  {"title": "Trim video",       "outputs": [("video", "video")],
+                   "static": ["video"]},
     "extractaudio": {"title": "Extract audio",  "outputs": [("audio", "audio")],
                      "static": ["video"]},
     "transcribe": {"title": "Transcribe",       "outputs": [("text", "text")],
@@ -169,7 +174,9 @@ _WIRE_FIELDS = {
     "model3d": ("model", "prompt", "modelOpts"),
     "vframes": ("frames", "gap", "dir", "stride", "startSec", "endSec"),
     "combine": ("dedup",),
-    "soundtrack": ("loop",),
+    "soundtrack": ("loop", "keepSound", "videoVolume", "audioVolume"),
+    "mixaudio": ("mode",),
+    "trimvideo": ("start", "length", "size"),
     "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
     "remix": (*_AUDIO_FIELDS, "lyrics", "duration"),
     "tts": (*_AUDIO_FIELDS, "voice", "language", "speed", "instructions"),

@@ -68,18 +68,18 @@ def resolve_inputs(graph, specs, unlisted, inputs):
 
 
 # Input step -> the steps whose output is what reaches a request, and avatars, for which check_avatar_sounds looks.
-_MADE_SMALLER = {"aupload": ("trim", "lipsync"), "vupload": ("extractaudio", "vframes")}
+_MADE_SMALLER = {"aupload": ("trim", "mixaudio", "lipsync"), "vupload": ("trimvideo", "extractaudio", "vframes")}
 
 
 def _has_to_fit(graph, spec, wires):
     """Is a file for this input to be refused when it is too large for a request? A clip is, unless it only feeds
-    the steps above."""
+    the steps above, where Mix audio has a port for each sound: audio, audio2, …"""
     outbound = wires.outbound(spec.node_id)
     if spec.kind == "model3d":      # most stay here
         return any(graph.node(link.to_node).spec().get("network") for link in outbound)
     steps = _MADE_SMALLER.get(graph.node(spec.node_id).type, ())
     return not outbound or not all(
-        link.from_port == spec.kind == link.to_port and graph.node(link.to_node).type in steps
+        link.from_port == spec.kind == re.sub("[0-9]+$", "", link.to_port) and graph.node(link.to_node).type in steps
         for link in outbound)
 
 

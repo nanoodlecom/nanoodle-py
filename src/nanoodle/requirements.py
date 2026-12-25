@@ -15,7 +15,7 @@ from .decide import check_decide_images, decide_mode, decide_question_for
 from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of
-from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, VID_PORT_RE,
+from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, NODE_TYPES, SOUND_PORT_RE, VID_PORT_RE,
                     optional_node)
 from .image_nodes import image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
@@ -43,6 +43,7 @@ _MEDIA = {
     "lipsync": (("image", "no image input"), ("audio", "no audio input")),
     "vedit": (("video", "no video input"),),
     "vframes": (("video", "no video input"),),
+    "trimvideo": (("video", "no video input"),),
     "extractaudio": (("video", "no video input"),),
     "soundtrack": (("video", "no video input"), ("audio", "no audio input")),
     "trim": (("audio", "no audio input"),),
@@ -200,6 +201,9 @@ def _missing_media(node, ports, wired_fields, catalog, blank):
     if ntype == "composite":
         pictures = sum(1 for p in ports if EDIT_IMG_RE.match(p))
         return None if pictures >= 2 else "composite: wire at least two images"
+    if ntype == "mixaudio":
+        from .audio_mix import NO_SOUND
+        return None if any(SOUND_PORT_RE.match(p) for p in ports) else NO_SOUND
     if ntype == "cleanvoice":
         return (None if {"audio", "video"} & ports or "url" in wired_fields or not is_blank(fields.get("url"))
                 else "no audio — wire audio or a video in, or paste a public link to the recording")
@@ -307,6 +311,14 @@ def _check_settings(node, wired_fields, catalog):
         _check_lyrics(node, wired_fields, extra_json(node))
 
 
+def _check_starts(fields, ports):
+    """Refuse a mix in which a sound starts after the longest one can end."""
+    from .audio_mix import LONGEST_MIX, MIX_TOO_LONG, start_of
+    if fields.get("mode") != "sequence" and any(
+            start_of(fields.get(port.replace("audio", "start"))) >= LONGEST_MIX for port in ports if SOUND_PORT_RE.match(port)):
+        raise NanoodleError(MIX_TOO_LONG, code="invalid-setting")
+
+
 def _check_video_picture(node, ports, catalog):
     """Refuse a portrait or character that the catalog knows the video model cannot take: it is billed and not seen."""
     model, refused = node.fields.get("model"), None
@@ -386,6 +398,8 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     if node.type in _UPLOADS and UPLOAD_FIELDS[node.type] not in wired_fields:
         input_media(node.type, node.fields, UPLOAD_FIELDS[node.type])
     _check_settings(node, wired_fields, catalog)
+    if node.type == "mixaudio" and "mode" not in wired_fields:
+        _check_starts(node.fields, ports)
     if picture and node.type == "mask" and "from" not in wired_fields:
         check_mask_source(picture.solid, node.fields.get("from"))
     if picture and node.type == "qr" and "text" not in wired_fields:
@@ -409,7 +423,8 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
 
 
 H264, CHROMIUM = "h264", "chromium"
-_TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "vframes": ("ffmpeg", "ffprobe"),
+_TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("ffmpeg",),
+          "vframes": ("ffmpeg", "ffprobe"), "trimvideo": ("ffmpeg", "ffprobe", H264),
           "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,)}
 # type -> the ports whose pictures it draws. For an SVG that takes Chromium.
 _ONE_PICTURE = re.compile(r"^image$")

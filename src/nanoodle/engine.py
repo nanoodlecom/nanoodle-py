@@ -26,7 +26,8 @@ from .media import (GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, is_media_
 from .model_settings import not_sent_message
 from .public_link import input_media
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
-from .steps import WAITING, as_dict, job_status, media_ports, model_of, port_number, text_field
+from .steps import (WAITING, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
+                    text_field)
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, default_http,
                         download_to_file, follow_download, may_pass, origin_of, send, shown_url, within_origin)
 from .video_nodes import VIDEO_SUBMIT, _asset_outputs, _parse_status_assets   # noqa: F401
@@ -1226,10 +1227,28 @@ def _run_combine(engine, node, inp, on_cost):
 
 
 def _run_soundtrack(engine, node, inp, on_cost):
+    from .audio_mix import loudness
     from .local_media import mux_soundtrack
-    loop = str(node.fields.get("loop")).strip().lower() in ("true", "1")
+    f = node.fields
+    loop, keep = (str(f.get(name)).strip().lower() in ("true", "1") for name in ("loop", "keepSound"))
+    volumes = (loudness(f.get("videoVolume")), loudness(f.get("audioVolume"))) if keep else None
     return {"video": engine._media_ref(mux_soundtrack(
-        as_url(inp["video"]), as_url(inp["audio"]), loop=loop, **engine._local_opts()))}
+        as_url(inp["video"]), as_url(inp["audio"]), loop=loop, volumes=volumes, **engine._local_opts()))}
+
+
+def _run_mixaudio(engine, node, inp, on_cost):
+    from .audio_mix import loudness, mix_sounds, start_of
+    f = node.fields
+    sounds = [(url, loudness(f.get(port.replace("audio", "volume"))), start_of(f.get(port.replace("audio", "start"))))
+              for port in sound_ports(inp) for url in port_media(inp[port])]
+    return {"audio": engine._media_ref(mix_sounds(sounds, f.get("mode") == "sequence", **engine._local_opts()))}
+
+
+def _run_trimvideo(engine, node, inp, on_cost):
+    from .video_trim import trim_video
+    f = node.fields
+    return {"video": engine._media_ref(trim_video(
+        as_url(inp["video"]), f.get("start"), f.get("length"), f.get("size"), **engine._local_opts()))}
 
 
 def _run_trim(engine, node, inp, on_cost):
@@ -1290,6 +1309,8 @@ _EXECUTORS = {
     "vframes": _run_vframes,
     "combine": _run_combine,
     "soundtrack": _run_soundtrack,
+    "mixaudio": _run_mixaudio,
+    "trimvideo": _run_trimvideo,
     "trim": _run_trim,
     "extractaudio": _run_extractaudio,
     "llm": chat_nodes.run_llm,

@@ -152,7 +152,7 @@ Every file in `src/nanoodle/`, by task:
 | `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
 | `transport.py`, `http_pool.py`, `content.py`, `billing.py`, `x402.py` | Requests, redirects, open connections, links to results, prices, payments |
 | `estimate.py` | [Price forecast](ESTIMATE.md) |
-| `media.py`, `pictures.py`, `mask.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
+| `media.py`, `pictures.py`, `mask.py`, `wav.py`, `mp4cat.py`, `local_media.py`, `audio_mix.py`, `video_trim.py` | Files, and local media steps with and without ffmpeg |
 | `render3d.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D |
 | `chromium.py` | Opens one of our pages in a local Chromium, for Render 3D and the row below |
 | `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |

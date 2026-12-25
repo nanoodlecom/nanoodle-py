@@ -4,6 +4,7 @@ import re
 
 from .errors import NanoodleError
 from .fields import text_of
+from .graph import SOUND_PORT_RE
 from .media import as_url
 from .unset import js_trim
 
@@ -36,8 +37,18 @@ def port_number(name):
 def media_ports(inp, pattern):
     """The URLs wired into the numbered ports ``pattern`` names, in port order. A port can
     bring several pictures."""
-    keys = sorted((k for k in inp if pattern.match(k)), key=port_number)
-    return [as_url(v) for k in keys if inp[k] for v in (inp[k] if isinstance(inp[k], list) else [inp[k]])]
+    return [url for port in sorted(filter(pattern.match, inp), key=port_number) for url in port_media(inp[port])]
+
+
+def port_media(value):
+    """The URLs that one port brings."""
+    return [as_url(v) for v in (value if isinstance(value, list) else [value])] if value else []
+
+
+def sound_ports(names):
+    """The ports of a Mix audio step among these names, in the order their sounds play."""
+    return sorted((name for name in names if SOUND_PORT_RE.fullmatch(name)),
+                  key=lambda name: (port_number(name), len(name)))
 
 
 def first_text(*values):
