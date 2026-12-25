@@ -46,11 +46,7 @@ def check_words(text):
 def drawing_page(step, files, temp, **limits):
     """The page as a function: run(job, given) is what that job makes."""
     def run(job, given):
-        page.evaluate("""([job, given]) => {
-            window.answer = null;
-            window.__nanoodle.run(job, given).then(answer => { window.answer = answer; });
-        }""", [job, given])
-        answer = page.wait_for("window.answer")
+        answer = page.ask("([job, given]) => { window.__nanoodle.run(job, given).then(answered); }", [job, given])
         if answer.get("error"):
             raise NanoodleError(answer["error"], code=answer.get("code") or _CODES.get(answer["error"], "media-failed"))
         return answer["value"]

@@ -196,7 +196,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, lettering, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, lettering, vlettering†, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
 | NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
 
@@ -207,7 +207,7 @@ into a moving video) are local too. They need no key.
 
 - † **Local media:** `resize`, `composite`, trimming of PCM WAV and joining of matching
   MP4 files with `dedup: false` work without FFmpeg. Everything else needs `ffmpeg` and
-  `ffprobe` on your `PATH`. An SVG needs Chromium, [like `render3d`](#render-a-3d-model-locally).
+  `ffprobe` on your `PATH`. So does `vlettering`. An SVG needs Chromium, [like `render3d`](#render-a-3d-model-locally).
 - \* **inpaint:** white in the mask is painted, black is kept.
 - † **decide:** picks a picture, chooses a label, scores, or answers yes or no. With
   pictures it needs FFmpeg.
@@ -247,6 +247,18 @@ Chromium, [like `render3d`](#render-a-3d-model-locally). Save this as `sign.json
 ```sh
 nanoodle-py run sign.json --input Words="Open late" --set sign.finish=thread --out ./sign
 ```
+
+`vlettering` makes a film in which the words arrive, move and leave: titles over a clip that you
+wire to `video`, a lyric video for a song wired to `audio`, or a film of the words alone. It needs
+FFmpeg too. Change `lettering` to `vlettering` in `sign.json` and try
+
+```sh
+nanoodle-py run sign.json --set sign.finish=neon --set sign.duration=3 --out ./sign
+```
+
+Glowing letters take their time to draw: this film about a minute. An empty line starts a new
+page, and `[0:12]` before a line shows it at that moment.
+[All settings](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#video-lettering).
 
 ### Make a sprite animation
 

@@ -8,12 +8,15 @@ import contextlib
 import os
 import re
 import shutil
+import signal
 import socket
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from socketserver import ThreadingTCPServer
 from urllib.parse import parse_qsl
 
@@ -191,6 +194,8 @@ class _Page(object):
     def __init__(self, page, check):
         self._page = page
         self._check = check
+        self._answers = []
+        page.expose_function("answered", self._answers.append)
 
     def evaluate(self, script, arg=None):
         self._check()
@@ -201,6 +206,28 @@ class _Page(object):
         while (value := self.evaluate(script)) is None:
             self._page.wait_for_timeout(50)
         return value
+
+    def ask(self, script, arg):
+        """What the page gives to its function ``answered`` after ``script``. Until then the page itself is
+        not asked, for it can be busy for minutes, and a stop would have to wait."""
+        self.evaluate(script, arg)
+        while not self._answers:
+            self._page.wait_for_timeout(50)
+            self._check()
+        return self._answers.pop()
+
+
+def _process_of(browser):
+    """The id of the browser's main process. None when the browser runs in a sandbox that has ids of its own."""
+    found = browser.new_browser_cdp_session().send("SystemInfo.getProcessInfo")["processInfo"]
+    pid = parent = next(process["id"] for process in found if process["type"] == "browser")
+    if sys.platform == "linux":
+        try:
+            while parent not in (0, os.getpid()):
+                parent = int(Path("/proc/%d/stat" % parent).read_text().rpartition(")")[2].split()[1])
+        except OSError:
+            return None
+    return pid if parent else None
 
 
 @contextlib.contextmanager
@@ -230,6 +257,7 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
                 env={**os.environ, "TMPDIR": temp} if fits else None,
                 args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--no-proxy-server",
                       "--host-resolver-rules=MAP * ~NOTFOUND" + (", EXCLUDE 127.0.0.1" if server else "")])
+            pid = _process_of(browser)
             try:
                 context = browser.new_context(service_workers="block")
                 if server is None:
@@ -237,10 +265,17 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
                 else:
                     context.add_init_script(_SEND_BLOBS)
                 page = context.new_page()
+                opened = _Page(page, cancel_check)
                 page.goto((server.origin + "/" if server else _ORIGIN) + address, timeout=left_ms())
                 for name, path in files.items():
                     page.locator("#" + name).set_input_files(path, timeout=left_ms())
-                yield _Page(page, cancel_check)
+                yield opened
+            except BaseException:
+                # A graceful end waits for the drawing that is under way, which can take seconds.
+                if pid and browser.is_connected():
+                    with contextlib.suppress(OSError):
+                        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+                raise
             finally:
                 browser.close()
         except BrowserError as error:

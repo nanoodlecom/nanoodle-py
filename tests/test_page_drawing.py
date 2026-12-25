@@ -314,6 +314,13 @@ class StoppedBrowserTest(unittest.TestCase):
         with patch("nanoodle.chromium.LIMIT_S", 1.5):
             self.check("Texture recipe exceeded the two-minute limit", recipe_step("u", FIRST))
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not on PATH")
+    def test_the_limit_of_the_run_covers_the_check_before_it(self):
+        with self.assertRaises(RunError) as caught:
+            workflow({"id": "l", "type": "vlettering", "fields": {"text": "[0:12] Hi"}}).run(timeout_ms=6000)
+        self.assertEqual(caught.exception.code, "timeout")
+        self.assert_gone()
+
     def test_the_two_minute_limit_of_an_svg(self):
         with patch("nanoodle.page_drawing.LIMIT_S", 1.5), self.assertRaises(NanoodleError) as caught:
             resize_crop_image(make_data_url(b"<svg/>", "image/svg+xml"), "fit", 10, 0)

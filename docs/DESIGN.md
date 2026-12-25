@@ -153,8 +153,9 @@ Every file in `src/nanoodle/`, by task:
 | `estimate.py` | [Price forecast](ESTIMATE.md) |
 | `media.py`, `pictures.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
 | `render3d.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D |
-| `chromium.py` | Opens one of our pages in a local Chromium, for Render 3D and the row below |
+| `chromium.py` | Opens one of our pages in a local Chromium, for Render 3D and the two rows below |
 | `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
+| `vlettering.py` | Video lettering: passes pictures between the page and ffmpeg |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
 
 `page_assets/` and `render3d_assets/` are copies from nanoodle-js, where `conformance/sync.mjs` puts them here. Playwright is an optional extra, so it is imported only when a step needs a browser.

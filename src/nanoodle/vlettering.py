@@ -143,7 +143,7 @@ class _Film(object):
                 alive()
                 return answer(query, pieces)
             return answered
-        self.answers = {"/" + answer.__name__: living(answer) for answer in (self.alive, self.clip, self.sound, self.film)}
+        self.answers = {"/" + name: living(getattr(self, name)) for name in ("alive", "clip", "sound", "film")}
 
     def _run(self, args, **pipes):
         p = _start("ffmpeg", [*_QUIET, *args], **pipes)
