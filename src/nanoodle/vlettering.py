@@ -7,7 +7,6 @@ import os
 import re
 import subprocess
 import threading
-import time
 from collections import deque
 from pathlib import Path
 
@@ -19,6 +18,7 @@ from .local_media import (_AAC, _QUIET, _data_url_from_file, _end, _exit_error, 
                           _picture_duration, _start, _write_input, h264_args, work_folder)
 from .media import make_data_url
 from .page_drawing import ASSETS, NO_WORDS, drawing_page, read_picture, two_minutes
+from .steps import until
 from .unset import js_string
 
 _LONGEST_S = 180
@@ -54,12 +54,7 @@ def check_film(fields, wired, deadline=None, cancel=None):
     the page refuses is wrong with the step. What Chromium itself fails at is left to the run, and so is the
     end of the run, at ``deadline`` or when ``cancel`` is set.
     """
-    def stopped():
-        return (deadline is not None and time.monotonic() >= deadline) or (cancel is not None and cancel.is_set())
-
-    def cancel_check():
-        if stopped():
-            raise NanoodleError("nobody waits for this check", code="cancelled")
+    stopped, cancel_check = until(deadline, cancel)
 
     def ask():
         check, limit = two_minutes("Video lettering", cancel_check)

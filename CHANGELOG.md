@@ -57,6 +57,11 @@
 - `combine` keeps the level of a clip whose sound has one channel. It was 3 dB quieter than the others.
 - A wire from `images` into an Image input hands on the first picture. The step used to fail.
 - `--input prompt=…` no longer picks one of several steps with a `prompt` because only that one also calls it "Prompt". It is refused as ambiguous, as in JavaScript.
+- **A link is opened at the host that was checked.** Python reads `http://a.example\@192.168.1.2/` as an address on your own network, and a browser as one on `a.example`. The check read it like a browser, so an answer of a custom endpoint or a model could make the library open such an address.
+- **The key of a custom endpoint is never in an error message.** With a proxy, a key with a line break was. A key that cannot be sent is refused before the request, with the code `network`.
+- A half emoji in the id of a sound model no longer loses the finished sound that was paid for.
+- The type of a sound that the graph holds cannot add headers or fields to the upload of `transcribe`.
+- A workflow file with more than 100 lists inside each other is refused with `invalid-json`. Some of them ended in a Python traceback.
 
 ## 0.12.0 (2026-12-26)
 

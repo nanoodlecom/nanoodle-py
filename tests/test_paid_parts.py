@@ -170,6 +170,13 @@ class PaidPartsTest(unittest.TestCase):
         self.assertEqual(levels(wf.run()), [0.01, 0.02, 0.03])
         self.assertEqual(len(provider.sent), 3)
 
+    def test_a_step_that_was_not_waited_for_leaves_its_parts_too(self):
+        """A second Ctrl-C makes the report while the step still runs."""
+        for store in (PaidParts(), PartsFolder(self.folder())):
+            left = []
+            workflow(Provider(lambda k, what, left=left, store=store: left.append(store.left)), parts=store).run()
+            self.assertEqual((left, store.left), ([True] * 3, False))
+
     def test_a_run_that_starts_while_that_answer_is_on_its_way_waits_for_it(self):
         wf, provider, release = self.stopped_run()
         threading.Timer(0.2, release.set).start()

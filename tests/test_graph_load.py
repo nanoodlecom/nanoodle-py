@@ -144,6 +144,10 @@ class LoaderSemanticsTest(unittest.TestCase):
                                    % ("[" * depth, "]" * depth))
             self.assertEqual((ctx.exception.code, str(ctx.exception)),
                              ("invalid-json", "invalid workflow JSON — nested too deeply"))
+        endless = []
+        endless += [endless, endless]
+        with self.assertRaisesRegex(NanoodleError, "nested too deeply"):
+            Workflow.from_dict({"nodes": [{"id": "n", "type": "text", "fields": {"text": endless}}]})
 
     def test_display_name_resolution(self):
         wf = Workflow.from_dict({"nodes": [

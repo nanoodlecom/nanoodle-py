@@ -81,6 +81,10 @@ class _Take:
     def __init__(self, name):
         self.name, self.parts, self.users, self.is_finished = name, {}, 0, False
 
+    def is_of_use(self):
+        """Does it hold something that is paid for, or is that on its way?"""
+        return any(part.is_paid() or (part.sending and part.sending.is_awaited()) for part in self.parts.values())
+
 
 class PaidParts:
     """Where paid parts are kept, by a name that says exactly what was asked for. This one has them in memory. For parts
@@ -88,9 +92,16 @@ class PaidParts:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self.left = False       # has a run ended with parts that a later one can use?
+        self._left = False      # has a run ended with parts that a later one can use?
         self._takes = {}        # name -> [_Take, ...]
         self._on_way = set()
+
+    @property
+    def left(self) -> bool:
+        """Are there parts that a later run can use? Those of a step that still runs count, because a program that ends
+        now leaves them."""
+        with self._lock:
+            return self._left or any(take.is_of_use() for takes in self._takes.values() for take in takes)
 
     @property
     def sending(self) -> int:
@@ -118,8 +129,8 @@ class PaidParts:
             take.is_finished = finished
             if finished:
                 self._forget(take)
-            elif any(part.is_paid() or (part.sending and part.sending.is_awaited()) for part in take.parts.values()):
-                self.left = True
+            elif take.is_of_use():
+                self._left = True
             self._release_unused(take)
 
     def _forget(self, take):

@@ -7,7 +7,6 @@ those whose failure the author chose to skip.
 """
 
 import re
-import time
 from contextlib import contextmanager
 from functools import partial
 from typing import NamedTuple
@@ -40,7 +39,7 @@ from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool
                            portrait_room, sound_too_long)
 from .run_only_if import opens_run_if
 from .speech_parts import texts_to_speak
-from .steps import model_of, text_field
+from .steps import model_of, text_field, until
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
@@ -517,12 +516,7 @@ def check_films(steps, deadline, cancel):
 def check_sounds(steps, catalog, deadline, cancel):
     """Refuse the run when the sounds that the graph holds cannot be made small enough for their step. ``deadline`` and
     ``cancel`` as for check_films."""
-    def is_over():
-        return (deadline is not None and time.monotonic() >= deadline) or (cancel is not None and cancel.is_set())
-
-    def cancel_check():
-        if is_over():
-            raise NanoodleError("nobody waits for this check", code="cancelled")
+    is_over, cancel_check = until(deadline, cancel)
     for step in steps:
         try:
             if step.held:

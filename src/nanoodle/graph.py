@@ -494,6 +494,7 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
             "media-placeholder", nid))
 
 
+_TOO_DEEP = "invalid workflow JSON — nested too deeply"
 # Lists and objects inside each other. No workflow needs as many, and what reads them calls itself for each.
 _DEEPEST = 100
 
@@ -501,18 +502,21 @@ _DEEPEST = 100
 def parse_graph_json(data):
     """Parse a saved graph. Strict JSON, except that a leading byte-order mark is skipped."""
     try:
-        graph = strict_json(data[1:] if data[:1] == "\ufeff" else data)
-        inside = [[graph]]
-        for _ in range(_DEEPEST):
-            inside = [item for each in inside for item in (each.values() if isinstance(each, dict) else each)
-                      if isinstance(item, (dict, list))]
-            if not inside:
-                return graph
-        raise RecursionError
+        return strict_json(data[1:] if data[:1] == "\ufeff" else data)
     except RecursionError:
-        raise NanoodleError("invalid workflow JSON — nested too deeply", code="invalid-json") from None
+        raise NanoodleError(_TOO_DEEP, code="invalid-json") from None
     except ValueError as error:
         raise NanoodleError("invalid workflow JSON — %s" % error, code="invalid-json") from error
+
+
+def _check_depth(data):
+    inside = [data]
+    for _ in range(_DEEPEST):
+        items = (item for each in inside for item in (each.values() if isinstance(each, dict) else each))
+        inside = list({id(item): item for item in items if isinstance(item, (dict, list, tuple))}.values())
+        if not inside:
+            return
+    raise NanoodleError(_TOO_DEEP, code="invalid-json")
 
 
 _NOT_A_GRAPH = "workflow JSON must be an object with a 'nodes' list"
@@ -551,6 +555,7 @@ def materialize(data, warnings=None):
     raw_nodes = data.get("nodes")
     if not isinstance(raw_nodes, (list, tuple)):
         raise NanoodleError(_NOT_A_GRAPH, code="invalid-graph")
+    _check_depth(data)
     raw_links = data.get("links")
     if raw_links is not None and not isinstance(raw_links, (list, tuple)):
         raise NanoodleError("workflow JSON must have its 'links' as a list", code="invalid-graph")
