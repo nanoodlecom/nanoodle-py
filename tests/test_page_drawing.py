@@ -377,15 +377,15 @@ class StoppedBrowserTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.temp), [])
 
     def test_the_limit_of_the_step(self):
-        self.check("1500", {"id": "l", "type": "lettering", "fields": {"text": "Hi", "timeoutMs": 1500}})
+        self.check("5000", {"id": "l", "type": "lettering", "fields": {"text": "Hi", "timeoutMs": 5000}})
 
     def test_the_two_minute_limit(self):
-        with patch("nanoodle.chromium.LIMIT_S", 1.5):
+        with patch("nanoodle.chromium.LIMIT_S", 5):
             self.check("Lettering exceeded the two-minute limit",
                        {"id": "l", "type": "lettering", "fields": {"text": "Hi"}})
 
     def test_the_two_minute_limit_of_a_recipe(self):
-        with patch("nanoodle.chromium.LIMIT_S", 1.5):
+        with patch("nanoodle.chromium.LIMIT_S", 5):
             self.check("Texture recipe exceeded the two-minute limit", recipe_step("u", FIRST))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not on PATH")
