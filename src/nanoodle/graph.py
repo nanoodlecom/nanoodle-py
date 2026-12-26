@@ -34,6 +34,16 @@ MAX_FRAMES = 48
 _FRAME_PORT_INDEX = {"frame%d" % i: i for i in range(1, MAX_FRAMES + 1)}
 
 
+PICTURE_STEPS = ("image", "edit", "inpaint")
+_PICTURE_PORT_RE = re.compile(r"picture([1-9][0-9]?)")
+
+
+def picture_number(ntype, port):
+    """Which picture of its set this output of a step is: 1 to 99, or 0 for another output."""
+    found = _PICTURE_PORT_RE.fullmatch(port) if ntype in PICTURE_STEPS else None
+    return int(found[1]) if found else 0
+
+
 def wired_frames_floor(wires, node_id):
     """Highest supported frameN port wired OUT of a vframes node, at least 1.
 
@@ -53,9 +63,11 @@ def frame_count(fields, wires, node_id):
 
 _REFERENCES = [REF_PORT_RE, REF_VIDEO_PORT_RE, REF_AUDIO_PORT_RE]
 _PEOPLE = ["presenter_image", "presenter_audio", "guest_image", "guest_audio"]
+_STEMS = ("vocals", "drums", "bass", "guitar", "piano", "other")
 
 # Node type registry. outputs = [(port, kind)] with the PRIMARY port first.
-# extra_source_ports can be wired but don't change how terminal outputs are derived.
+# extra_source_ports can be wired but don't change how terminal outputs are derived. The picture steps also have
+# picture1 to picture99 (picture_number).
 # static = declared input port names; dynamic = port-name regexes.
 # network nodes need an API key.
 # A video step lists every input a model can add to it. Which of them a model takes is in video_reference.py.
@@ -101,7 +113,7 @@ NODE_TYPES = {
     "mask":       {"title": "Mask",             "outputs": [("image", "image")],
                    "static": ["image"]},
     "qr":         {"title": "QR code",          "outputs": [("image", "image")],
-                   "static": ["image"]},
+                   "static": ["image", "material", "background"]},
     "lettering":  {"title": "Lettering",        "outputs": [("image", "image")],
                    "static": ["material", "background"]},
     "vlettering": {"title": "Video lettering",  "outputs": [("video", "video")],
@@ -152,6 +164,10 @@ NODE_TYPES = {
     # 🎧 Clean voice: audio OR video in, cleaned audio out. NanoGPT downloads a public URL.
     "cleanvoice": {"title": "Clean voice",      "outputs": [("audio", "audio")],
                    "static": ["audio", "video"], "network": True},
+    "splitsong":  {"title": "Split song",       "outputs": [(stem, "audio") for stem in _STEMS],
+                   "static": ["audio"], "network": True},
+    "videosound": {"title": "Sound for video",  "outputs": [("video", "video"), ("audio", "audio")],
+                   "static": ["video"], "network": True},
     # 🔌 Custom endpoint: url/mode stay in the input dict (a Choice path joins the host).
     # Not a NanoGPT call — network is false so an endpoint-only graph needs no API key.
     "endpoint":   {"title": "Custom endpoint",  "outputs": [("text", "text")],
@@ -185,8 +201,8 @@ _WIRE_FIELDS = {
             "reasoningEffort", "showThinking"),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
-    "edit": _IMAGE_FIELDS,
-    "inpaint": _IMAGE_FIELDS,
+    "edit": (*_IMAGE_FIELDS, "variations"),
+    "inpaint": (*_IMAGE_FIELDS, "variations"),
     "slice-3d": ("preset", "clip", "frames", "slices", "resolution", "palette", "outline", "upAxis"),
     "render3d": ("mode", "azimuth", "elevation", "distance", "width", "height", "background",
                  "clipAxis", "clipPos", "clipSweep", "explode", "isolate", "animClip", "animTime",
@@ -196,8 +212,8 @@ _WIRE_FIELDS = {
     "resize": ("mode", "width", "height"),
     "composite": ("layout", "scale", "x", "y", "gap", "background"),
     "mask": ("from", "level", "grow", "invert"),
-    "qr": ("text", "look", "place"),
-    "lettering": ("text", "font", "finish", "color", "backgroundColor"),
+    "qr": ("text", "look", "codeTexture", "codeColor", "backTexture", "backColor", "place"),
+    "lettering": ("text", "font", "finish", "color", "backing", "backgroundColor", "shape"),
     "vlettering": ("text", "finish", "font", "color", "backgroundColor", "size", "place", "start", "ending", "aspect",
                    "duration"),
     "depthshift": ("shiftX", "shiftY", "frames", "fps"),
@@ -220,6 +236,8 @@ _WIRE_FIELDS = {
     "extractaudio": ("start", "length"),
     "transcribe": ("model", "language", "output", "url"),
     "cleanvoice": ("model", "url"),
+    "splitsong": ("model",),
+    "videosound": ("model", "prompt"),
     "endpoint": ("model", "auth", "prompt", "system", "size"),
 }
 
@@ -379,7 +397,7 @@ def _is_source_port(source, port):
     """Whether the type declares the port, independent of what a run emits."""
     spec = source.spec()
     return (any(name == port for name, _ in outputs_of(source))
-            or port in spec.get("extra_source_ports", ())
+            or port in spec.get("extra_source_ports", ()) or picture_number(source.type, port) > 0
             or (source.type == "model3d" and re.fullmatch(r"model(?:[2-9]|[1-9][0-9]+)", port) is not None)
             or (source.type == "vframes" and port in _FRAME_PORT_INDEX))
 

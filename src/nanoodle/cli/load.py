@@ -116,11 +116,12 @@ def _print_invoice(inv):
     say("waiting for the deposit… (Ctrl-C aborts)\n")
 
 
-def load_workflow(args):
-    """The Workflow for a parsed command line. Every failure is a NanoodleError with a code."""
+def load_workflow(args, parts=None):
+    """The Workflow for a parsed command line. Every failure is a NanoodleError with a code. ``parts``: where what is
+    paid for of a long text or recording is kept."""
     # "" and not None, which would let the library look in the environment again: --pay must
     # never charge an account.
-    options = {"api_key": _api_key(args) or ""}
+    options = {"api_key": _api_key(args) or "", "parts": parts}
     if args.catalog:
         options["catalog"] = _read_catalog(*args.catalog)
     if args.cmd == "run":

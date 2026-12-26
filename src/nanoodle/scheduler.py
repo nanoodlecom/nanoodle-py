@@ -18,12 +18,13 @@ from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
 from .fields import number_of, wired_text
-from .graph import (MAKER_TYPES, NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire,
+from .graph import (MAKER_TYPES, NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire, picture_number,
                     wired_frames_floor)
 from .inputs import stored_field, takes_text, wired_field
 from .iodef import derive_outputs
 from .missing_outputs import check_missing_files, check_still_render
 from .model3d_request import move_views
+from .picture_sets import picture_out
 from .planned_settings import stored_settings
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
 from .quiet_wires import without_quiet_wires
@@ -43,8 +44,8 @@ DEFAULT_MAX_CONCURRENCY = 32
 _FOLLOW_ON = ("upstream-failed", "inputs-skipped")
 # How often a caller's cancel object is looked at while steps are running.
 _CANCEL_POLL_S = 0.05
-# A stopped local step ends its ffmpeg and removes its files within a moment. Wait this
-# long for it, so that nothing is left behind if the program exits right after the run.
+# A stopped local step ends its ffmpeg and removes its files within a moment, and one that buys parts says which of them
+# are kept. Wait this long for it, so that nothing is left behind if the program exits right after the run.
 _LOCAL_STOP_S = 2.0
 
 
@@ -189,7 +190,7 @@ class GraphRun(object):
     """One execution of a prepared graph (see preflight.prepare). Use run() once. ``timeout`` is for messages,
     and ``deadline`` is when it is over."""
 
-    def __init__(self, graph, order, wires, make_engine, *, catalog=None, prompt_caps=None,
+    def __init__(self, graph, order, wires, make_engine, *, catalog=None, prompt_caps=None, parts=None, asked_lists=(),
                  on_progress=None, timeout=None, deadline=None, cancel=None, max_concurrency=DEFAULT_MAX_CONCURRENCY):
         self.graph = graph
         self.order = order
@@ -202,10 +203,15 @@ class GraphRun(object):
         self.deadline = deadline
 
         self.engine = make_engine(self._worker_progress)
-        self.engine.catalog = catalog
+        self.engine.catalog, self.engine.asked_lists = catalog, asked_lists
+        self.engine.prompt_caps = self.prompt_caps
+        if parts is not None:
+            self.engine.parts = parts
         self.engine.set_run_deadline(self.deadline, timeout)
         self.engine.takers = lambda nid: [(link.from_port, link.to_port, graph.node(link.to_node).type)
                                           for link in wires.outbound(nid)]
+        self.engine.cuts = lambda nid: {link.to_port for link in wires.inbound(nid)
+                                        if graph.node(link.from_node).type in ("trim", "extractaudio")}
         self.stopped = None       # the error that ended the run early, for every open step
 
         self.runs = {nid: NodeRun() for nid in order}
@@ -228,7 +234,7 @@ class GraphRun(object):
         self.finished = queue.Queue()
         self.failures = {}        # node id -> what else its error says: "url", "payment_id"
         self.abandoned = False    # a worker was left behind: do not wait for its thread
-        self.stopping = []        # futures of steps with programs of their own that were given up on
+        self.stopping = []        # futures of steps that were given up on and still have something to put away
 
         # Reports come from workers too.
         self.lock = threading.Lock()
@@ -350,7 +356,8 @@ class GraphRun(object):
         """Fail a step whose worker is still busy; what it returns later is discarded."""
         step = self.in_flight.pop(nid)
         self.abandoned = True
-        if step.node.type in MAKER_TYPES or not NODE_TYPES[step.node.type].get("network"):
+        if (step.node.type in MAKER_TYPES or not NODE_TYPES[step.node.type].get("network")
+                or nid in self.engine.steps_in_parts):
             self.stopping.append(step.future)
         # A deposit the wallet already sent must stay traceable. The worker that sent
         # it is abandoned and its exception reaches nobody, so name the payment here.
@@ -426,7 +433,10 @@ class GraphRun(object):
 
         def is_still(nid):
             return self.graph.node(nid).type == "render3d" and bool((self.runs[nid].out or {}).get("image"))
-        check_missing_files(inbound, finished, self._carries, self.engine.lost_file, self._name)
+
+        def made(nid):
+            return len(self.runs[nid].out.get("images") or (None,)) + self.engine.lost_pictures(nid)
+        check_missing_files(inbound, finished, self._carries, self.engine.lost_file, made, self._name)
         check_still_render(inbound, is_still, self._carries)
         issues = competing_input_issues(carrying)
         if issues:
@@ -434,7 +444,11 @@ class GraphRun(object):
 
     def _value(self, link):
         """What a wire brings. None for an absent output: a branch not taken, a frame the clip did not have."""
-        return (self.runs[link.from_node].out or {}).get(link.from_port)
+        out, nid = self.runs[link.from_node].out or {}, link.from_node
+        number = picture_number(self.graph.node(nid).type, link.from_port)
+        if number:
+            return picture_out(out, number, lambda one: self.engine.is_lost_picture(nid, one))
+        return out.get(link.from_port)
 
     def _carries(self, link):
         return self._value(link) is not None

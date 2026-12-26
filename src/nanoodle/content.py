@@ -211,8 +211,12 @@ def publish(engine, node, inp, out, files):
                 continue
         elif is_list(value):
             kept = collect_all(value)
-            for link in dict.fromkeys(ref.url for ref in value if ref.url in lost):
-                tell("one of the " + port, link)
+            if port == "images":
+                for number in sorted(set(range(len(value))) - {i for i, _ref in kept}):
+                    tell("picture %d of %d" % (number + 1, len(value)), value[number].url, "picture%d" % (number + 1))
+            else:
+                for link in dict.fromkeys(ref.url for ref in value if ref.url in lost):
+                    tell("one of the " + port, link)
             value = [ref for _i, ref in kept]
             if port == "images" and isinstance(out.get("layers"), list):
                 done["layers"] = [out["layers"][i] for i, _ref in kept]     # one entry per picture

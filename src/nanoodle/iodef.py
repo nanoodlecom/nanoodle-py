@@ -84,6 +84,7 @@ INPUT_SPECS = {
     "music":   [("prompt", "Style / prompt",    "textarea", False, None)],
     "remix":   [("prompt", "Style / direction", "textarea", False, None)],
     "tts":     [("prompt", "Text to speak",     "textarea", False, None)],
+    "videosound": [("prompt", "What you want to hear", "textarea", False, None)],
     "endpoint": [("prompt", "Prompt",           "textarea", False, None)],
     "lettering": [("text",  "Words",            "textarea", False, None)],
     "vlettering": [("text", "Words",            "textarea", False, None)],
@@ -98,6 +99,10 @@ _KEEP_SOUND = {"when": ("keepSound", True)}
 _ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4"]
 _SIZES = ["1024x1024", "1024x1536", "1536x1024", "auto"]   # play.html SIZES verbatim
 _FONTS = ["rounded", "varsity", "slab", "serif", "script", "western", "blackletter", "retro"]
+# The materials of the website's QR code module. "plain" is a color with no texture.
+_QR_TEXTURES = ["plain", "hedge", "grass", "moss", "snow", "ice", "sand", "slate", "blackMarble", "whiteMarble", "paving",
+                "concrete", "brick", "terracotta", "plaster", "walnut", "oak", "paleWood", "cork", "velvet", "linen",
+                "cotton", "denim", "wool", "leather", "rust"]
 _FILM = [("fps", "Frames per second", "select", "", None), ("num_samples", "Samples", "number", None, None)]
 _EFFORTS = ["default", "low", "medium", "high"]
 _CRAFT = [("model", "Model", "model", None, None),
@@ -137,6 +142,7 @@ SETTING_SPECS = {
              ("prompt", "Edit instruction", "textarea", None, None),
              ("size", "Image size", "select", "1024x1024", _SIZES, _OPEN),
              ("aspect", "Aspect ratio", "select", "", None),
+             ("variations", "Variations", "number", "1", None),
              ("seed", "Seed", "number", None, None)],
     "tvideo": [("model", "Model", "model", None, None),
                ("size", "Size", "select", "", None),
@@ -180,6 +186,8 @@ SETTING_SPECS = {
                    ("url", "Public link (when nothing is wired)", "text", None, None)],
     "cleanvoice": [("model", "Model", "model", None, None),
                    ("url", "Public link (when nothing is wired)", "text", None, None)],
+    "splitsong": [("model", "Model", "model", None, None)],
+    "videosound": [("model", "Model", "model", None, None)],
     "model3d": [("model", "Model", "model", None, None)],
     "endpoint": [("url", "URL", "text", "http://127.0.0.1:8787/v1/chat/completions", None),
                  ("mode", "Mode", "select", "chat", ["chat", "image", "video", "audio", "json"], _OPEN),
@@ -191,6 +199,7 @@ SETTING_SPECS = {
     "inpaint": [("model", "Model", "model", None, None),
                 ("size", "Image size", "select", "1024x1024", _SIZES, _OPEN),
                 ("aspect", "Aspect ratio", "select", "", None),
+                ("variations", "Variations", "number", "1", None),
                 ("seed", "Seed", "number", None, None)],
     # local media knobs (play.html SETTING_SPECS) — shape-affecting for vframes
     "render3d": [("mode", "Output", "select", "image", ["image", "video"]),
@@ -241,12 +250,20 @@ SETTING_SPECS = {
              ("grow", "Grow the white (px)", "number", "0", None),
              ("invert", "Swap black and white", "boolean", False, None)],
     "qr": [("look", "Look", "select", "snow", ["snow", "lawn", "marble", "walnut", "velvet", "cotton", "plain"]),
+           ("codeTexture", "Code texture (instead of the look’s, when no material is wired)", "select", "", _QR_TEXTURES),
+           ("codeColor", "Code color (instead of the texture’s, when no material is wired)", "color", "", None),
+           ("backTexture", "Background texture (instead of the look’s, when no background is wired)", "select", "",
+            _QR_TEXTURES),
+           ("backColor", "Background color (instead of the texture’s, when no background is wired)", "color", "", None),
            ("place", "Place on the picture", "select", "bottom right",
             ["bottom right", "bottom left", "top right", "top left", "center"])],
     "lettering": [("font", "Font", "select", "rounded", _FONTS),
                   ("finish", "Finish", "select", "patch", ["patch", "thread", "inlay"]),
                   ("color", "Letter color (when no material is wired)", "color", "#efe6d2", None),
-                  ("backgroundColor", "Background color (when no background is wired)", "color", "#27456b", None)],
+                  ("backing", "Background (when none is wired)", "select", "color", ["color", "transparent"]),
+                  ("backgroundColor", "Background color (when no background is wired)", "color", "#27456b", None,
+                   {"when": ("backing", "color")}),
+                  ("shape", "Shape (when a background is wired)", "select", "square", ["background", "square"])],
     # People may write a finish as they read it, such as "Candy cane". Others are refused before the run (vlettering.py).
     "vlettering": [("finish", "Finish", "select", "patch",
                     ["patch", "thread", "inlay", "neon", "marquee", "lightpen", "fireflies", "fire", "fireworks",
@@ -632,8 +649,7 @@ class InputResolver(object):
         self._addresses = _by_address([*inputs, *unlisted], graph.links)
         self._nodes = _index(inputs, lambda s: s.node_id)
         self._names = _index([s for s in inputs if s.node_name], lambda s: s.node_name)
-        self._labels = [_index(specs, lambda s: getattr(s, attr))
-                        for specs in (inputs, unlisted) for attr in ("label", "field")]
+        self._labels = [_index(specs, lambda s: s.label, lambda s: s.field) for specs in (inputs, unlisted)]
 
     def resolve(self, key):
         spelling = js_trim(str(key))

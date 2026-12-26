@@ -23,6 +23,20 @@ def _material(value, coded):
     return _whole(value, 1023)
 
 
+def texture_mix(raw):
+    """Can a QR code be grown out of this recipe? It needs no seed and no size, which belong to a picture of the
+    texture alone."""
+    if not isinstance(raw, dict):
+        return False
+
+    def share(key):
+        value = raw.get(key)
+        return _number(raw.get("mix") if value is None else value, 1)
+    b, wear = raw.get("b", -1), raw.get("wear")
+    blends = b == -1 or None not in (_material(b, True), share("pattern"), share("surface"))
+    return blends and None not in (_material(raw.get("a"), True), _number(1 if wear is None else wear, 3))
+
+
 def texture_recipe(raw):
     """A recipe with only the keys it needs, or None when it is no good.
 

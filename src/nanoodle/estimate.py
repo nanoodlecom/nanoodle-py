@@ -52,10 +52,14 @@ from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .fields import is_blank
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Link, Node, feeds_input
+from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
 from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views
 from .model_settings import audio_settings, image_settings, video_settings
-from .models import SONG_COUNT_RE, audio_dropped_keys, current_model
+from .models import (CONVERSION_PRICES, LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys,
+                     current_model)
+from .parts_forecast import length_of, parts_note, recording_parts, spoken_texts
+from .picture_sets import pictures_asked
 from .planned_settings import with_known_settings
 from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _probed, _quietly, _tier_entry,
                            _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
@@ -65,10 +69,11 @@ from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
 from .video_reference import (REF_KEYS, video_entry, video_hears, video_job_opts, video_ref_counts, video_sent_keys)
+from .wired_model import row_options
 
 # Fallback assumptions when a run's real quantity isn't knowable up front.
 EST = {"llmInTokens": 1000, "llmOutTokens": 500, "ttsChars": 600,
-       "audioSeconds": 30, "sttMinutes": 1, "videoFps": 30,
+       "audioSeconds": 30, "sttMinutes": 1, "songSeconds": 180, "clipSeconds": 5, "videoFps": 30,
        # Measured on finished games, drawings and 3D models: what one build takes, and one repair or look at it.
        "gameIn": 2000, "gameOut": 35000, "gameRepairIn": 25000, "gameRepairOut": 10000,
        "craftIn": 1500, "craftOut": 7000, "craftLookIn": 12000, "craftLookOut": 2500}
@@ -133,8 +138,10 @@ class Estimate(object):
     ``guessed`` counts billable nodes whose price is a guess (in strict mode
     they are also unpriced). ``items`` has one dict per billable node, in graph
     order: ``{"node_id", "type", "kind", "model", "usd", "exact", "basis",
-    "guesses"?}``; ``usd`` and ``basis`` are None when the node could not be
-    priced, and ``guesses`` is present only on a guess.
+    "guesses"?, "requests"?, "requests_at_most"?, "note"?}``; ``usd`` and
+    ``basis`` are None when the node could not be priced, and ``guesses`` is
+    present only on a guess. The last three are for a step that sends its text
+    or its recording in parts (docs/ESTIMATE.md, "Steps in parts").
     """
 
     __slots__ = ("usd", "exact", "priced", "unpriced", "guessed", "items")
@@ -330,6 +337,20 @@ class _Wiring(object):
     def node(self, node_id):
         return self._by_id.get(node_id) if isinstance(node_id, Hashable) else None
 
+    def wire(self, node, port):
+        """(the step, its port) behind the first wire into this port, or None without a wire. Without the step, None
+        stands in its place."""
+        for link in self.into(node):
+            if _to(link)[1] == port:
+                found, source = self.source(node, port), link.get("from") or {}
+                return found and _as_step(found), js_string(source.get("port"))
+        return None
+
+    def before(self, node, *ports):
+        """The step behind the first of these ports that has a wire, or None."""
+        found = next(filter(None, (self.source(node, port) for port in ports)), None)
+        return found and _as_step(found)
+
     def feeds(self, node, port):
         return any(_to(link)[1] == port for link in self.into(node))
 
@@ -368,6 +389,16 @@ class _Wiring(object):
 
 
 # ---- guesses and read tracking ---------------------------------------------------
+
+class _Alone(_Wiring):
+    """The same graph without the wire that brings the text: the step holds one part of it."""
+
+    def __init__(self, wiring):
+        self.by_kind, self._by_id, self._into = wiring.by_kind, wiring._by_id, wiring._into
+
+    def into(self, node):
+        return [link for link in super().into(node) if _ntype(node) != "tts" or _to(link)[1] != "prompt"]
+
 
 class _Tracked(dict):
     """A pricing dict that records which fields are read, so unread ones can be found.
@@ -2131,10 +2162,7 @@ def _lipsync_audio_seconds(node, wiring, port="audio"):
 def _source_seconds(node, wiring, *ports):
     """(length, known) of the sound or the clip that the step before hands on. The length is
     None when that step has none. The first port with a wire counts, as in the run."""
-    source = next(filter(None, (wiring.source(node, port) for port in ports)), None)
-    length = _fields(source).get("duration")
-    seconds = math.nan if is_unset(length) else js_parse_float(length)
-    return (seconds, wiring.keeps_length(source)) if seconds > 0 else (None, False)
+    return length_of(wiring.before(node, *ports), wiring)
 
 
 def _lists_a_length(m):
@@ -2459,18 +2487,27 @@ def _source_size(node, wiring):
     return held_size(_fields(node))
 
 
+def _is_listed_quality(quality, m):
+    """Is the listed price the one for this quality? A model that does not declare a quality says nothing about it."""
+    listed = row_options(m).get("quality") or {}
+    values, asked = listed.get("values") or [], js_string(quality)
+    if asked not in values:
+        return False
+    usual = "high" if listed.get("default") is None else listed["default"]
+    return not QUALITY_PRICED_RE.search(js_string(m.get("id"))) or (
+        usual in values and values.index(asked) <= values.index(usual))
+
+
 def _image_step_usd(node, m, wiring, size):
     """What one picture step costs with this size."""
-    from .catalog import image_limit
-    from .image_nodes import asked_variations, image_model_opts
-    ntype, pricing, f = _ntype(node), m.get("pricing"), dict(_fields(node), size=size)
-    fixed = _num(_dict(m.get("supported_parameters")).get("fixed_image_count")) or 0
-    # Only the Image step asks for variations (n). Edit and Inpaint request one image: the runner sends n=1.
-    asked = asked_variations(f.get("variations")) if ntype == "image" else 1
-    # fixed > 1 = the model dictates the count. Otherwise n goes out, cut to
-    # the most the model returns (image_nodes.run_image).
-    count = fixed if fixed > 1 else min(asked, image_limit(m, "max_output_images"))
+    from .image_nodes import image_model_opts
+    model_id = js_string(m.get("id"))
+    pricing, f = m.get("pricing"), dict(_fields(node), size=size)
+    count = pictures_asked(_as_step(node), m)
     refs, opts, rows = _image_ref_count(node, m, wiring), _opts(f), block_tariffs(m)
+    job = CONVERSION_PRICES.get(model_id) if opts.get("vector_operation") == "convert" else None
+    if LORA_PRICED_RE.search(model_id) and video_lora_on(f):
+        _guess("the run sends a LoRA, and the catalog does not say what it adds")
     # A size or quality in modelOpts is priced only where it selects a variant
     # table; an aspect ratio or a scale is no guess where every size bills alike.
     everything = _dict(untracked(pricing))
@@ -2489,6 +2526,7 @@ def _image_step_usd(node, m, wiring, size):
         return ((isinstance(v, str) and any(t != "by_rendering_speed" and _image_variant_selected(everything[t], {k: v})
                                             is True for t in everything))
                 or bool(rows and k == "upscale_factor")
+                or (k == "quality" and _is_listed_quality(v, m))
                 or bool(_IMAGE_SHAPE_KEY_RE.search(_snake_key(k)) and not size_matters()))
 
     sent = f.get("modelOpts")
@@ -2497,7 +2535,12 @@ def _image_step_usd(node, m, wiring, size):
         # as text here, it cannot stop the estimate.
         sent = {(k if isinstance(k, str) else js_string(k)): v for k, v in sent.items()}
     _free_form_guesses(image_model_opts(sent), "modelOpts",
-                       {"size_re": _IMAGE_SIZE_KEY_RE, "media": lambda k: True, "consumed": consumed})
+                       {"size_re": _IMAGE_SIZE_KEY_RE, "media": lambda k: True, "consumed": consumed,
+                        "lora": lambda k: LORA_PRICED_RE.search(model_id)})
+    if job:
+        if _num(_dict(_dict(pricing).get("per_image")).get("auto")) == job["listed"]:
+            return job["usd"] * count
+        _guess("the catalog does not say what a conversion costs")
     usd = block_price(m, rows, f, _source_size(node, wiring)) if rows else None
     return image_usd(pricing, size, count, refs, opts) if usd is None else usd * count
 
@@ -2810,11 +2853,29 @@ def _node_unit_usd(node, m, wiring):
     if kind == "audio":
         if ntype in ("transcribe", "cleanvoice"):
             # The provider bills the recording, whose length only the step before may state.
-            seconds, known = _source_seconds(node, wiring, "audio", "video")
-            u = audio_unit_usd(pricing, None, seconds, seconds is not None)
+            count = 1
+            if ntype == "transcribe":
+                seconds, known, count, _most = recording_parts(_as_step(node), m, wiring)
+            else:
+                seconds, known = _source_seconds(node, wiring, "audio", "video")
+            # Of one part.
+            u = audio_unit_usd(pricing, None, None if seconds is None else seconds / count, seconds is not None)
             if not known and _quietly(lambda: audio_unit_usd(pricing, None, _FAR_SECONDS, True)) != u:
                 _guess("the price follows the length of the recording, which is not known")
-            return u * _sample_count(pricing, m, None) if _finite(u) else None
+            return count * u * _sample_count(pricing, m, None) if _finite(u) else None
+        if ntype in ("splitsong", "videosound"):
+            is_song = ntype == "splitsong"
+            seconds, known = _source_seconds(node, wiring, "audio" if is_song else "video")
+            if seconds is None:
+                seconds = EST["songSeconds"] if is_song else EST["clipSeconds"]
+            if not known:
+                _guess("the price follows the length of what is wired, which is not known")
+            return audio_unit_usd(pricing, None, (song_seconds if is_song else video_sound_seconds)(seconds), True)
+        texts = spoken_texts(_as_step(node), m, wiring) if ntype == "tts" else ()
+        if len(texts) > 1:
+            alone = _Alone(wiring)
+            each = [_node_unit_usd(_as_step(node, prompt=text), m, alone) for text in texts]
+            return None if None in each else sum(each)
         from .audio_nodes import extra_json
         chars = _text_len(f.get("prompt")) or EST["ttsChars"]
         raw = _dict(untracked(pricing))
@@ -3093,7 +3154,8 @@ def _entries_by_kind(catalogs):
     return by_kind
 
 
-_DEFAULT_MODELS = {"model3d": MODEL3D_IMAGE_DEFAULT, "cleanvoice": CLEANVOICE_DEFAULT_MODEL}
+_DEFAULT_MODELS = {"model3d": MODEL3D_IMAGE_DEFAULT, "cleanvoice": CLEANVOICE_DEFAULT_MODEL,
+                   "splitsong": SONG_SPLITTER, "videosound": VIDEO_SOUND_MODEL}
 
 
 def _listed(node, by_kind):
@@ -3284,6 +3346,8 @@ def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Option
             guesses = guesses + [FREE_FORM_GUESS]
         item = {"node_id": _nid(node), "type": ntype, "kind": kind, "model": model_id,
                 "usd": None, "exact": False, "basis": None}
+        if model is not None:
+            item.update(parts_note(_as_step(node), model, wiring))
         items.append(item)
         # A negative figure (a negative maxTokens, say) is not a price: never subtract it.
         if not _finite(u) or u < 0:

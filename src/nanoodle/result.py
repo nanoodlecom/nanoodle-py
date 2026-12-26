@@ -14,8 +14,9 @@ def main_port(node, out):
     if node.type == "endpoint":
         return endpoint_out_port(node, emitted=out)[0]
     ports = [port for port, _type in outputs_of(node)]
-    # A render is a picture or a video, and a 3D job that makes no mesh returns something else.
-    made = [port for port in ports if port in out] if node.type in ("render3d", "model3d") else ()
+    # A render is a picture or a video, and some jobs do not return all that their step has a port for.
+    fills_some = node.type in ("render3d", "model3d", "splitsong", "videosound")
+    made = [port for port in ports if port in out] if fills_some else ()
     return (made or ports)[0]
 
 

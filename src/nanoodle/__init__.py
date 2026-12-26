@@ -18,6 +18,8 @@ from .errors import GatedOutputError, NanoodleError, RunError, UnsupportedNodeEr
 from .estimate import Estimate, estimate_graph_cost
 from .iodef import InputSpec, OutputSpec, SettingSpec
 from .media import MediaRef, media_from_file
+from .paid_parts import PaidParts
+from .parts_folder import PartsFolder
 # prompt length caps — a caller doing its own orchestration needs the same trim-and-say-so
 from .prompt_caps import (PROMPT_CAPS, fit_prompt_text, is_prompt_too_long,
                           prompt_cap, prompt_cap_from_error)
@@ -25,11 +27,11 @@ from .share import decode_share_fragment, decode_share_url, is_share_ref, share_
 from .workflow import NodeRun, RunResult, Workflow
 from .x402 import parse_nano_invoice
 
-__version__ = "0.11.0"
+__version__ = "0.13.0"
 
 __all__ = [
     "Workflow", "RunResult", "NodeRun",
-    "MediaRef", "media_from_file",
+    "MediaRef", "media_from_file", "PaidParts", "PartsFolder",
     "NanoodleError", "UnsupportedNodeError", "RunError", "GatedOutputError",
     "InputSpec", "OutputSpec", "SettingSpec",
     "IMG_INPUT_ROLES",

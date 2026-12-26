@@ -19,6 +19,7 @@ MODEL_KINDS = {
     "image": "image", "edit": "image", "inpaint": "image",
     "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",
     "music": "audio", "remix": "audio", "tts": "audio", "transcribe": "audio", "cleanvoice": "audio",
+    "splitsong": "audio", "videosound": "audio",
     "model3d": "model3d",
 }
 

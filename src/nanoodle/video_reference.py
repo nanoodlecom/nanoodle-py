@@ -18,6 +18,7 @@ from .fields import json_text, strict_json
 from .graph import REF_AUDIO_PORT_RE, REF_PORT_RE, REF_VIDEO_PORT_RE, Node, is_input_port
 from .inline_images import inline_length
 from .media import MEDIA_INLINE_MAX, as_url, request_too_large
+from .sound_files import least_sound
 from .steps import as_dict, port_number
 from .unset import _JS_SPACE, js_number, js_string, js_trim, js_truthy
 
@@ -460,7 +461,8 @@ def check_video_wires(ntype, entry, opts, wired, values):
     sizes = {"video": inline_length(inp.get("video")) if ntype == "vedit" else 0}
     for wire in wires:
         if wire.kind != "image":
-            sizes[wire.kind] = sizes.get(wire.kind, 0) + inline_length(wire.value)
+            least = least_sound if wire.kind == "audio" and ntype != "lipsync" else inline_length
+            sizes[wire.kind] = sizes.get(wire.kind, 0) + least(wire.value)
     if sum(sizes.values()) > MEDIA_INLINE_MAX:
         raise request_too_large(sizes)
 

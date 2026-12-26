@@ -9,6 +9,7 @@ import re
 
 from .catalog import MODEL_KINDS, catalog_item
 from .model_settings import chat_settings, choices_of, from_list, shape_field
+from .models import UNDECLARED_IMAGE_OPTIONS
 from .source_shape import is_automatic
 from .steps import as_dict, model_of
 from .unset import is_unset, js_number, js_string, js_truthy
@@ -53,8 +54,7 @@ def _for_pictures(node, row, saved_row, wired):
     if is_unset(fields.get("aspect")) and not is_unset(opts.get("aspect_ratio")):
         fields["aspect"] = opts["aspect_ratio"]
     if "modelOpts" not in wired:
-        fields["modelOpts"] = fit_options(opts, declared_options(as_dict(row.get("supported_parameters"))),
-                                          fields.get("size"))
+        fields["modelOpts"] = fit_options(opts, row_options(row), fields.get("size"))
     # A shape that is left to the saved model is a wish: the next model may name it differently.
     chosen = shape_field(node, saved_row) if saved_row else None
     if node.type != "image" and fields.get("matchSource") is not False and is_automatic(node.fields.get(chosen)):
@@ -108,11 +108,14 @@ def _range(entry):
     return {"min": low, "max": high, "int": entry.get("type") == "integer", "default": entry.get("default")}
 
 
-def declared_options(parameters):
-    """The settings that an image model declares in its supported_parameters: name -> {"values"} (texts),
-    {"min", "max"} or {} (anything goes), with the default. "only" is the other choice that one needs: its
-    name ("size" is the step's own) and the values that will do. "hidden": the editor does not offer it, because each
-    of its values comes with inputs and prices of its own."""
+def row_options(row):
+    """The settings that an image model declares in its supported_parameters, and those that the catalog leaves out:
+    name -> {"values"} (texts), {"min", "max"}, {"onoff": True} or {} (anything goes), with the default. "only" is the
+    other choice that one needs: its name ("size" is the step's own) and the values that will do. "hidden": the editor
+    does not offer it, because each of its values comes with inputs and prices of its own."""
+    model = js_string(row.get("id"))
+    undeclared = next((options for ids, options in UNDECLARED_IMAGE_OPTIONS if ids.search(model)), {})
+    parameters = {**undeclared, **as_dict(row.get("supported_parameters"))}
     listed = [(name, d, as_dict(d)) for name, d in parameters.items() if isinstance(d, (dict, list))]
     out = {}
     for name, d, entry in listed:
@@ -124,7 +127,7 @@ def declared_options(parameters):
             out[name] = {"values": ["", *values] if len(values) > 1 and default is None else values, "default": default,
                          "hidden": js_truthy(entry.get("settings"))}
         elif entry.get("type") in ("boolean", "string"):
-            out[name] = {"default": default}
+            out[name] = {"onoff": entry["type"] == "boolean", "default": default}
         elif _range(entry):
             out[name] = _range(entry)
     sizes = _texts(parameters.get("resolutions"))

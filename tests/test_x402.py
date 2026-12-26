@@ -319,10 +319,10 @@ class SettleFlowTest(unittest.TestCase):
         eng = make_engine(http, paid.append)
         timeout_now = eng._timeout_now
 
-        def runs_out_after_paying(limit):
+        def runs_out_after_paying(*limits):
             if paid:        # the loop has just seen that the run goes on
                 eng.set_run_deadline(time.monotonic() - 1, 0.2)
-            return timeout_now(limit)
+            return timeout_now(*limits)
 
         eng._timeout_now = runs_out_after_paying
         with self.assertRaises(NanoodleError) as ctx:

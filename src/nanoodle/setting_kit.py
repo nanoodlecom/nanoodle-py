@@ -16,7 +16,7 @@ from .source_shape import source_shape
 from .steps import as_dict, model_of
 from .unset import _JS_SPACE, js_number, js_string, js_truthy
 from .video_reference import Entry, show_when_ok, video_entry, video_job
-from .wired_model import declared_options
+from .wired_model import row_options
 
 # The sizes offered for a picture model that lists none. Such a model gets any other size as well.
 _PICTURE_SIZES = (("1024x1024", "square"), ("1024x1536", "portrait"), ("1536x1024", "landscape"), ("auto", "auto"))
@@ -49,7 +49,7 @@ def _is_one_word(text):
 def _picture_params(row):
     """The options that a picture model declares, in the form of a video entry."""
     params = {}
-    for key, option in declared_options(as_dict(row.get("supported_parameters"))).items():
+    for key, option in row_options(row).items():
         param = {"label": (key[0].upper() + key[1:]).replace("_", " "), "default": option.get("default"),
                  "hidden": option.get("hidden")}
         if "only" in option:
@@ -58,6 +58,8 @@ def _picture_params(row):
             param.update(type="select", options=[{"value": value} for value in option["values"]])
         elif option.get("min") is not None:
             param.update(type="integer" if option["int"] else "number", min=option["min"], max=option["max"])
+        elif option.get("onoff"):
+            param["type"] = "boolean"
         params[key] = param
     return params
 
@@ -73,12 +75,12 @@ def _picture_settings(node, row, _entry):
         value, left_open = source_shape(shapes or sizes, None) if sizes else (None, None)
         if value or left_open:
             out[-1] = out[-1]._replace(match=value or "")
-    else:
-        fixed, most = number_of(params.get("fixed_image_count")), number_of(params.get("max_output_images"))
-        if fixed and fixed > 1:
-            out.append(Setting("variations", "variations", _up_to(fixed, fixed), locked=True))
-        elif most and most > 1:
-            out.append(Setting("variations", "variations", _up_to(1, most)))
+    fixed, most = number_of(params.get("fixed_image_count")), number_of(params.get("max_output_images"))
+    converts = node.type != "image" and as_dict(node.fields.get("modelOpts")).get("vector_operation") == "convert"
+    if fixed and fixed > 1:
+        out.append(Setting("variations", "variations", _up_to(fixed, fixed), locked=True))
+    elif most and most > 1 and not converts:
+        out.append(Setting("variations", "variations", _up_to(1, most)))
     out.append(Setting("seed", "Seed", whole=True))
     return out
 
@@ -227,9 +229,9 @@ class SettingKit(object):
     def elsewhere(self, key):
         """Does another model of the list have this option?"""
         def options(row):
-            listed = as_dict(as_dict(row).get("supported_parameters"))
             if self._kind == "image":
-                return declared_options(listed)
+                return row_options(as_dict(row))
+            listed = as_dict(as_dict(row).get("supported_parameters"))
             return listed if listed.get("parameters") is None else as_dict(listed["parameters"])
         return any(key in options(row) for row in self._catalog[self._kind])
 

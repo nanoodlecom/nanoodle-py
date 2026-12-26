@@ -248,6 +248,16 @@ def first_track(data, kind):
         return None
 
 
+def seconds_of(data):
+    """How long the pictures and the sound of an MP4 play, None when it does not say. Its edit list leaves out what an
+    encoder put in front of the sound."""
+    def played(track):
+        ticks = _length(track.samples)
+        return ((ticks if track.end is None else min(ticks, track.end)) - track.start) / track.scale
+    tracks = [track for track in (first_track(data, b"vide"), first_track(data, b"soun")) if track]
+    return max(map(played, tracks), default=None)
+
+
 # ---- joining ---------------------------------------------------------------------
 
 def _length(samples):

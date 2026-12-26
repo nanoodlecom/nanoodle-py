@@ -20,7 +20,7 @@ from nanoodle.media import make_data_url
 def sound(samples, rate=44100):
     """16-bit samples of one channel as a WAV data URL."""
     data = array.array("h", samples).tobytes()
-    return make_data_url(wav._header(len(data), rate, 1) + data, "audio/wav")
+    return make_data_url(wav.header(len(data), rate, 1) + data, "audio/wav")
 
 
 def steady(level, seconds):
@@ -91,7 +91,8 @@ class WorkflowTest(unittest.TestCase):
     def test_a_large_sound_may_go_into_a_mix_because_the_mix_is_what_is_sent(self):
         graph = {"nodes": [{"id": "s", "type": "aupload"}, {"id": "m", "type": "mixaudio"},
                            {"id": "t", "type": "transcribe", "fields": {"model": "m1"}},
-                           {"id": "d", "type": "aupload", "name": "Direct"}, {"id": "u", "type": "transcribe", "fields": {"model": "m1"}}],
+                           {"id": "d", "type": "aupload", "name": "Direct"},
+                           {"id": "u", "type": "llm", "fields": {"model": "m1", "prompt": "What is this?"}}],
                  "links": [link("s", "audio", "m", "audio2"), link("m", "audio", "t", "audio"), link("d", "audio", "u", "audio")]}
         big, small = "data:audio/wav;base64," + "A" * 5 * 1024 * 1024, steady(1, .1)
 

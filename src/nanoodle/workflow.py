@@ -15,7 +15,8 @@ from .inputs import fixed_setting_options   # noqa: F401 - imported from here by
 from .estimate import Estimate, estimate_graph_cost
 from .iodef import InputSpec, OutputSpec, SettingSpec, derive_inputs, derive_outputs, derive_settings
 from .model_lists import with_model_lists
-from .preflight import check_access, check_films, check_programs, plan_run
+from .paid_parts import PaidParts
+from .preflight import check_access, check_films, check_programs, check_sounds, plan_run
 from .result import NodeRun, RunResult   # noqa: F401 - imported from here by callers
 from .scheduler import DEFAULT_MAX_CONCURRENCY, GraphRun
 from .share import decode_share_url, is_share_ref
@@ -51,7 +52,7 @@ class Workflow(object):
                  timeouts: Optional[Mapping[str, Optional[float]]] = None,
                  payment: Optional[Callable[[dict], Any]] = None,
                  catalog: Optional[Mapping[str, list]] = None,
-                 max_poll_failures: int = MAX_POLL_FAILURES) -> None:
+                 max_poll_failures: int = MAX_POLL_FAILURES, parts: Optional[PaidParts] = None) -> None:
         """``data`` is a parsed save. ``load`` and ``from_dict`` pass their options on to here.
 
         ``api_key``: None reads $NANOGPT_API_KEY, "" is no key. ``payment``: called with a Nano
@@ -61,6 +62,8 @@ class Workflow(object):
         can bill. ``catalog``: NanoGPT's model lists by kind. A run asks for one only when a wire into a setting
         or a voice sample needs it.
         ``max_poll_failures``: failed status checks in a row before a job is given up on.
+        ``parts``: where the paid parts of long texts and recordings are kept until their step is done. None keeps
+        them in memory for this Workflow. A PaidParts can be shared by several, and a PartsFolder outlives the process.
         """
         self.warnings: list[str] = []
         self.graph = materialize(data, self.warnings)
@@ -83,6 +86,7 @@ class Workflow(object):
         # unknown model's limit teaches the next run of the same Workflow, which is where
         # a retry actually happens.
         self._prompt_caps = {}
+        self._parts = PaidParts() if parts is None else parts
         self._input_lists = None      # (inputs, unlisted ones), set together: runs may share a Workflow
         self._outputs = None
         self._settings = None
@@ -216,8 +220,10 @@ class Workflow(object):
             if not engine.cancelled():      # else the run ends before its first step
                 plan = plan_run(self._copy_graph(), catalog=catalog, is_last=True, **values)
                 check_programs(plan.steps, catalog)
+        check_sounds(plan.steps, catalog, deadline, cancel)
         return GraphRun(plan.graph, plan.order, plan.wires, self._make_engine, catalog=catalog,
-                        prompt_caps=self._prompt_caps, on_progress=on_progress, timeout=limit,
+                        prompt_caps=self._prompt_caps, parts=self._parts, asked_lists=plan.missing,
+                        on_progress=on_progress, timeout=limit,
                         deadline=deadline, cancel=cancel, max_concurrency=max_concurrency).run()
 
     # ---- internals ------------------------------------------------------------

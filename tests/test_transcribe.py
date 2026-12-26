@@ -63,7 +63,7 @@ class TranscribeTest(MockedTest):
             wf.run()
         self.assertIn("no transcription in response", str(ctx.exception))
 
-    def test_oversized_clip_is_local_error_no_network(self):
+    def test_a_large_clip_that_nobody_can_cut_into_parts_is_not_sent(self):
         from nanoodle.media import TRANSCRIBE_MAX_BYTES, make_data_url
         big = make_data_url(b"\x00" * (TRANSCRIBE_MAX_BYTES + 1), "audio/wav")
         wf = self.wf_dict({"nodes": [
@@ -71,10 +71,10 @@ class TranscribeTest(MockedTest):
             {"id": "n2", "type": "transcribe", "fields": {"model": "whisper-1"}},
         ], "links": [{"id": "l1", "from": {"node": "n1", "port": "audio"},
                       "to": {"node": "n2", "port": "audio"}}]}, **FAST)
-        with self.assertRaises(RunError) as ctx:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
-        self.assertIn("too big to transcribe", str(ctx.exception))
-        self.assertEqual(self.mock.requests, [])
+        self.assertIn("Couldn’t read this sound", str(ctx.exception))
+        self.assertEqual(self.mock.requests_to("/api/v1/audio/transcriptions"), [])
 
     def test_https_source_downloaded_then_uploaded(self):
         clip = b"ID3\x03\x00remoteclip"
@@ -165,12 +165,15 @@ class LinkTest(unittest.TestCase):
     def test_what_is_no_sound_behind_a_refused_link_is_not_uploaded(self):
         for what, answer in (("missing", HttpResponse(404, {}, b"gone")),
                              ("a web page", HttpResponse(200, {"content-type": "text/html; charset=utf-8"}, b"<html>")),
-                             ("a message", reply({"error": "sign in"})),
-                             ("too large", HttpResponse(200, {"content-type": "audio/mpeg"}, bytes(4 << 20)))):
+                             ("a message", reply({"error": "sign in"}))):
             with self.subTest(what=what):
                 error = self.run_step({SUBMIT: [reply(REFUSAL, 400)], LINK: [answer]})
                 self.assertEqual((error.code, error.status, len(self.bodies())), ("http", 400, 1))
                 self.assertIn("cannot open the link", str(error))
+        large = HttpResponse(200, {"content-type": "audio/mpeg"}, bytes(4 << 20))
+        error = self.run_step({SUBMIT: [reply(REFUSAL, 400)], LINK: [large]})
+        self.assertEqual((error.code, len(self.bodies())), ("media-failed", 1))
+        self.assertIn("read this sound", str(error))
 
     def test_an_answer_that_may_have_been_paid_for_is_final(self):
         for what, answer in (("a 500", reply({"error": "broken"}, 500)), ("a 413", reply({"error": "too large"}, 413)),

@@ -1117,7 +1117,8 @@ class StrictFreeFormTest(unittest.TestCase):
 
     def test_every_billable_type_is_listed(self):
         from nanoodle.graph import MAKER_TYPES      # always a guess, see test_makers
-        self.assertEqual(sorted(MODEL_KINDS), sorted([*EVERY_MODELS, *MAKER_TYPES]))
+        by_length = ("splitsong", "videosound")     # a guess until the length is known, see conformance/estimates/audio.json
+        self.assertEqual(sorted(MODEL_KINDS), sorted([*EVERY_MODELS, *MAKER_TYPES, *by_length]))
 
     def test_strict_mode_prices_no_step_that_sends_free_form_settings_whatever_the_keys_and_the_node_type(self):
         # Not empty: a dict with a key (one holding None too), a list with an item,

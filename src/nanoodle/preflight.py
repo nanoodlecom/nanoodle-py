@@ -7,6 +7,7 @@ those whose failure the author chose to skip.
 """
 
 import re
+import time
 from contextlib import contextmanager
 from functools import partial
 from typing import NamedTuple
@@ -15,22 +16,27 @@ from .branches import plan_branches, potentially_skipped_nodes
 from .catalog import MODEL_KINDS
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
-from .graph import (NODE_TYPES, Graph, Node, WireIndex, classify_inbound, display_name, field_wires, is_field_wire,
-                    locked_node, optional_node, topo_order, unconditional_competing_input_issues, wire_problem)
+from .fitted_sound import Held, check_held, held_too_large
+from .graph import (NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, classify_inbound, display_name, field_wires,
+                    is_field_wire, locked_node, optional_node, picture_number, topo_order,
+                    unconditional_competing_input_issues, wire_problem)
 from .inputs import input_value, setting_value, stored_field, tidy_fields, wired_field
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .known_picture import known_picture
-from .media import MEDIA_INLINE_MAX, as_url, is_svg_url
+from .long_recording import limits_matter
+from .media import MEDIA_INLINE_MAX, as_url, is_data_url, is_svg_url
 from .missing_outputs import check_still_render
 from .model3d_request import move_views
 from .models import SVG_MODELS
+from .picture_sets import Settled, check_pictures_planned, counts_pictures, planned_list
 from .planned_settings import (UNKNOWN, brought_to, known_texts, lacks_list, planned_model, planned_settings,
                                refuse_unread)
-from .qr_code import or_plain
+from .prompt_caps import SHORTEST_SPEECH, utf16_len
+from .qr_code import or_plain, own_sides
 from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
-                           planned_pictures, portrait_room, sound_too_long)
-from .steps import model_of
+                           portrait_room, sound_too_long)
+from .steps import model_of, text_field
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
@@ -80,8 +86,12 @@ def resolve_inputs(graph, specs, unlisted, inputs):
 
 
 # Input step -> port of the next step, without its number -> the steps that need no small file there: they send
-# something else than the file, or have a limit of their own. For avatars check_avatar_sounds looks.
-_CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsync", "tts", "game")},
+# something else than the file, a smaller copy of it, or parts, or have a limit of their own. For avatars
+# check_avatar_sounds looks.
+_CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsync", "tts", "game", "transcribe", "remix",
+                                        "vedit"),
+                              "refaudio": ("tvideo", "ivideo", "vedit"),
+                              "presenter_audio": ("tvideo", "vedit"), "guest_audio": ("tvideo", "vedit")},
                   "vupload": {"video": ("trimvideo", "extractaudio", "vframes", "vlettering"), "vid": ("game",)},
                   "mupload": {"mesh": ("game", "build3d")}}
 
@@ -185,13 +195,24 @@ def certain_steps(graph, wires):
             if node.id not in may_skip and node.fields.get("onError") != "skip"]
 
 
+# Steps whose sound or video is always a new file, made here, and no public link.
+_MAKES_FILE = frozenset(("trim", "extractaudio", "mixaudio", "soundtrack", "combine", "vlettering", "depthshift",
+                         "render3d", "sprite-stack-render", "videosound"))
+_NEW_FILE = {"audio": "data:audio/wav,", "video": "data:video/mp4,"}
+
+
+def _is_saved(url):
+    """Is this a file that the graph holds, and none that is still to be made?"""
+    return is_data_url(url) and url not in _NEW_FILE.values()
+
+
 def _held_media(graph, wires, source, port=None):
     """What a wire to ``port`` will bring, when that is known now: the clip or picture an upload step
-    already holds, the list a Text step holds for a video step, or that a cut or mixed sound is a file and no link.
+    already holds, the list a Text step holds for a video step, or that a sound or a video is a file and no link.
     None when only the run can tell."""
     node = graph.node(source[0])
-    if node.type in ("trim", "extractaudio", "mixaudio"):
-        return "data:audio/wav,"
+    if node.type in _MAKES_FILE:
+        return _NEW_FILE.get(source[1])
     if source[1] == "text":     # words, no file
         field = "text" if node.type == "text" and port in JSON_PORTS else None
     else:
@@ -205,15 +226,15 @@ def _brings_nothing(graph, wires, source):
     return bool(field) and not wires.fed(source[0], field) and is_blank(graph.node(source[0]).fields.get(field))
 
 
-def _known_lists(graph, wires, node, catalog):
-    """The ports that a list of pictures is wired to -> how many it will bring, 0 as long as nobody knows."""
+def _known_lists(graph, wires, node, settled, catalog):
+    """The ports that a list of pictures is wired to -> how many it will bring, 0 as long as nobody knows. ``settled``
+    as for check_pictures_planned."""
     lists = {}
     for link in wires.inbound(node.id):
         # Two sides of a Decide can share the port: then one that nobody knows leaves it open.
         if link.from_port == "images" and lists.get(link.to_port) != 0 and not is_field_wire(
                 node, link, graph.node(link.from_node)):
-            wired_fields = {inbound.to_port for inbound in wires.inbound(link.from_node)}
-            lists[link.to_port] = planned_pictures(graph.node(link.from_node), wired_fields, catalog)
+            lists[link.to_port] = planned_list(settled[link.from_node], catalog)
     return lists
 
 
@@ -226,6 +247,9 @@ class PlannedStep(NamedTuple):
     later: set          # the fields that only the run can tell
     media: dict         # port -> what will arrive there, None when only the run can tell
     svg: dict           # port -> _svg_from
+    spoken: str         # the text of a Speech step, as far as it is known
+    taken: set          # the outputs that lead to another step
+    held: Held | None   # what is too large for its request, unless a smaller copy of its sound can go out
 
 
 class Plan(NamedTuple):
@@ -262,9 +286,29 @@ class _Planner(object):
     def _is_blank(self, link):
         return _brings_nothing(self.graph, self.wires, (link.from_node, link.from_port))
 
+    def _spoken(self, node):
+        """The text of a Speech step, or "" while only the run can tell. A blank optional input leaves the step's own."""
+        if node.type != "tts":
+            return ""
+        brought = brought_to("prompt", self._fills(node), self.text_of)
+        return "" if brought is UNKNOWN else text_field(node, "prompt") if brought is None else brought
+
+    def _is_long(self, node):
+        """A long text or recording goes out in parts, and the list says how long they are."""
+        if node.type == "tts":
+            return utf16_len(self._spoken(node)) > SHORTEST_SPEECH
+        if node.type != "transcribe":
+            return False
+        model, sounds = self._model(node), (
+            _held_media(self.graph, self.wires, (link.from_node, link.from_port))
+            for link in self.wires.inbound(node.id) if link.to_port == "audio")
+        heard = next(filter(_is_saved, sounds), "")
+        return bool(heard) and limits_matter("" if model is UNKNOWN else model, len(heard) * 3 / 4)
+
     def lacks_list(self, node):
         links = [link for link in self.wires.inbound(node.id) if not self._is_blank(link)]
-        return lacks_list(node.type, self._model(node), links, self.catalog)
+        counts = counts_pictures(node, self.wires.outbound(node.id)) or self._is_long(node)
+        return lacks_list(node.type, self._model(node), links, self.catalog, counts)
 
     def missing(self):
         """The kinds of the lists that some step waits for."""
@@ -312,29 +356,41 @@ class _Planner(object):
         if node.type == "model3d":      # the ports show the sides of the saved model
             filled = move_views(filled, model_of(node), model_of(ready), self.catalog)
         ports = [port for port, is_filled in filled.items() if is_filled]
-        return PlannedStep(ready, ports, filled.keys() - ports, later, media, svg)
+        return PlannedStep(ready, ports, filled.keys() - ports, later, media, svg, self._spoken(node),
+                           {link.from_port for link in wires.outbound(node.id)},
+                           None if later & {"model", "extraJson"} else held_too_large(
+                               ready, {port: url for port, url in media.items() if _is_saved(url)}, self.catalog))
 
 
 def check_steps(planner, steps):
     """Refuse what is certain to fail: no model, no media, too few options, too large a clip. A PlannedStep for each
     of the ``steps``."""
     graph, wires, catalog, planned = planner.graph, planner.wires, planner.catalog, []
+    # The settings of all steps first: what one step needs can depend on what another one makes.
+    for node in steps:
+        with blamed(node):
+            planned.append(planner.step(node))
+    settled = {node.id: Settled(node, {link.to_port for link in field_wires(graph, node, wires.inbound(node.id))})
+               for node in graph.nodes.values()}
+    settled.update((step.node.id, Settled(step.node, step.later)) for step in planned)
 
     def is_still(nid):
         node = graph.node(nid)
         return node.type == "render3d" and not wires.fed(nid, "mode") and node.fields.get("mode") != "video"
 
-    for node in steps:
-        picture = (known_picture(node.id, graph, wires, partial(_held_media, graph, wires))
+    for step in planned:
+        node = step.node
+        picture = (known_picture(node.id, settled, wires, partial(_held_media, graph, wires))
                    if node.type in ("mask", "qr") else None)
         with blamed(node):
-            step = planner.step(node)
-            check_step(step.node, step.ports, step.later, catalog, step.media, step.blank,
-                       _known_lists(graph, wires, node, catalog), picture,
-                       any(link.from_port == "text" for link in wires.outbound(node.id)))
+            check_step(node, step.ports, step.later, catalog, step.media, step.blank,
+                       _known_lists(graph, wires, node, settled, catalog), picture, "text" in step.taken, step.spoken)
             check_still_render(wires.inbound(node.id), is_still)
-            _check_locked_inputs(step.node, {*step.ports, *step.blank, *step.later})
-        planned.append(step)
+            _check_locked_inputs(node, {*step.ports, *step.blank, *step.later})
+    for step in planned:
+        with blamed(step.node):
+            check_pictures_planned(wires.inbound(step.node.id), settled, lambda nid: display_name(graph.node(nid)),
+                                   catalog)
     return planned
 
 
@@ -365,7 +421,7 @@ def _svg_from(graph, wires, source):
     node, port = graph.node(source[0]), source[1]
     if node.type == "upload":
         return "file" if is_svg_url(_held_media(graph, wires, source)) else None
-    makes = (node.type in ("image", "edit", "inpaint") and port in ("image", "images")
+    makes = ((picture_number(node.type, port) or (node.type in PICTURE_STEPS and port in ("image", "images")))
              and not wires.fed(node.id, "model") and js_trim(js_string(node.fields.get("model"))) in SVG_MODELS)
     return "result" if makes else None
 
@@ -375,14 +431,16 @@ def check_programs(steps, catalog):
     checked = set()
     for step in steps:
         node = step.node
-        for tool in needed_tools(node, step.ports, step.later, step.svg, step.blank, step.media.get("audio"), catalog):
+        shrinks = ("ffmpeg",) if step.held else ()
+        for tool in (*shrinks, *needed_tools(node, step.ports, step.later, step.svg, step.blank, step.media.get("audio"),
+                                             catalog, step.taken)):
             if tool in checked:
                 continue
             checked.add(tool)
             try:
                 check_tool(tool)
             except NanoodleError as error:
-                error = or_plain(error) if node.type == "qr" else error
+                error = or_plain(error) if node.type == "qr" and not own_sides(node.fields, step.ports) else error
                 raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)), code=error.code,
                                     node_id=node.id, node_name=display_name(node)) from None
 
@@ -397,6 +455,26 @@ def check_films(steps, deadline, cancel):
         with blamed(node):
             check_film({field: value for field, value in node.fields.items() if field not in later},
                        [*ports, *blank, *later], deadline, cancel)
+
+
+def check_sounds(steps, catalog, deadline, cancel):
+    """Refuse the run when the sounds that the graph holds cannot be made small enough for their step. ``deadline`` and
+    ``cancel`` as for check_films."""
+    def is_over():
+        return (deadline is not None and time.monotonic() >= deadline) or (cancel is not None and cancel.is_set())
+
+    def cancel_check():
+        if is_over():
+            raise NanoodleError("nobody waits for this check", code="cancelled")
+    for step in steps:
+        try:
+            if step.held:
+                with blamed(step.node):
+                    check_held(step.node, step.held, catalog, {"cancel_check": cancel_check, "deadline": deadline})
+        except NanoodleError:
+            if is_over():
+                return
+            raise
 
 
 def check_access(graph, can_pay, api_key, base_url):

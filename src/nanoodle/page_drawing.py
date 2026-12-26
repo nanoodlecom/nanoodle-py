@@ -12,6 +12,7 @@ from .errors import NanoodleError
 from .fields import json_text
 from .local_media import work_folder
 from .media import make_data_url, media_bytes, sniff_mime
+from .qr_code import SIDE_FIELDS
 from .unset import js_string, js_trim
 
 ASSETS = Path(__file__).with_name("page_assets")
@@ -87,9 +88,10 @@ def read_picture(name, url, fetcher):
 
 
 def draw_lettering(fields, pictures, *, fetcher, **limits):
-    """The words in ``fields``, cut from the picture ``material`` and sewn on ``background`` when they are given."""
-    given = {"text": fields["text"], "font": option(fields, "font"), "finish": option(fields, "finish"),
-             "color": fields.get("color"), "backgroundColor": fields.get("backgroundColor")}
+    """The words in ``fields``, cut from the picture ``material`` and sewn on ``background`` when they are given. A PNG
+    when backing is transparent and there is no background, else a JPEG."""
+    given = {"text": fields["text"], "color": fields.get("color"), "backgroundColor": fields.get("backgroundColor"),
+             **{name: option(fields, name) for name in ("font", "finish", "backing", "shape")}}
     with work_folder() as temp:
         files = {}
         for name, url in pictures.items():
@@ -102,14 +104,17 @@ def draw_lettering(fields, pictures, *, fetcher, **limits):
         return _draw("Lettering", "lettering", given, files, temp, **limits)
 
 
-def draw_qr(fields, picture, *, fetcher, **limits):
-    """A JPEG of the QR code for ``fields``, on the picture when there is one."""
+def draw_qr(fields, pictures, *, fetcher, **limits):
+    """{"picture", "note"}: a JPEG of the QR code for ``fields``, and a remark on its colors when there is one.
+    ``pictures``: ``material`` is what the code is made of, ``background`` what is behind it, and it lies on
+    ``picture``. Each can be None."""
     given = {"text": fields["text"], "look": option(fields, "look"), "place": option(fields, "place"),
-             "seed": fields.get("seed", 1)}
-    if picture:
-        data, mime = read_picture("QR code", picture, fetcher)
-        # Chromium looks at the bytes of every picture but an SVG.
-        given["picture"] = make_data_url(data, mime if mime.startswith("image/") else "image/png")
+             "seed": fields.get("seed", 1), **{field: fields.get(field) for field in SIDE_FIELDS}}
+    for name, url in pictures.items():
+        if url:
+            data, mime = read_picture("QR code" if name == "picture" else name, url, fetcher)
+            # Chromium looks at the bytes of every picture but an SVG.
+            given[name] = make_data_url(data, mime if mime.startswith("image/") else "image/png")
     with work_folder() as temp:
         return _draw("QR code", "qr", given, {}, temp, **limits)
 

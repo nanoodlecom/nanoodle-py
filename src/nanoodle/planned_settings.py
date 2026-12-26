@@ -83,12 +83,13 @@ def stored_settings(node, links):
                               for link in links if not option_key(link.to_port)}}
 
 
-def lacks_list(ntype, model, links, catalog):
+def lacks_list(ntype, model, links, catalog, counts):
     """Does this step wait for the list with its model? Without it nothing says how to read a text for a setting, or
-    whether the model takes a voice sample."""
+    whether the model takes a voice sample. ``counts``: it matters how many pictures it makes, or how long the parts of
+    its text or recording can be."""
     kind = MODEL_KINDS.get(ntype)
     has_sample = ntype == "tts" and any(link.to_port == "audio" for link in links)
-    if not kind or not (_setting_wires(ntype, links) or (has_sample and is_unknown_sampler(model, catalog))):
+    if not kind or not (counts or _setting_wires(ntype, links) or (has_sample and is_unknown_sampler(model, catalog))):
         return False
     if model is UNKNOWN:
         return not (catalog or {}).get(kind)

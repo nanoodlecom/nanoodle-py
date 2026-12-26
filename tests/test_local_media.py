@@ -282,8 +282,8 @@ class IndexedVframesTest(unittest.TestCase):
         from nanoodle import local_media
         clip, sound = self.cfr.url, media_from_file(MEDIA("nn-tone.wav")).url
         for work, probes, runs in (
-                (lambda: extract_video_frames(clip), 1, 1),
-                (lambda: extract_video_frames(clip, count=5, gap=0.1), 2, 1),
+                (lambda: extract_video_frames(clip), 2, 1),
+                (lambda: extract_video_frames(clip, count=5, gap=0.1), 3, 1),
                 (lambda: local_media.concat_videos([clip, clip]), 2, 1),
                 (lambda: local_media.mux_soundtrack(clip, sound), 1, 1)):
             local_media.h264_args()     # finds the encoder once

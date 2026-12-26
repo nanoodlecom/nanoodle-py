@@ -21,6 +21,26 @@ RETIRED_DECIDE_MODELS = {"perplexity/pplx-decider-v1.1-27b": "perplexity/pplx-de
 # without a catalog row, and only these: a leftover aspect must not go to any
 # other model.
 ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
+_LEVELS = ["low", "medium", "high"]
+_GROUND = {"values": ["auto", "opaque", "transparent"], "default": "auto"}
+# Settings that the provider documents and its catalog leaves out, as of 2026-12-25: (ids, name -> as
+# supported_parameters has it). What a catalog row declares itself comes first (wired_model.py).
+UNDECLARED_IMAGE_OPTIONS = (
+    (re.compile(r"^gpt-image-1\Z"), {"quality": {"values": _LEVELS, "default": "high"}, "background": _GROUND}),
+    (re.compile(r"^gpt-image-2\Z"), {"quality": {"values": _LEVELS, "default": "medium"}}),
+    (re.compile(r"^openai/gpt-image-2\.5/"), {
+        "quality": {"values": [*_LEVELS, "xhigh", "max"], "default": "high"}, "background": _GROUND}),
+    (re.compile(r"^ideogram/vector\Z"), {
+        "vector_operation": {"values": ["generate", "convert"], "default": "generate"},
+        "mode": {"values": ["default", "simple"], "default": "default", "applies_to": ["convert"]}}),
+)
+# Models that turn a picture into an SVG for another price than the one listed: it holds while the catalog lists
+# ``listed``, for any size.
+CONVERSION_PRICES = {"ideogram/vector": {"listed": 0.272, "usd": 0.17}}
+# The listed price of these is for the quality they start with. A higher one costs more, and no list says how much.
+QUALITY_PRICED_RE = re.compile("gpt-image")
+# With a LoRA these cost more than listed, and no list says how much.
+LORA_PRICED_RE = re.compile("flux-3/klein")
 # Sizes that a picture model takes beside the resolutions in its catalog row.
 EXTRA_IMAGE_SIZES = {"gpt-image-2.6-flare": ("960x960",), "gpt-image-2.6-sunburst": ("960x960",)}
 # Edit models that demand a FIXED, ORDERED set of input images. Nothing in the live catalog
@@ -71,7 +91,7 @@ LORA_SLOTS = {"flux2dev": 4, "flux2klein": 3, "zimage": 3, "ltx": 3, "krea": 3,
 # of these: some of a family's edit and base models refuse the parameters.
 IMAGE_LORA_RE = re.compile(
     r"flux-2-klein"
-    r"|flux-3/klein/(?:base/)?text-to-image"
+    r"|flux-3/klein/(?:base/)?(?:text-to-image|edit-image)"
     r"|minimax-h3/(?:text-to-image|image-edit)"
     r"|p-h3-image"
     r"|(?:^|[-/])lora(?:$|[-/])", re.I | re.ASCII)

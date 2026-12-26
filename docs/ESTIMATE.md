@@ -25,7 +25,7 @@ Get the lists from the provider's public model pages, such as `https://nano-gpt.
 | `priced`, `unpriced` | How many steps are in that sum, and how many could not be priced. With `unpriced` above 0, `usd` is only a part. |
 | `guessed` | How many prices are guesses. |
 | `exact` | `True` only when every priced step has a fixed price. |
-| `items` | One entry per paid step: `node_id`, `type`, `kind`, `model`, `usd`, `exact`, `basis`, `guesses`. |
+| `items` | One entry per paid step: `node_id`, `type`, `kind`, `model`, `usd`, `exact`, `basis`, `guesses`, and for [a step in parts](#steps-in-parts) `requests`, `requests_at_most` and `note`. |
 
 - `basis` is `"catalog"` when the list gives a price for exactly what the run sends, `"guess"` when it does not, and `None` when there is no price. `guesses` has the reasons in words.
 - A guess takes the dearest price that the list allows, where the list sets a bound. Otherwise, as with a source picture of unknown size, the run can cost more.
@@ -50,7 +50,10 @@ An upload step that is still empty counts as filled, also when it is optional: t
 | Decide | the tokens in, twice for `pick`. The price comes from the list `decision`, else from `chat` | never exact |
 | Image size | the size that the run sends: the one on the step when the model offers it, else its first size. With `matchSource` the size that goes with the picture | the list has no price for that size, or the sizes that `matchSource` can choose have different prices and the picture is not known |
 | Image settings | the prices of the chosen `rendering_speed`, and a web search on top | the list does not have that speed |
-| Number of pictures | `variations` on Image, up to `max_output_images` in the list (1 when it is not there). One on Edit and Inpaint. Or the fixed number of the model | — |
+| Image quality | the listed price, at every quality that the model takes | the id has `gpt-image` in it and the `quality` is above the default of the model, or above `high` when it states none: a higher one costs more, and no list says how much. Or the model does not take that quality |
+| `ideogram/vector` with `vector_operation` `convert` | $0.17, while the list has 0.272 for `auto` | the list has another price |
+| LoRA on an id with `flux-3/klein` in it | the listed price | always: it costs more, and no list says how much |
+| Number of pictures | [as many as the run asks for](SPEC-engine.md#picture-sets) | — |
 | Reference pictures | the extra charge in the list | the model bills actual use, or large references by tokens |
 | Video with references, an edit, a longer clip, motion from a clip | the rate that the list has for that job, and fees for pictures or for the request | it bills the length of a clip that goes in. Each clip then counts as long as the new video, up to the limit in the list. [All rules](SPEC-engine.md#what-the-inputs-of-a-video-step-cost) |
 | Video length | the length on the step, else the default in the list, at least the minimum the model bills. Models that bill whole seconds are rounded up. | see below |
@@ -61,8 +64,10 @@ An upload step that is still empty counts as filled, also when it is optional: t
 | Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second. Of two voices, both lengths together. Not below the length that is sent beside the voice | there are two voices, the length is [not certain](#the-length-of-the-step-before), or the length that is sent costs more |
 | Video as source | the length that is sent, else `duration` of the step before, or the longer one of the clip and the sound for its lips. The rate is the one for an edit, else the one for a reference video | the length is not sent and [not certain](#the-length-of-the-step-before), it is none that the model lists, the clip and the sound differ in length, the list has a price by the frame, or a price of its own for a clip and does not say that only the new seconds are billed, or it lists no clip among the inputs of the model. Models that bill by the second of source video are `unpriced` when the step before has no `duration` |
 | Music, Remix | the length on the step, held to the range in the list as the run does, else the default in the list, else 30 seconds | the price depends on a length that nobody states |
-| Speech | the text, else 600 characters | — |
-| Transcribe, Clean voice | the length of the recording: `duration` of the step before, else 30 seconds. With a sound and a clip wired, Clean voice sends the sound | the price depends on it and it is [not certain](#the-length-of-the-step-before) |
+| Speech | the text, else 600 characters. Each of its [parts](#steps-in-parts) on its own | — |
+| Transcribe | the length of the recording, else 30 seconds. Each of its [parts](#steps-in-parts) on its own | the price depends on it and it is [not certain](#the-length-of-the-step-before) |
+| Split song, Sound for video | the seconds that [the run tells](SPEC-engine.md#split-song-and-sound-for-video) for a song or a clip of that length, else for 180 and for 5 seconds | the length is [not certain](#the-length-of-the-step-before) |
+| Clean voice | the length of the recording, else 30 seconds. With a sound and a clip wired, Clean voice sends the sound | the price depends on it and it is [not certain](#the-length-of-the-step-before) |
 | Price per minute | every started minute | — |
 | Per song or per sample | the number that is sent, else the default in the list, else the most it allows | the list has no default |
 | Price per block of megapixels (Topaz) | the rate of the algorithm for every started block, by the size of the picture and the factor, or by the target size | no algorithm is named and their prices differ, or the size of the picture is not known |
@@ -74,9 +79,19 @@ The size of a source picture is known when the graph holds the picture itself, i
 
 For a few video models the list gives only a minimum, and this package has the measured price per second. A picture, clip or voice that goes out to one of them can cost extra, so the price is a guess then.
 
+### Steps in parts
+
+A long text for `tts` and a long recording for `transcribe` go out [in parts](SPEC-engine.md#paid-parts), each a request with a price of its own. Minimum charges and started minutes count for each.
+
+- `requests` is their number when it is above 1, and `note` says it in words, or why the run refuses the step.
+- `requests_at_most` stands there for a recording by link: the number when NanoGPT cannot open the link. `usd` is then for one request.
+- The number for `transcribe` takes for granted that ffmpeg can write Opus. A computer where it cannot needs more parts.
+
 ### The length of the step before
 
-Its `duration` is taken as the length of the sound or clip that it hands on, in the form in which it is sent. That is certain only for these:
+A sound or a clip that the graph holds is as long as its bytes say, when they are WAV, MP3, MP4, FLAC or OGG. A cut by `trim` or `extractaudio` is as long as it is set to, but not longer than what is left of its source. Both are certain.
+
+Otherwise the `duration` of the step is taken as the length of the sound or clip that it hands on, in the form in which it is sent. That is certain only for these:
 
 - an `aupload`, a `vupload` or a `render3d`
 - a step that sends the length to a model whose entry in the list takes one

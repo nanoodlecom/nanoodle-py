@@ -150,6 +150,16 @@ class KeyResolutionTest(unittest.TestCase):
             resolve_input_key(wf.inputs, "System prompt", wf.graph)
         self.assertIn("ambiguous", str(ctx.exception))
 
+    def test_the_label_of_one_input_and_the_field_of_another_are_ambiguous(self):
+        wf = Workflow.from_dict({"nodes": [
+            {"id": "a", "type": "llm", "fields": {"model": "m"}, "name": "One"},
+            {"id": "b", "type": "tvideo", "fields": {"model": "v"}, "name": "Two"}]}, api_key="k")
+        self.assertEqual([(s.field, s.label) for s in wf.inputs if not s.optional],
+                         [("prompt", "Prompt"), ("prompt", "Video prompt")])
+        with self.assertRaises(NanoodleError) as ctx:
+            resolve_input_key(wf.inputs, "prompt", wf.graph)
+        self.assertEqual(ctx.exception.code, "ambiguous-name")
+
     def test_custom_name_resolves_to_single_required_input(self):
         # regression: a named llm with prompt AND optional system derived — the
         # advertised key ("Poet", assigned by the PR #138 flat-label rule) MUST

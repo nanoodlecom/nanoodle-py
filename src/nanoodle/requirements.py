@@ -9,8 +9,8 @@ import re
 from functools import partial
 
 from .audio_nodes import extra_json, remix_track
-from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, image_limit, model3d_input_mods, supported,
-                      takes_no_prompt, video_input_mods)
+from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, model3d_input_mods, takes_no_prompt,
+                      video_input_mods)
 from .chat_nodes import decide_limits
 from .cleanvoice import clean_voice_source
 from .decide import check_decide_images, decide_mode, decide_question_for
@@ -20,18 +20,22 @@ from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of
 from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, MAKER_TYPES, NODE_TYPES, SOUND_PORT_RE, VID_PORT_RE,
                     optional_node)
-from .image_nodes import asked_variations, image_model_opts
+from .image_nodes import image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
 from .iodef import SETTING_SPECS
+from .linked_sound import NO_CLIP, NO_SONG, check_public_link
+from .long_recording import check_held_recording
 from .lora import air_params, lora_params
 from .mask import check_mask_source
-from .media import (MAKE_SMALLER, MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, as_url, check_inline_clip, is_data_url,
-                    is_svg_url)
+from .media import MEDIA_INLINE_MAX, as_url, check_inline_clip, is_data_url, is_svg_url
 from .model3d_request import check_json_settings, place_pictures, plan_pictures
 from .models import AUDIO_LYRICS_MODEL_RE, IMG_INPUT_ROLES, MESH_MODE_MODELS
 from .public_link import input_media
-from .qr_code import check_qr_picture, qr_contents
+from .qr_code import check_qr_picture, check_sides, own_sides, qr_contents
 from .setting_ports import option_key
+from .sound_files import least_sound
+from .sound_limit import check_held_length
+from .speech_parts import check_speech_texts, texts_to_speak
 from .split_text import check_names, split_text
 from .steps import as_dict, model_of, port_number
 from .transcript import output_of, transcript_fields, transcript_source
@@ -39,9 +43,9 @@ from .unset import js_string, js_trim
 from .video_reference import VIDEO_STEPS, check_quote, check_video_wires, decides_inputs, video_entry
 from .voice_sample import check_voice_sample, needs_converting
 
-# Steps that send fields.model as it stands. A 3D step and Clean voice have a default.
+# Steps that send fields.model as it stands. The others have a default.
 MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
-                        if spec.get("network") and t not in ("model3d", "cleanvoice"))
+                        if spec.get("network") and t not in ("model3d", "cleanvoice", "splitsong", "videosound"))
 
 # type -> ((port, the runner's message when it is empty), ...)
 _MEDIA = {
@@ -60,6 +64,8 @@ _MEDIA = {
     "trim": (("audio", "no audio input"),),
     "depthshift": (("image", "depthshift: wire an image"), ("depth", "depthshift: wire a depth map")),
     "remix": (("audio", "no audio — wire a source track into the audio port"),),
+    "splitsong": (("audio", NO_SONG),),
+    "videosound": (("video", NO_CLIP),),
     "render3d": (("model", "Render 3D needs a model input"),),
     "slice-3d": (("model", "Wire model into slice-3d."),),
     "sprite-stack-render": (("sheet", "Wire sheet into sprite-stack-render."),),
@@ -77,6 +83,7 @@ _NO_PROMPT = {
     "music": "no prompt — describe the track",
     "tts": "no text — give the Speech node something to say",
     "remix": "no prompt — describe the cover / extension first",
+    "videosound": "Type what you want to hear.",
 }
 
 _UPLOADS = {
@@ -130,18 +137,6 @@ def _check_crowded_roles(model, lists):
         if lists.get(port, 0) > 1:
             raise NanoodleError("%s takes one picture as the %s (%s), but its wire brings %d — wire a single picture "
                                 "there" % (model, role, port, lists[port]), code="invalid-input")
-
-
-def planned_pictures(node, wired_fields, catalog):
-    """How many pictures the ``images`` port of a step will bring, 0 as long as nobody knows. A list of one is
-    only certain when the catalog knows the model."""
-    if node.type != "image" or {"model", "variations"} & set(wired_fields):
-        return 0
-    row = catalog_item(catalog, "image", model_of(node))
-    params = supported(row)
-    if not params or (number_of(params.get("fixed_image_count")) or 0) > 1:
-        return 0
-    return int(min(asked_variations(node.fields.get("variations")), image_limit(row, "max_output_images")) == 1)
 
 
 def lipsync_needs_portrait(model_id, catalog):
@@ -444,8 +439,9 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
         raise NanoodleError(message, code="body-too-large")
 
     sound = held("audio")
-    if node.type == "remix" and sound and not wired_fields & {"model", "extraJson"}:
-        remix_track(node, sound, catalog_item(catalog, "audio", model_of(node)))
+    if node.type == "remix" and sound and not wired_fields & {"model", "extraJson"}:    # it can go out in a smaller copy
+        remix_track(node, "data:audio/wav," if least_sound(sound) < len(sound) else sound,
+                    catalog_item(catalog, "audio", model_of(node)))
     for port in ("audio", "video") if node.type == "llm" else ():
         if held(port):
             check_inline_clip(held(port), port)
@@ -454,9 +450,10 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
                           for field in ("prompt", "system"))
         check_known_request(held("document"), prompt,
                             [system, *(held(port).partition(",")[2] for port in ("audio", "video"))])
-    if node.type == "transcribe" and ";base64," in sound[:200].lower() and len(sound) > TRANSCRIBE_MAX_BYTES / 3 * 4 + 200:
-        refuse("this clip is too big to transcribe directly (~3.5 MB max) — nanoodle sends audio inline; "
-               + MAKE_SMALLER["audio"] + ", or use a public https link")
+    if "model" not in wired_fields:
+        check_held_length(node, media, catalog)
+        if node.type == "transcribe":
+            check_held_recording(sound, model_of(node), catalog_item(catalog, "audio", model_of(node)))
     if node.type == "inpaint":      # other steps make a picture smaller; this one has to fit its mask
         stored = as_url(node.fields.get("image")) if "image" not in ports and "image" not in wired_fields else None
         if len(held("image") or (stored if is_data_url(stored) else "")) > MEDIA_INLINE_MAX:
@@ -468,7 +465,7 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
 
 
 def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(), lists=None, picture=None,
-               text_wired=False):
+               text_wired=False, spoken=""):
     """Raise the first reason ``node`` cannot run.
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
@@ -476,7 +473,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     the clip, picture or JSON list that is already known to arrive there. ``blank``: the ports whose wire
     brings nothing. ``lists``: the ports that bring a list of pictures -> their number, 0 as long as nobody
     knows it. ``picture``: the KnownPicture on the port ``image`` of a mask or QR code. ``text_wired``: a wire takes
-    the text of a Document input.
+    the text of a Document input. ``spoken``: the text of a Speech step, as far as it is known.
     """
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     lists, media = lists or {}, media or {}
@@ -518,18 +515,24 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         if not any(decides_inputs(entry, option_key(field) or "") for field in wired_fields):
             check_video_wires(node.type, entry, options, in_order, media)
     if node.type == "tts" and "model" not in wired_fields:
+        check_speech_texts(texts_to_speak(node, spoken, catalog))
         check_voice_sample(model_of(node), catalog, "audio" in ports, media.get("audio"),
                            None if "extraJson" in wired_fields else partial(extra_json, node))
     message = _missing_text(node, wired_fields, catalog)
     if message:
         raise NanoodleError(message, code="missing-input")
+    if node.type in ("splitsong", "videosound"):
+        port = "audio" if node.type == "splitsong" else "video"
+        check_public_link(port, media.get(port))
     _check_settings(node, wired_fields, catalog)
     if node.type == "mixaudio" and "mode" not in wired_fields:
         _check_starts(node.fields, ports)
     if picture and node.type == "mask" and "from" not in wired_fields:
         check_mask_source(picture.solid, node.fields.get("from"))
-    if picture and node.type == "qr" and "text" not in wired_fields:
-        check_qr_picture(node.fields.get("text"), picture.short)
+    if node.type == "qr":
+        check_sides(node.fields, ports)
+        if picture and "text" not in wired_fields:
+            check_qr_picture(node.fields.get("text"), picture.short)
     _check_held_media(node, ports, media, wired_fields, catalog)
     if node.type == "endpoint" and not {"url", "mode"} & (ports | wired_fields):
         endpoint_url(endpoint_resolve_target(node, None)["url"])
@@ -566,16 +569,19 @@ _SENDS = re.compile(r"^(?:image|img|ref)[0-9]*\Z|^(?:endframe|keyframe|reference
 _PICTURE_FIELDS = {"inpaint": ("image", "mask"), "model3d": ("image",)}
 
 
-def needed_tools(node, ports, wired_fields, svg, blank, sound, catalog):
+def needed_tools(node, ports, wired_fields, svg, blank, sound, catalog, taken=()):
     """The programs a step cannot do without. Others may still use one for unusual files. ``ports``, ``wired_fields``
     and ``blank`` as for check_step. ``svg``: the ports that are sure to get an SVG -> "file" when the graph holds it,
-    "result" when a model makes it. ``sound``: what is known to arrive at the port ``audio``."""
+    "result" when a model makes it. ``sound``: what is known to arrive at the port ``audio``. ``taken``: the outputs that
+    lead to another step."""
     def draws(port, source):
         if node.type in _DRAWS:
             return _DRAWS[node.type].match(port)
         return node.spec().get("network") and source == "file" and _SENDS.match(port)
 
     tools = _own_tools(node, ports, wired_fields, sound, catalog)
+    if node.type == "videosound" and "audio" in taken:      # without it there is still the video
+        tools = ("ffmpeg",)
     saved = any(port not in ports and port not in blank and is_svg_url(as_url(node.fields.get(port)))
                 for port in _PICTURE_FIELDS.get(node.type, ()))
     return (*tools, CHROMIUM) if saved or any(draws(*item) for item in svg.items()) else tools
@@ -595,7 +601,8 @@ def _own_tools(node, ports, wired_fields, sound, catalog):
     if node.type == "vlettering":
         return (CHROMIUM, "ffmpeg", H264, *(("ffprobe",) if "video" in ports else ()))
     if node.type == "qr":
-        return () if "look" in wired_fields or fields.get("look") == "plain" else (CHROMIUM,)
+        drawn = ("look" not in wired_fields and fields.get("look") != "plain") or own_sides(fields, ports)
+        return (CHROMIUM,) if drawn else ()
     if node.type == "game":
         return (CHROMIUM, *(("ffmpeg", "ffprobe") if any(VID_PORT_RE.match(port) for port in ports) else ()))
     if node.type == "upload":       # a Texture maker recipe has to be drawn

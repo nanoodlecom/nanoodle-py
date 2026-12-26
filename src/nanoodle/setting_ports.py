@@ -6,11 +6,11 @@ the text is read: wired_settings.py.
 
 import re
 
+_PICTURE = ("size", "aspect", "variations", "seed")
 _VIDEO = ("resolution", "aspect", "size", "duration", "fps", "num_samples")
 _PIECE = ("start", "length")
 _SETTING_PORTS = {
-    "image": ("size", "aspect", "variations", "seed"), "edit": ("size", "aspect", "seed"),
-    "inpaint": ("size", "aspect", "seed"),
+    "image": _PICTURE, "edit": _PICTURE, "inpaint": _PICTURE,
     "tvideo": _VIDEO, "ivideo": _VIDEO, "vedit": _VIDEO, "lipsync": _VIDEO,
     "music": ("duration", "num_samples", "seed", "response_format"),
     "remix": ("duration", "response_format", "music_mode", "strength", "repainting_start", "repainting_end"),

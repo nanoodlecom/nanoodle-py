@@ -160,7 +160,7 @@ class MediaInputCoercionTest(unittest.TestCase):
         big = "data:audio/mpeg;base64," + "A" * MEDIA_INLINE_MAX
         wf = Workflow.from_dict({"nodes": [
             {"id": "n1", "type": "aupload", "fields": {}},
-            {"id": "n2", "type": "transcribe", "fields": {"model": "m"}},
+            {"id": "n2", "type": "llm", "fields": {"model": "m", "prompt": "What is this?"}},
         ], "links": [
             {"id": "l1", "from": {"node": "n1", "port": "audio"},
              "to": {"node": "n2", "port": "audio"}},

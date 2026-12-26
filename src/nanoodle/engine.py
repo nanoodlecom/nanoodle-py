@@ -19,17 +19,21 @@ from functools import partial
 
 from . import audio_nodes, billing, chat_nodes, content, image_nodes, video_nodes
 from .audio_nodes import AUDIO_ENDPOINT, TRANSCRIBE_ENDPOINT, is_json_type
+from .catalog import MODEL_KINDS, catalog_item
 from .chat_stream import ChatStream, is_chat_stream
 from .documents import document_text
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of, yes_no
+from .fitted_sound import with_fitted_sounds
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, VID_PORT_RE, display_name
 from .media import (GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, inline_sizes, is_page_type, media_type,
                     request_too_large, sniff_mime)
 from .model_settings import not_sent_message
+from .paid_parts import LAST_ANSWER_S, PaidParts, in_parts
 from .public_link import input_media
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait, mesh_source   # noqa: F401 - roles public
 from .result_files import ResultFiles
+from .sound_limit import check_sound_length
 from .split_text import split_text
 from .steps import (WAITING, api_message, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
                     text_field)
@@ -280,11 +284,18 @@ class Engine(object):
         self.drawings = {}      # Texture maker recipe -> Future of its picture (page_drawing.py)
         # A step's id -> the wires that take its results, as [(port, port of the step it leads to, that step's type)].
         self.takers = lambda node_id: ()
+        # A step's id -> its inputs whose sound was cut here. A request gets a smaller copy of it (fitted_sound.py).
+        self.cuts = lambda node_id: ()
         self.foreign = ()       # the ids of the steps whose output a custom endpoint wrote, see WiredMedia
+        self.parts = PaidParts()        # the parts that are paid for of long texts and recordings
+        self.steps_in_parts = set()     # the ids of the steps that are at them now
+        self.prompt_caps = {}   # the limits that this Workflow has learned (prompt_caps.py)
         # Which node the calling thread is executing, and that step's own time limit.
         self._tls = threading.local()
         # The model lists of Workflow(catalog=...), and those that this run had to ask for (model_lists.py).
         self.catalog = None
+        self.asked_lists = ()   # the kinds that the run asked for before it began
+        self._lists = {}        # kind -> Future of the provider's list, see find_row
 
     def set_run_deadline(self, deadline, timeout_secs=None):
         self._deadline = deadline
@@ -377,8 +388,8 @@ class Engine(object):
             seconds = min(seconds, max(0.0, deadline - time.monotonic()))
         self._cancel.wait(seconds)
 
-    def _timeout_now(self, limit):
-        """``limit`` (seconds or None) for the next request, clamped to the nearest deadline.
+    def _timeout_now(self, limit, more=0):
+        """``limit`` (seconds or None) for the next request, clamped to the nearest deadline, or ``more`` seconds later.
 
         Without a deadline this is the limit, unchanged. With one it never
         exceeds the time left, so an abandoned node cannot block inside a
@@ -388,7 +399,7 @@ class Engine(object):
         if deadline is None:
             return limit
         self.check_cancel()
-        left = max(0.05, deadline - time.monotonic())
+        left = max(0.05, deadline + more - time.monotonic())
         return left if limit is None else min(limit, left)
 
     # ---- x402 payment ledger ------------------------------------------------
@@ -415,10 +426,15 @@ class Engine(object):
         with self._payments_lock:
             return [dict(p) for p in self._payments]
 
-    def note_run_id(self, node, run_id):
-        """Record and announce the job id a paid async submit returned."""
+    def note_run_id(self, node, run_id, job=None):
+        """Record the job id a paid async submit returned, and announce it when it is new. ``job``: what a status check
+        wants to know."""
         with self._payments_lock:
             self._run_ids[node.id] = str(run_id)
+        if (sending := getattr(self._tls, "sending", None)) is not None:
+            if sending.part.job:
+                return      # the step waits again for a job of an earlier run
+            sending.became(job or {"runId": run_id})
         self._progress({"type": "node-run-id", "node_id": node.id,
                         "name": display_name(node), "run_id": str(run_id)})
 
@@ -530,13 +546,13 @@ class Engine(object):
         """The same for a 3D model. The step itself says when it got something else."""
         return lambda url: self.fetch_media(url, run_bound=True)[0]
 
+    def program_limits(self):
+        """When a program that a step started has to stop."""
+        return {"cancel_check": self.check_cancel, "deadline": self._deadline_now()}
+
     def _local_opts(self):
         """Shared kwargs for local_media ops (fetcher + cancel/deadline)."""
-        return {
-            "fetcher": self.local_fetcher(),
-            "cancel_check": self.check_cancel,
-            "deadline": self._deadline_now(),
-        }
+        return {"fetcher": self.local_fetcher(), **self.program_limits()}
 
     @contextlib.contextmanager
     def drawing_limit(self, step):
@@ -592,7 +608,8 @@ class Engine(object):
         the original request stamped with the settled payment id. Each API call
         pays at most once; a second 402 after settling is an error, never a
         second send."""
-        timeout = self._timeout_now(self.submit_timeout)
+        sending = getattr(self._tls, "sending", None)       # a part of a long text or recording: paid_parts.py
+        timeout = self._timeout_now(self.submit_timeout, LAST_ANSWER_S if sending and sending.lingers else 0)
         bill = self._tls.bill = _Bill(getattr(self._tls, "node_id", None))
         with self._payments_lock:
             self._bills.append(bill)
@@ -603,6 +620,8 @@ class Engine(object):
             with self._payments_lock:
                 self.check_cancel()
                 bill.unknown = True
+                if sending:
+                    sending.has_left = True
 
         try:
             resp = self._send_keyed(method, url, headers, body, timeout, leaving, self._note_stated, arrived)
@@ -834,6 +853,41 @@ class Engine(object):
             vars(self._tls).update(step)
             return work(*args)
         return run
+
+    def on_own_thread(self, sending, work):
+        """Do ``work()`` for the step of the calling thread on a thread that goes on when the step ends. ``sending``
+        (paid_parts.py) hears what becomes of its paid request, and at the end the result or the error."""
+        @self.as_this_step
+        def run():
+            self._tls.sending, answer, error = sending, None, None
+            try:
+                answer = work()
+            except BaseException as caught:   # noqa: BLE001 - whoever waits for it raises it
+                error = caught
+            sending.finish(answer, error)
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except RuntimeError as error:       # the system has no thread left
+            sending.finish(None, error)
+
+    def in_parts(self, node, name, count, send, finish, **how):
+        """See paid_parts.in_parts. ``name`` says what the parts are for, apart from the step and the provider."""
+        self.steps_in_parts.add(node.id)
+        try:
+            return in_parts(self, self.parts, json_text([self.base_url, node.id, *name]), count, send, finish, **how)
+        finally:
+            self.steps_in_parts.discard(node.id)
+
+    def find_row(self, node):
+        """The catalog row of the step's model. When no list has it, the provider's is asked for, once in a run."""
+        kind = MODEL_KINDS[node.type]
+        row = catalog_item(self.catalog, kind, model_of(node))
+        if row or kind in self.asked_lists:
+            return row
+        from .model_lists import with_model_lists
+        listed = self.shared(self._lists, kind, lambda: with_model_lists(self, {}, [kind]))
+        self.check_cancel()
+        return catalog_item(listed, kind, model_of(node))
 
     def shared(self, found, key, make):
         """What ``make()`` gives, made once for all steps of a run that ask for ``key``; ``found`` keeps it.
@@ -1105,6 +1159,13 @@ class Engine(object):
         found = self._lost_files.get((link.from_node, link.from_port))
         return self._lost_files.get((link.from_node, "")) if found is None else found
 
+    def is_lost_picture(self, nid, number):
+        return (nid, "picture%d" % number) in self._lost_files
+
+    def lost_pictures(self, nid):
+        """How many pictures of this step could not be collected."""
+        return sum(node_id == nid and port.startswith("picture") for node_id, port in self._lost_files)
+
     def download_media(self, url, path, run_bound=False):
         """Stream an https media URL to a local file (fetch_media's disk twin).
 
@@ -1121,6 +1182,10 @@ class Engine(object):
     def file_kind(self, link, **options):
         """What kind of file is behind a link of the step that the calling thread runs, see ResultFiles.kind_of."""
         return self._tls.files.kind_of(link, **options)
+
+    def open_file(self, link):
+        """The file behind a link of the calling thread's step as a data: URL, see ResultFiles.open."""
+        return self._tls.files.open(link)
 
     def _media_ref(self, url, mime=None):
         # An injected HTTP transport must also own saves. Only the default
@@ -1227,7 +1292,11 @@ class Engine(object):
         self._tls.on_reply = on_reply
         try:
             self._tls.files = ResultFiles(self, node)
-            return content.publish(self, node, inp, fn(self, node, inp, on_reply), self._tls.files)
+            sent = inp
+            if node.type == "endpoint" or node.spec().get("network"):
+                check_sound_length(self, node, inp)
+                sent = with_fitted_sounds(self, node, inp)
+            return content.publish(self, node, inp, fn(self, node, sent, on_reply), self._tls.files)
         except NanoodleError as error:
             # Local steps only read, convert and draw media, in many modules.
             if error.code is None and node.type != "endpoint" and not node.spec().get("network"):
@@ -1320,16 +1389,21 @@ def _run_mask(engine, node, inp, on_cost):
 
 def _run_qr(engine, node, inp, on_cost):
     from .page_drawing import draw_qr, option
-    from .qr_code import or_plain, plain_qr
-    picture = as_url(inp.get("image"))
-    if option(node.fields, "look") == "plain":
-        return {"image": engine._media_ref(plain_qr(text_field(node, "text"), picture, option(node.fields, "place"),
-                                                    **engine._local_opts()))}
+    from .qr_code import or_plain, own_sides, plain_qr
+    pictures = {name: as_url(inp.get(port)) for name, port in (
+        ("picture", "image"), ("material", "material"), ("background", "background"))}
+    own = own_sides(node.fields, [port for port, value in inp.items() if value])
+    if option(node.fields, "look") == "plain" and not own:
+        return {"image": engine._media_ref(plain_qr(text_field(node, "text"), pictures["picture"],
+                                                    option(node.fields, "place"), **engine._local_opts()))}
     try:
         with engine.chromium_opts("QR code") as opts:
-            return {"image": engine._media_ref(draw_qr(node.fields, picture, **opts))}
+            made = draw_qr(node.fields, pictures, **opts)
     except NanoodleError as error:
-        raise or_plain(error) if error.code == "missing-tool" else error
+        raise or_plain(error) if error.code == "missing-tool" and not own else error
+    if made.get("note"):
+        engine.sent_changed(node, "qr-colors", made["note"])
+    return {"image": engine._media_ref(made["picture"])}
 
 
 def _run_sprite(engine, node, inp, on_cost):
@@ -1410,8 +1484,12 @@ def _run_trimvideo(engine, node, inp, on_cost):
 
 def _cut_sound(engine, node, cut, source):
     sound = sound_for([ntype for _out, _into, ntype in engine.takers(node.id)])
+
+    def on_reduced(rate):
+        engine.sent_changed(node, "sound-reduced",
+                            "this sound is too long to keep as it is, so it is in mono at %g kHz" % (rate / 1000))
     return {"audio": engine._media_ref(cut(as_url(source), node.fields.get("start"), node.fields.get("length"), sound,
-                                           **engine._local_opts()))}
+                                           on_reduced=on_reduced, **engine._local_opts()))}
 
 
 def _run_trim(engine, node, inp, on_cost):
@@ -1499,5 +1577,7 @@ _EXECUTORS = {
     "remix": audio_nodes.run_remix,
     "transcribe": audio_nodes.run_transcribe,
     "cleanvoice": audio_nodes.run_cleanvoice,
+    "splitsong": audio_nodes.run_splitsong,
+    "videosound": audio_nodes.run_videosound,
     "endpoint": _run_endpoint,
 }

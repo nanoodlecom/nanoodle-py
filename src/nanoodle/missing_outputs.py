@@ -2,6 +2,10 @@
 sends anything: without the input it would be paid for something else."""
 
 from .errors import NanoodleError
+from .graph import picture_number
+
+# The paid steps whose answer decides which of their outputs there are.
+_MAY_LACK = ("model3d", "splitsong", "videosound")
 
 
 def check_still_render(links, is_still, brings=lambda link: True):
@@ -18,20 +22,26 @@ def check_still_render(links, is_still, brings=lambda link: True):
                                 code="missing-input")
 
 
-def check_missing_files(links, finished, brings, lost, name_of):
-    """A paid step can finish without a file that is wired on: it was lost on the way, or a 3D model did not
-    return it. Another wire that fills the same port will do. ``finished(node id)`` is the node if it
-    finished, else None. ``lost(link)`` is the URL of a file that was lost, "" when it is not known, else None."""
+def check_missing_files(links, finished, brings, lost, made, name_of):
+    """A paid step can finish without a file that is wired on: it was lost on the way, a 3D model did not return it, or
+    there were fewer pictures. Another wire that fills the same port will do, but not for a picture: the wire says which
+    one is meant. ``finished(node id)`` is the node if it finished, else None. ``lost(link)`` is the URL of a file that
+    was lost, "" when it is not known, else None. ``made(node id)``: the number of pictures."""
     for link in links:
         node = finished(link.from_node)
-        if node is None or any(brings(other) for other in links if other.to_port == link.to_port):
+        if node is None or brings(link):
             continue
-        url = lost(link)
+        url, number = lost(link), picture_number(node.type, link.from_port)
+        if number and url is None:
+            raise NanoodleError("There is no picture %d: %s made %d. Wire another picture or remove the wire."
+                                % (number, name_of(node.id), made(node.id)), code="missing-input")
+        if any(brings(other) for other in links if other.to_port == link.to_port):
+            continue
         if url is not None:
             error = NanoodleError('the %s file of "%s" could not be downloaded, so this step was not run'
                                   % (link.from_port, name_of(node.id)), code="download")
             error.url = url
             raise error
-        if node.type == "model3d":
+        if node.type in _MAY_LACK:
             raise NanoodleError('"%s" did not return "%s" — change its settings, or remove that wire'
                                 % (name_of(node.id), link.from_port), code="missing-input")
