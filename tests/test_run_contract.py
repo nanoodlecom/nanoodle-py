@@ -269,6 +269,20 @@ class LimitsTest(RunCase):
                 self.assertEqual({n.code for n in error.result.nodes.values()}, {"timeout"})
                 self.assertIn("run timed out after 0.1s", str(error))
 
+    def test_a_step_that_notices_the_end_of_the_run_first_is_not_skipped(self):
+        cancel = threading.Event()
+
+        def answer(_prompt):
+            time.sleep(0.15)
+            cancel.set()
+            return chat(status=400)
+        self.http.answer = answer
+        for code, limit in (("timeout", {"timeout": 0.1}), ("cancelled", {"cancel": cancel})):
+            with self.subTest(code), mock.patch("nanoodle.scheduler.GraphRun._wait_seconds", return_value=None):
+                error = self.fail_graph([llm("a", onError="skip"), step("t", "text", text="done")], **limit)
+                self.assertEqual((error.code, error.result.nodes["a"].status), (code, "error"))
+            cancel.clear()
+
     def test_no_limit_and_no_work(self):
         self.assertEqual(self.run_graph([llm("a", prompt="x", timeoutMs=0)], timeout_ms=0)["a"], "x")
         self.http.bodies.clear()
