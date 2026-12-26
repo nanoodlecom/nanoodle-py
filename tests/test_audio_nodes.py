@@ -4,11 +4,13 @@ binary body with header cost)."""
 
 import json
 import unittest
+from unittest import mock
 
 from tests._util import FAST, MockedTest
 from tests.harness import binary_response
 
 from nanoodle import MediaRef, NanoodleError, RunError
+from nanoodle.linked_sound import split_song
 
 
 class TtsTest(MockedTest):
@@ -79,6 +81,15 @@ class TtsTest(MockedTest):
         self.assertIn("extraJson must be a JSON object", str(ctx.exception))
         self.assertEqual(ctx.exception.code, "invalid-setting")
         self.assertEqual(self.mock.requests, [])
+
+
+class SplitSongTest(unittest.TestCase):
+    def test_a_job_without_a_sound_that_can_be_opened_brings_none(self):
+        for first, files, made in ((None, [["x"], {"stem": "vocals"}, {"stem": "drums", "url": 5}], {}),
+                                   ("https://cdn/v.mp3", [None], {"vocals": "https://cdn/v.mp3"}),
+                                   (None, [{"stem": "bass", "url": "https://cdn/b.mp3"}], {"bass": "https://cdn/b.mp3"})):
+            with self.subTest(files=files), mock.patch("nanoodle.linked_sound.linked_seconds", return_value=9):
+                self.assertEqual(split_song(None, "https://cdn/s.mp3", lambda extra: (first, files)), made)
 
 
 class MusicPollTest(MockedTest):

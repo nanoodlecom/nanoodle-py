@@ -65,7 +65,7 @@ def split_song(engine, url, send):
     links = {part: next((file.get("url") for file in map(as_dict, files) if file.get("stem") == part), None)
              for part in SONG_PARTS}
     found = {part: link for part, link in links.items() if link and isinstance(link, str)}
-    return found or {"vocals": first}       # the job's own link is the voice
+    return found or ({"vocals": first} if first else {})    # the job's own link is the voice
 
 
 def video_sound(engine, node, url, send):

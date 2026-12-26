@@ -55,6 +55,8 @@ class WavTest(unittest.TestCase):
         with self.assertRaisesRegex(NanoodleError, r"\(9s\) is past the end of this clip, which is only 1\.0s") as ctx:
             wav.cut(tone(1, 8000, 1), 9, 1, 8000)
         self.assertEqual(ctx.exception.code, "media-failed")
+        with self.assertRaisesRegex(NanoodleError, "is past the end of this clip"):
+            wav.cut(tone(1, 8000, 1), 1e308, 1, 8000)
 
     def test_the_steps_that_take_a_sound_decide_its_quality(self):
         for takers, sound in (((), "full"), (("trim", "remix"), "full"), (("remix", "transcribe"), "full"),
