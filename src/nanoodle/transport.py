@@ -362,7 +362,8 @@ def follow_download(ask, url):
         error.url = url
         return error
 
-    here, address, public = web_address(url), url, not is_local_link(url)
+    here, public = web_address(url), not is_local_link(url)
+    address = here.href if here and origin_of(url) is None else url     # "https:/host/a.png" opens in a browser too
     for _ in range(DOWNLOAD_REDIRECTS + 1):
         resp = ask(address)
         location = resp.headers.get("location") if resp.status in (301, 302, 303, 307, 308) else None
@@ -504,7 +505,7 @@ def download_to_file(url, path, headers=None, timeout=None,
         raise ValueError("attempts must be positive")
     if sleep is None:
         sleep = time.sleep
-    if origin_of(url) is None:      # urllib would open a file: address
+    if web_address(url) is None:    # urllib would open a file: address
         raise NanoodleError("%s is not an http(s) address" % shown_url(url), code="download")
     dest_dir = os.path.dirname(os.path.abspath(path))
     fd, tmp_path = tempfile.mkstemp(dir=dest_dir, prefix=".nanoodle-dl-",
