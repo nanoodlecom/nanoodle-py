@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Optional, Union
 
 from .errors import NanoodleError
+from .web_address import web_address
 
 # NanoGPT's edge (Vercel) rejects request bodies over ~4.5 MB; media rides inline
 # as base64 data: URLs (there is no upload endpoint), so guard locally with a
@@ -173,8 +174,10 @@ def ext_for_mime(mime):
 
 
 def is_media_link(value):
-    """Whether text is a link to a file or the file itself."""
-    return re.match(r"(?:https?|data|blob):", value, re.I) is not None
+    """Whether text is a link to a file or the file itself. Text such as "http://" starts like a link and is none."""
+    if re.match(r"https?:", value, re.I):
+        return web_address(value) is not None
+    return re.match(r"(?:data|blob):", value, re.I) is not None
 
 
 def is_data_url(url):
@@ -297,6 +300,8 @@ def parse_data_url(url):
             data = base64.b64decode(payload + "==")     # it may be left out, and needless padding is ignored
         except (binascii.Error, ValueError) as e:
             raise NanoodleError("invalid base64 in data: URL (%s)" % e)
+        if not data and payload.strip():
+            raise NanoodleError("this file is damaged: its base64 text cannot be read", code="invalid-input")
     else:
         from urllib.parse import unquote_to_bytes   # a percent sign that starts no escape stands for itself
         data = unquote_to_bytes(payload)

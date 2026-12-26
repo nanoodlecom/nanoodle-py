@@ -525,6 +525,7 @@ This is the only list. Anything else that differs is a bug.
 | A saved file in the report | path | `{"url", "mime", "file"}` | path |
 | A result in `outputs` that cannot be saved | `null` | the same object, with `file` and `mime` as `null` | `null` |
 | `--json` without `--out` | saves to `./noodle-out` | saves nothing and gives the file in `url` | saves to `./noodle-out` |
+| Stderr with `--json` | no progress | no progress | the id of each video job once it is submitted, so that a paid job can be found when the program is killed |
 | Extra keys in the report | `nodeType` in the error about a step type that it does not know | `node_id` and `payment_id` beside `nodeId` and `paymentId` | — |
 | `outputs` of a refused run | empty | every key with `null` | empty |
 | `--timeout N` | milliseconds, the same as `--timeout-ms` | seconds. `0` starts no work | not there. Use `--timeout-ms` |

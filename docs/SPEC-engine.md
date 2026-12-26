@@ -173,7 +173,7 @@ The price of an answer is the first of these that is a finite number of zero or 
 5. `cost` in the body, when it is zero
 6. the headers `x-cost`, `x-nano-cost`, and `x-nanogpt-pricing` (an object as JSON text)
 
-`remainingBalance` is the last balance that the provider reported. A price or balance that is not a finite number counts as missing.
+`remainingBalance` is the last balance that the provider reported, in an answer that came through or in a refusal that names a price. A price or balance that is not a finite number counts as missing.
 
 ## Requests
 
@@ -298,7 +298,7 @@ A result can be paid for and finished, and its link can still lead nowhere. What
 - A finished result at one of the provider's content paths is fetched with the key: `/api/generate-video/content`, `/api/images/content`, `/v1/audio/content` and `/v1/media/content`. If it leads to a file host, that link is the result, and the key does not go there.
 - A link of the provider whose path ends in `/content`, with a `sig` and a time in `expires` (seconds since 1970) that is still ahead, is a finished file that opens by itself. It is the result as it stands, also when a redirect leads to it: it is not fetched to find out, and never with the key. Paths with `/images/` in them are excepted.
 - Other API addresses in an answer are never fetched. The step fails with `download`.
-- Hosted files in your graph are fetched without the key.
+- Hosted files in your graph are fetched without the key, except those at the content paths of the provider, which open only with it. Such a link counts only when you put it into an input step yourself.
 - A download follows up to 20 redirects, to other hosts too. When it starts at a public host and leads to one of [your own computer or network](#links-to-this-computer-or-its-network), it stops there with `download`, and that host is not asked. At the 21st redirect it is `download` too. The same address may come more than once. A link that starts at your own computer or network may lead anywhere. In a browser the browser follows the redirects.
 
 ### Size
