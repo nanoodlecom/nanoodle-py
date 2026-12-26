@@ -11,19 +11,17 @@ they belong in the Authorization field.
 
 import json
 import re
-from urllib.parse import quote, urljoin
 
 from .errors import NanoodleError
 from .fields import indented_json, is_blank
 from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type, sniff_mime
 from .steps import api_message, as_dict, first_text
-from .transport import origin_of, same_origin
+from .transport import same_origin
 from .unset import _JS_SPACE, js_string, js_trim
 from .web_address import web_address
 
 ENDPOINT_DEF_URL = "http://127.0.0.1:8787/v1/chat/completions"
 ENDPOINT_MODES = ("chat", "image", "video", "audio", "json")
-_URL_SAFE = "%/?[]@!$&'()*+,;=:-._~|"
 _ENDPOINT_MEDIA_PORTS = ("image", "video", "audio")
 
 
@@ -116,9 +114,10 @@ def _is_path(s):
 
 def _join_path(base, path):
     """A wired path on the authored host, as a browser reads it: dots are resolved, "#" is no
-    fragment. One slash starts it: after two, a browser would read another host."""
-    path = "/" + _said(path).lstrip("/")
-    return urljoin(_said(base), quote(path, safe=_URL_SAFE))
+    fragment. One slash starts it: after two, a browser would read another host. None without a host."""
+    host = web_address(_said(base))
+    path = re.sub("[\x00-\x1f#]", lambda found: "%%%02X" % ord(found[0]), _said(path).lstrip("/\\"))
+    return host and web_address("/" + path, host).href
 
 
 def _without_note(text):
@@ -178,11 +177,9 @@ def endpoint_resolve_target(node, inp):
     path = parsed_url.get("path") or parsed_mode.get("path")
     if path and not parsed_url.get("url"):
         base = parsed_field.get("url") or _said(field_url)
-        if base and not _is_path(base):
-            try:
-                parsed_url = {"mode": parsed_url.get("mode"), "url": _join_path(base, path)}
-            except ValueError:
-                pass
+        joined = _join_path(base, path)
+        if joined:
+            parsed_url = {"mode": parsed_url.get("mode"), "url": joined}
     url = parsed_url.get("url") or _said(url_raw)
     if parsed_url.get("url") and parsed_url.get("mode"):
         mode = parsed_url["mode"]
@@ -413,13 +410,12 @@ _PARSERS = {"chat": _parse_chat, "image": _parse_image, "video": _parse_video, "
 def endpoint_parse_response(mode, resp, engine, address):
     """The step's output. ``address`` is the endpoint's own, which its relative links belong to."""
     def media(link):
-        try:
-            url = link if is_data_url(link) else urljoin(address, link.strip())
-        except ValueError:
-            url = None
-        if url is None or (not is_data_url(url) and origin_of(url) is None):
-            raise NanoodleError("the endpoint answered with a link that is not http(s)", code="download")
-        return engine._media_ref(url)
+        if not is_data_url(link):
+            found = web_address(link, web_address(address))
+            if found is None:
+                raise NanoodleError("the endpoint answered with a link that is not http(s)", code="download")
+            link = link if re.match("https?:", link, re.I) else found.href
+        return engine._media_ref(link)
 
     ct = resp.header("content-type") or ""
     mime = media_type(ct)
