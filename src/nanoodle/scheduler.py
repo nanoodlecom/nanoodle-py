@@ -13,17 +13,17 @@ import threading
 import time
 from concurrent.futures import Future, wait
 
-from .branches import plan_branches
+from .branches import answers_yes_no, is_run_if, plan_branches
 from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
 from .fields import number_of, wired_text
-from .graph import (MAKER_TYPES, NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire, picture_number,
-                    wired_frames_floor)
+from .graph import MAKER_TYPES, NODE_TYPES, Node, display_name, is_field_wire, picture_number, wired_frames_floor
+from .input_wires import competing_input_issues
 from .inputs import stored_field, takes_text, wired_field
 from .iodef import derive_outputs
 from .missing_outputs import check_missing_files, check_still_render
-from .model3d_request import move_views
+from .model3d_request import is_mesh_link, move_views
 from .picture_sets import picture_out
 from .planned_settings import stored_settings
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
@@ -32,7 +32,7 @@ from .result import NodeRun, RunResult, main_port
 from .setting_kit import setting_kit
 from .setting_ports import is_setting_port
 from .steps import model_of
-from .unset import folded
+from .unset import folded, js_trim
 from .wired_media import WiredMedia
 from .wired_model import fit_wired_model
 from .wired_settings import fill_wired_settings
@@ -208,8 +208,7 @@ class GraphRun(object):
         if parts is not None:
             self.engine.parts = parts
         self.engine.set_run_deadline(self.deadline, timeout)
-        self.engine.takers = lambda nid: [(link.from_port, link.to_port, graph.node(link.to_node).type)
-                                          for link in wires.outbound(nid)]
+        self.engine.takers = lambda nid: [(link, graph.node(link.to_node)) for link in wires.outbound(nid)]
         self.engine.cuts = lambda nid: {link.to_port for link in wires.inbound(nid)
                                         if graph.node(link.from_node).type in ("trim", "extractaudio")}
         self.stopped = None       # the error that ended the run early, for every open step
@@ -220,7 +219,7 @@ class GraphRun(object):
                 self.runs[nid] = NodeRun()
                 self.runs[nid].status = "skipped"
         self.position = {nid: i for i, nid in enumerate(order)}
-        self.waiting_for = {nid: len(wires.inbound(nid)) for nid in order}
+        self.waiting_for = {nid: len(wires.arriving(nid)) for nid in order}
         self.branches = plan_branches(graph, order, wires)
         self.media = WiredMedia(self.engine, graph, order, wires, self.runs)
         self.engine.foreign = self.media.foreign
@@ -383,36 +382,39 @@ class GraphRun(object):
     def _consider(self, nid):
         """Everything ``nid`` depends on has settled: skip it, fail it, or make it startable."""
         runs = self.runs
-        inbound = self.wires.inbound(nid)
+        active = self.wires.arriving(nid)
         if self.branches:
-            inbound = self.branches.active_links(nid, lambda d: runs[d].out if runs[d].status == "done" else None)
-            if inbound is None:
-                self._skip(nid, "branch")
+            # A step that failed and was skipped for it has given nothing, so it opens no "run only if".
+            active = self.branches.active_links(
+                nid, lambda d: runs[d].out if runs[d].status == "done" or runs[d].skip_reason == "error" else None,
+                self._value)
+            if active is None:
+                self._skip(nid, "branch", **({"by_run_if": True} if self.branches.by_run_if(nid) else {}))
                 return
+        inbound = [link for link in active if not is_run_if(link)]
         # The first cause in wire order names the reason, whatever finished first.
-        sources = [runs[link.from_node] for link in inbound]
-        failed = next((link for link, run in zip(inbound, sources) if run.status == "error"), None)
+        failed = next((link for link in active if runs[link.from_node].status == "error"), None)
         if failed is not None:   # a real failure upstream wins over a gate (the browser agrees)
             self._fail(nid, NanoodleError("upstream failed: " + self._name(failed.from_node),
                                           code="upstream-failed"))
             return
-        if inbound and all(run.skip_reason == "error" for run in sources):
+        if inbound and all(runs[link.from_node].skip_reason == "error" for link in inbound):
             names = dict.fromkeys(self._name(link.from_node) for link in inbound)
             self._fail(nid, NanoodleError("all inputs were skipped after failing: " + ", ".join(names),
                                           code="inputs-skipped"))
             return
-        gate = next((run.gated_by or link.from_node for link, run in zip(inbound, sources)
-                     if run.status == "gated" or run.gated_by), None)
+        gate = next((runs[link.from_node].gated_by or link.from_node for link in active
+                     if runs[link.from_node].status == "gated" or runs[link.from_node].gated_by), None)
         if gate is not None:
-            self._skip(nid, "gated", gate)
+            self._skip(nid, "gated", gated_by=gate)
             return
-        unanswered = self._unanswered(inbound)
+        unanswered = self._unanswered(active)
         if unanswered and not any(map(self._carries, self.wires.outbound(unanswered.from_node))):
             self._fail(nid, NanoodleError(
                 "%s returned no %s, which this step is wired to — wire the output that it did return, or change its "
                 "mode" % (self._name(unanswered.from_node), unanswered.from_port), code="missing-input"))
             return
-        if unanswered or any(link.from_node in self.off_route for link in inbound):
+        if unanswered or any(link.from_node in self.off_route for link in active):
             self.off_route.add(nid)
             self._skip(nid, "branch")
             return
@@ -431,13 +433,14 @@ class GraphRun(object):
         def finished(nid):
             return self.graph.node(nid) if self.runs[nid].status == "done" else None
 
-        def is_still(nid):
-            return self.graph.node(nid).type == "render3d" and bool((self.runs[nid].out or {}).get("image"))
+        def still_of(nid):
+            out = self.runs[nid].out or {}
+            return self.graph.node(nid).type if out.get("image") is not None and out.get("video") is None else None
 
         def made(nid):
             return len(self.runs[nid].out.get("images") or (None,)) + self.engine.lost_pictures(nid)
         check_missing_files(inbound, finished, self._carries, self.engine.lost_file, made, self._name)
-        check_still_render(inbound, is_still, self._carries)
+        check_still_render(inbound, still_of, self._carries)
         issues = competing_input_issues(carrying)
         if issues:
             raise NanoodleError(issues[0], code="competing-input-wires")
@@ -512,23 +515,21 @@ class GraphRun(object):
         self.failures[nid] = {name: value for name in ("url", "payment_id")
                               if (value := getattr(error, name, None)) is not None}
         report = {"error": run.error, "code": run.code}
-        # A route decider that failed chose nothing, so its branches cannot go on.
-        decides = node.type == "decide" and node.fields.get("branch") is True
-        if node.fields.get("onError") == "skip" and not decides and not self._is_over():
+        # A yes or no that failed chose nothing, so its branches cannot go on.
+        if node.fields.get("onError") == "skip" and not answers_yes_no(node) and not self._is_over():
             run.out = {}
             run.skip_reason = "error"
             self._settle(nid, "skipped", {"type": "node-skipped", "reason": "error", **report})
         else:
             self._settle(nid, "error", {"type": "node-error", **report})
 
-    def _skip(self, nid, reason, gate=None):
+    def _skip(self, nid, reason, gated_by=None, **why):
         run = self.runs[nid]
         run.skip_reason = reason
-        event = {"type": "node-skipped", "reason": reason}
-        if gate is not None:
-            run.gated_by = event["gated_by"] = gate
-            next(g for g in self.gated if g["node_id"] == gate)["skipped"].append(nid)
-        self._settle(nid, "skipped", event)
+        if gated_by is not None:
+            run.gated_by = why["gated_by"] = gated_by
+            next(g for g in self.gated if g["node_id"] == gated_by)["skipped"].append(nid)
+        self._settle(nid, "skipped", {"type": "node-skipped", "reason": reason, **why})
 
     def _settle(self, nid, status, event):
         """The one way a step ends: exactly one final event, then its dependents may go."""
@@ -580,16 +581,19 @@ class GraphRun(object):
         return ready, not_sent
 
     def _fills_field(self, node, link):
-        return is_field_wire(node, link, self.graph.node(link.from_node))
+        return (is_field_wire(node, link, self.graph.node(link.from_node))
+                and not is_mesh_link(node, link, lambda: self._value(link)))
 
     def _inputs(self, ready, node, links):
         """What the wires bring to the ports of ``ready``, which is ``node`` with the values of its wires."""
         brought, inputs = {link.to_port: link.from_node for link in links}, {}
         for link in links:
             port, value = link.to_port, self._value(link)
-            if not self._fills_field(node, link):
-                inputs[port] = (wired_text(value) if takes_text(node, port)
-                                else self.media.bring(node, port, link.from_node, value))
+            if takes_text(node, port) and not self._fills_field(node, link):
+                inputs[port] = wired_text(value)
+            elif not self._fills_field(node, link):
+                inputs[port] = self.media.bring(node, port, link.from_node,
+                                                js_trim(value) if is_mesh_link(node, link, lambda: value) else value)
         if node.type == "model3d" and "model" in brought:
             inputs = move_views(inputs, model_of(node), model_of(ready), self.catalog)
         inputs = self.media.linked_sound(ready, inputs, brought.get("url"))

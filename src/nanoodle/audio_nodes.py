@@ -22,7 +22,7 @@ from .speech_parts import speak_in_parts, texts_to_speak
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, job_status, model_of, prompt_of, text_field
 from .transcript import output_of, transcript_fields, transcript_job, transcript_source, transcript_text
 from .transport import encode_multipart
-from .unset import js_parse_float, js_string, js_trim
+from .unset import js_parse_float, js_string, js_trim, js_truthy
 from .voice_sample import with_voice_sample
 
 AUDIO_ENDPOINT = "/api/v1/audio/speech"
@@ -78,20 +78,24 @@ def audio_params(engine, node):
     return {k: v for k, v in body.items() if k not in dropped}
 
 
+def opens_track(node, row):
+    """Does the model of a Remix step open the track itself, so that only a link will do?"""
+    return js_truthy(as_dict(supported(row)).get("audio_url")) or model_of(node).lower() in AUDIO_URL_MODELS
+
+
+def typed_track(node):
+    """The link to a track in the advanced parameters, or None. It wins over the wire."""
+    typed = extra_json(node).get("audio_url")
+    return typed if is_scalar(typed) and not is_blank(typed) else None
+
+
 def remix_track(node, source, row):
-    """The source track of a Remix step under the name that its model reads. Most read ``audio``. A row that lists
-    audio_url takes only a link there. An audio_url in the advanced parameters wins over the wire."""
-    listed, hosted = bool(as_dict(supported(row)).get("audio_url")), origin_of(source) is not None
-    if listed or model_of(node).lower() in AUDIO_URL_MODELS:
-        typed = extra_json(node).get("audio_url")
-        if is_scalar(typed) and not is_blank(typed):
-            return {"audio_url": typed}
-        if hosted:
-            return {"audio_url": source}
-        if listed:
-            raise NanoodleError("this model needs a hosted track, and this one is a file — wire a track from a Music "
-                                "step or a public link, or pick another model", code="unsupported-model-input")
-    if not hosted and len(source) > MEDIA_INLINE_MAX:
+    """The source track of a Remix step under the name that its model reads: ``audio_url`` for a link, else mostly
+    ``audio``."""
+    if opens_track(node, row):
+        typed = typed_track(node)
+        return {"audio_url": source if typed is None else typed}
+    if origin_of(source) is None and len(source) > MEDIA_INLINE_MAX:
         raise NanoodleError("source audio is too large to inline (~4 MB send limit) — " + MAKE_SMALLER["audio"],
                             code="body-too-large")
     return {"audio": source}

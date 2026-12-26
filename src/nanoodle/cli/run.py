@@ -92,7 +92,7 @@ def _skipped(event):
     if event["reason"] == "gated":
         return "skipped — gate %s said no" % event["gated_by"]
     if event["reason"] == "branch":
-        return "skipped — its branch was not chosen"
+        return "skipped — %s" % ("“run only if” said no" if event.get("by_run_if") else "its branch was not chosen")
     return "skipped after failing — %s" % event["error"]
 
 
@@ -169,7 +169,8 @@ def _text_report(wf, result, saved):
                 if path:
                     lines.append("%s_frame%d: %s" % (key, number, path))
         elif value is not None:
-            lines.append("%s:\n%s" % (key, value))
+            side = " " + result.nodes[output.node_id].out["decision"]["branch"] if output.type == "compare" else ""
+            lines.append("%s%s:\n%s" % (key, side, value))
         elif folded(key) in result._gated_outputs:
             lines.append("%s: (skipped — the gate %r answered no)" % (key, result._gated_outputs[folded(key)]))
         else:

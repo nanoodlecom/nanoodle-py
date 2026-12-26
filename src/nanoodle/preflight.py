@@ -12,34 +12,39 @@ from contextlib import contextmanager
 from functools import partial
 from typing import NamedTuple
 
-from .branches import plan_branches, potentially_skipped_nodes
+from .branches import is_answer, is_run_if, plan_branches
 from .catalog import MODEL_KINDS
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
 from .fitted_sound import Held, check_held, held_too_large
-from .graph import (NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, classify_inbound, display_name, field_wires,
-                    is_field_wire, locked_node, optional_node, picture_number, topo_order,
-                    unconditional_competing_input_issues, wire_problem)
-from .inputs import input_value, setting_value, stored_field, tidy_fields, wired_field
+from .graph import (NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, display_name, field_wires, locked_node,
+                    optional_node, picture_number, topo_order, wire_problem)
+from .input_wires import conditional_nodes, unconditional_competing_input_issues
+from .inputs import input_value, setting_value, stored_field, takes_text, tidy_fields, wired_field
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .known_picture import known_picture
+from .link_only import sure_links
 from .long_recording import limits_matter
 from .media import MEDIA_INLINE_MAX, as_url, is_data_url, is_svg_url
-from .missing_outputs import check_still_render
-from .model3d_request import move_views
+from .missing_outputs import check_still_render, is_still_render
+from .model3d_request import is_mesh_link, move_views
 from .models import SVG_MODELS
+from .own_links import LINKED_SOUND_STEPS, check_written_link
 from .picture_sets import Settled, check_pictures_planned, counts_pictures, planned_list
 from .planned_settings import (UNKNOWN, brought_to, known_texts, lacks_list, planned_model, planned_settings,
-                               refuse_unread)
+                               refuse_answers, refuse_unread)
 from .prompt_caps import SHORTEST_SPEECH, utf16_len
 from .qr_code import or_plain, own_sides
 from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
                            portrait_room, sound_too_long)
+from .run_only_if import opens_run_if
+from .speech_parts import texts_to_speak
 from .steps import model_of, text_field
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
+from .web_address import is_local_link
 
 
 # Words with a time, such as 0:12, may all start after the film ends.
@@ -101,8 +106,8 @@ def _has_to_fit(graph, spec, wires):
     the steps above."""
     outbound, ports = wires.outbound(spec.node_id), _CHECKED_LATER.get(graph.node(spec.node_id).type, {})
     return not outbound or not all(
-        link.from_port == spec.field
-        and graph.node(link.to_node).type in ports.get(re.sub("[0-9]+$", "", link.to_port), ())
+        is_run_if(link) or (link.from_port == spec.field and graph.node(link.to_node).type in ports.get(
+            re.sub("[0-9]+$", "", link.to_port), ()))
         for link in outbound)
 
 
@@ -150,7 +155,7 @@ def _apply_settings(graph, resolver, settings):
 
 def apply_defaults(graph, specs, supplied):
     """Fill empty inputs with their defaults (play.html run() applies it.def — e.g. the
-    llm default system prompt), then refuse the run if a required one is still empty."""
+    llm default system prompt). Returns the required ones that are still empty."""
     missing = []
     for spec in specs:
         node = graph.node(spec.node_id)
@@ -169,13 +174,17 @@ def apply_defaults(graph, specs, supplied):
         if saved:
             fields[spec.field] = spec.default
         elif not spec.optional:
-            missing.append((spec, node))
+            missing.append(spec)
+    return missing
+
+
+def _refuse_missing(graph, missing):
+    """Refuse the run when one of these input specs has no value."""
     if missing:
-        node = missing[0][1]
-        raise NanoodleError("missing required input%s: %s"
-                            % ("s" if len(missing) > 1 else "",
-                               ", ".join("%s (%s.%s)" % (spec.key, spec.node_id, spec.field) for spec, _ in missing)),
-                            code="missing-input", node_id=node.id, node_name=display_name(node))
+        node = graph.node(missing[0].node_id)
+        raise NanoodleError("missing required input%s: %s" % ("s" if len(missing) > 1 else "", ", ".join(
+            "%s (%s.%s)" % (spec.key, spec.node_id, spec.field) for spec in missing)),
+            code="missing-input", node_id=node.id, node_name=display_name(node))
 
 
 def _check_locked_inputs(node, wired):
@@ -188,31 +197,10 @@ def _check_locked_inputs(node, wired):
             raise NanoodleError("%s is empty" % label, code="missing-input")
 
 
-def certain_steps(graph, wires):
-    """The steps that will run unless an earlier one fails, and whose failure ends the run, in file order."""
-    may_skip = potentially_skipped_nodes(graph, wires.links)
-    return [node for node in graph.nodes.values()
-            if node.id not in may_skip and node.fields.get("onError") != "skip"]
-
-
-# Steps whose sound or video is always a new file, made here, and no public link.
-_MAKES_FILE = frozenset(("trim", "extractaudio", "mixaudio", "soundtrack", "combine", "vlettering", "depthshift",
-                         "render3d", "sprite-stack-render", "videosound"))
-_NEW_FILE = {"audio": "data:audio/wav,", "video": "data:video/mp4,"}
-
-
-def _is_saved(url):
-    """Is this a file that the graph holds, and none that is still to be made?"""
-    return is_data_url(url) and url not in _NEW_FILE.values()
-
-
 def _held_media(graph, wires, source, port=None):
     """What a wire to ``port`` will bring, when that is known now: the clip or picture an upload step
-    already holds, the list a Text step holds for a video step, or that a sound or a video is a file and no link.
-    None when only the run can tell."""
+    already holds, or the list a Text step holds for a video step. None when only the run can tell."""
     node = graph.node(source[0])
-    if node.type in _MAKES_FILE:
-        return _NEW_FILE.get(source[1])
     if source[1] == "text":     # words, no file
         field = "text" if node.type == "text" and port in JSON_PORTS else None
     else:
@@ -226,18 +214,6 @@ def _brings_nothing(graph, wires, source):
     return bool(field) and not wires.fed(source[0], field) and is_blank(graph.node(source[0]).fields.get(field))
 
 
-def _known_lists(graph, wires, node, settled, catalog):
-    """The ports that a list of pictures is wired to -> how many it will bring, 0 as long as nobody knows. ``settled``
-    as for check_pictures_planned."""
-    lists = {}
-    for link in wires.inbound(node.id):
-        # Two sides of a Decide can share the port: then one that nobody knows leaves it open.
-        if link.from_port == "images" and lists.get(link.to_port) != 0 and not is_field_wire(
-                node, link, graph.node(link.from_node)):
-            lists[link.to_port] = planned_list(settled[link.from_node], catalog)
-    return lists
-
-
 class PlannedStep(NamedTuple):
     """What is known of a step before the run."""
 
@@ -247,6 +223,7 @@ class PlannedStep(NamedTuple):
     later: set          # the fields that only the run can tell
     media: dict         # port -> what will arrive there, None when only the run can tell
     svg: dict           # port -> _svg_from
+    lists: dict         # port that a list of pictures is wired to -> how many, 0 as long as nobody knows
     spoken: str         # the text of a Speech step, as far as it is known
     taken: set          # the outputs that lead to another step
     held: Held | None   # what is too large for its request, unless a smaller copy of its sound can go out
@@ -273,18 +250,34 @@ def _brought_fields(node, links, text_of):
 
 
 class _Planner(object):
-    def __init__(self, graph, wires, catalog, is_last):
+    def __init__(self, graph, order, wires, catalog, is_last, base_url):
         self.graph, self.wires, self.catalog, self.is_last = graph, wires, catalog, is_last
         self.text_of = known_texts(graph, wires)
+        # Texts that bring a 3D file and no name of a model.
+        self._mesh_links = {link for link in wires.links
+                            if is_mesh_link(graph.node(link.to_node), link, partial(self.text_of, link))}
+        self._opens_all = is_local_link(base_url)       # then the provider can open the links of the user's network
+        self._link_at = sure_links(graph, order, self._bringing, wires.fed,
+                                   lambda link: not self._opens_all and is_local_link(link), self._is_joined)
+        self.settled = {node.id: Settled(node, self._pending(node)) for node in graph.nodes.values()}
 
     def _fills(self, node):
-        return field_wires(self.graph, node, self.wires.inbound(node.id))
+        return [link for link in field_wires(self.graph, node, self.wires.inbound(node.id))
+                if link not in self._mesh_links]
+
+    def _pending(self, node):
+        return {link.to_port for link in self._fills(node)}
 
     def _model(self, node):
         return planned_model(node, self._fills(node), self.text_of)
 
-    def _is_blank(self, link):
-        return _brings_nothing(self.graph, self.wires, (link.from_node, link.from_port))
+    def _brings(self, link):
+        """Does this wire bring something? Not from an optional input that was left empty."""
+        return not _brings_nothing(self.graph, self.wires, (link.from_node, link.from_port)) and (
+            self.text_of(link) is not None)
+
+    def _bringing(self, nid):
+        return list(filter(self._brings, self.wires.inbound(nid)))
 
     def _spoken(self, node):
         """The text of a Speech step, or "" while only the run can tell. A blank optional input leaves the step's own."""
@@ -302,13 +295,18 @@ class _Planner(object):
         model, sounds = self._model(node), (
             _held_media(self.graph, self.wires, (link.from_node, link.from_port))
             for link in self.wires.inbound(node.id) if link.to_port == "audio")
-        heard = next(filter(_is_saved, sounds), "")
+        heard = next(filter(is_data_url, sounds), "")
         return bool(heard) and limits_matter("" if model is UNKNOWN else model, len(heard) * 3 / 4)
 
+    def _is_joined(self, node):
+        """Does this Speech step join the sounds of a text that it has to cut?"""
+        model = self._model(node) if node.type == "tts" else UNKNOWN
+        return model is not UNKNOWN and len(texts_to_speak(
+            Node(node.id, node.type, {"model": model}), self._spoken(node), self.catalog)) > 1
+
     def lacks_list(self, node):
-        links = [link for link in self.wires.inbound(node.id) if not self._is_blank(link)]
         counts = counts_pictures(node, self.wires.outbound(node.id)) or self._is_long(node)
-        return lacks_list(node.type, self._model(node), links, self.catalog, counts)
+        return lacks_list(node.type, self._model(node), self._bringing(node.id), self.catalog, counts)
 
     def missing(self):
         """The kinds of the lists that some step waits for."""
@@ -316,20 +314,20 @@ class _Planner(object):
                                   if self.lacks_list(node)))
 
     def _brings_text(self, link):
-        """Is this wire sure to bring one? A Decide can pass on nothing but its answer, an optional text can be
-        blank, and an endpoint can return something else."""
+        """Is this wire sure to bring one? A Decide or Compare can pass on nothing but its answer, an optional text can
+        be blank, and an endpoint can return something else."""
         source, text = self.graph.node(link.from_node), self.text_of(link)
         if text is not UNKNOWN:
             return text is not None
-        return (source.type not in ("decide", "endpoint") and not optional_node(source)
+        return (source.type not in ("decide", "compare", "endpoint") and not optional_node(source)
                 and source.fields.get("onError") != "skip")
 
     def _fields(self, node):
         """(the fields of a step as they will run, the names of those that only the run can tell)."""
         fills, model, unlisted = self._fills(node), self._model(node), self.lacks_list(node)
-        # The editor looks this far ahead for a film, which may stand behind steps that cost money. The other two are
+        # The editor looks this far ahead for a film, which may stand behind steps that cost money. The others are
         # free, and what they cannot do is certain.
-        ahead = node.type in ("vlettering", "dupload", "split")
+        ahead = node.type in ("vlettering", "dupload", "split", "compare")
         brought = _brought_fields(node, fills, self.text_of) if ahead else {}
         fields, known = node.fields, set()
         if unlisted and self.is_last:
@@ -337,60 +335,120 @@ class _Planner(object):
         waits = unlisted and not self.is_last
         if model is not UNKNOWN and not waits:
             fields, known = planned_settings(node, model, fills, self.text_of, self.catalog)
-        later = {link.to_port for link in fills} - brought.keys() - known
+        later = {port for port in self._pending(node) - brought.keys() - known
+                 if brought_to(port, fills, self.text_of) is not None}
         # The list is asked for next, and then all this is checked again.
         return {**fields, **brought}, later | {"model"} if waits else later
 
-    def step(self, node):
-        graph, wires, inbound = self.graph, self.wires, self.wires.inbound(node.id)
-        sources, _wired = classify_inbound(node, inbound, graph.node)
-        svg = {port: held for port, source in sources.items() if (held := _svg_from(graph, wires, source))}
-        if node.type == "split":
-            texts = {link.to_port: self.text_of(link) for link in inbound if link.to_port in sources}
-            media = {port: None if text is UNKNOWN else text or "" for port, text in texts.items()}
-        else:
-            media = {port: _held_media(graph, wires, source, port) for port, source in sources.items()}
+    def settle(self, node):
+        """Fill in what is sure to be wired into the settings of a step. All steps go first: what one of them needs can
+        depend on what another one makes."""
         fields, later = self._fields(node)
-        ready = Node(node.id, node.type, fields, node.name)
-        filled = {port: not _brings_nothing(graph, wires, source) for port, source in sources.items()}
+        self.settled[node.id] = Settled(Node(node.id, node.type, fields, node.name), later)
+
+    def refuse_answers(self, node):
+        """Refuse a yes or no that goes into a switch, also for a step that may not run."""
+        answers = [link for link in self.wires.inbound(node.id) if is_answer(link, self.graph.node(link.from_node))]
+        model = self._model(node) if answers else UNKNOWN
+        if model is not UNKNOWN:
+            refuse_answers(node, model, answers, self.catalog)
+
+    def link_to(self, node):
+        """What kind of link its ports get: a function of a port, for check_step."""
+        return partial(self._link_at, node.id)
+
+    def still_of(self, nid):
+        """The type of a step that is sure to make a picture and no video, else None."""
+        is_still = is_still_render(nid, self.graph, self._bringing, self.wires.fed)
+        return self.graph.node(nid).type if is_still else None
+
+    def _written_to(self, port, links):
+        """What a text is sure to bring to this port, by itself or through an input step."""
+        def text_of(link):
+            source = self.graph.node(link.from_node)
+            field = UPLOAD_FIELDS.get(source.type)
+            if field and self.wires.fed(source.id, field):
+                return brought_to(field, self._fills(source), self.text_of)
+            return self.text_of(link)
+        text = brought_to(port, links, text_of)
+        return None if text is UNKNOWN else text
+
+    def _check_written_links(self, node, ports, links):
+        """Refuse a link to the user's own network that a text brings to a step at the provider. ``ports``: its inputs
+        that get something. ``links``: the wires into its inputs."""
+        steps = self.graph.nodes.values()
+        if self._opens_all or not node.spec().get("network"):
+            return
+        for port in dict.fromkeys(link.to_port for link in links):
+            if not takes_text(node, port):
+                check_written_link(self._written_to(port, links), steps)
+        stands_in = LINKED_SOUND_STEPS.get(node.type) if not ports else None
+        sound = self._written_to("url", self._fills(node)) if stands_in else None
+        if sound and stands_in.match(sound):
+            check_written_link(sound, steps)
+
+    def _lists(self, links):
+        lists = {}
+        for link in links:
+            # Two sides of a Decide can share the port: then one that nobody knows leaves it open.
+            if link.from_port == "images" and lists.get(link.to_port) != 0:
+                lists[link.to_port] = planned_list(self.settled[link.from_node], self.catalog)
+        return lists
+
+    def step(self, node):
+        """What is known of a step, once the settings of all of them are."""
+        graph, wires, (ready, later) = self.graph, self.wires, self.settled[node.id]
+        fills = self._fills(node)
+        links = [link for link in wires.inbound(node.id) if link not in fills]
+        sources = {link.to_port: link for link in links}
+        svg, media = {}, {}
+        for port, link in sources.items():
+            source = (link.from_node, link.from_port)
+            held = _svg_from(graph, wires, source)
+            if held:
+                svg[port] = held
+            if node.type in ("split", "compare"):
+                text = self.text_of(link)
+                media[port] = None if text is UNKNOWN else text or ""
+            else:
+                media[port] = _held_media(graph, wires, source, port)
+        filled = {port: self._brings(link) for port, link in sources.items()}
         if node.type == "model3d":      # the ports show the sides of the saved model
             filled = move_views(filled, model_of(node), model_of(ready), self.catalog)
         ports = [port for port, is_filled in filled.items() if is_filled]
-        return PlannedStep(ready, ports, filled.keys() - ports, later, media, svg, self._spoken(node),
-                           {link.from_port for link in wires.outbound(node.id)},
-                           None if later & {"model", "extraJson"} else held_too_large(
-                               ready, {port: url for port, url in media.items() if _is_saved(url)}, self.catalog))
+        self._check_written_links(node, ports, links)
+        return PlannedStep(
+            ready, ports, filled.keys() - ports, later, media, svg, self._lists(links), self._spoken(node),
+            {link.from_port for link in wires.outbound(node.id)},
+            None if later & {"model", "extraJson"} else held_too_large(ready, media, self.catalog))
 
 
 def check_steps(planner, steps):
     """Refuse what is certain to fail: no model, no media, too few options, too large a clip. A PlannedStep for each
     of the ``steps``."""
-    graph, wires, catalog, planned = planner.graph, planner.wires, planner.catalog, []
-    # The settings of all steps first: what one step needs can depend on what another one makes.
+    graph, wires, planned = planner.graph, planner.wires, []
+    for node in graph.nodes.values():
+        with blamed(node):
+            planner.refuse_answers(node)
     for node in steps:
         with blamed(node):
-            planned.append(planner.step(node))
-    settled = {node.id: Settled(node, {link.to_port for link in field_wires(graph, node, wires.inbound(node.id))})
-               for node in graph.nodes.values()}
-    settled.update((step.node.id, Settled(step.node, step.later)) for step in planned)
-
-    def is_still(nid):
-        node = graph.node(nid)
-        return node.type == "render3d" and not wires.fed(nid, "mode") and node.fields.get("mode") != "video"
-
-    for step in planned:
-        node = step.node
-        picture = (known_picture(node.id, settled, wires, partial(_held_media, graph, wires))
+            planner.settle(node)
+    for node in steps:
+        picture = (known_picture(node.id, planner.settled, wires, partial(_held_media, graph, wires))
                    if node.type in ("mask", "qr") else None)
         with blamed(node):
-            check_step(node, step.ports, step.later, catalog, step.media, step.blank,
-                       _known_lists(graph, wires, node, settled, catalog), picture, "text" in step.taken, step.spoken)
-            check_still_render(wires.inbound(node.id), is_still)
-            _check_locked_inputs(node, {*step.ports, *step.blank, *step.later})
-    for step in planned:
-        with blamed(step.node):
-            check_pictures_planned(wires.inbound(step.node.id), settled, lambda nid: display_name(graph.node(nid)),
-                                   catalog)
+            step = planner.step(node)
+            check_step(step.node, step.ports, step.later, planner.catalog, step.media, step.blank, step.lists, picture,
+                       "text" in step.taken, step.spoken, planner.link_to(node))
+            check_still_render(wires.inbound(node.id), planner.still_of, lambda link: True)
+            _check_locked_inputs(step.node, {*step.ports, *step.blank, *step.later})
+        planned.append(step)
+    # A "run only if" that waits for a picture nobody makes would never let its step run.
+    certain = {node.id for node in steps}
+    for node in graph.nodes.values():
+        with blamed(node):
+            check_pictures_planned([link for link in wires.arriving(node.id) if node.id in certain or is_run_if(link)],
+                                   planner.settled, lambda nid: display_name(graph.node(nid)), planner.catalog)
     return planned
 
 
@@ -489,7 +547,16 @@ def check_access(graph, can_pay, api_key, base_url):
     check_base_url(base_url)
 
 
-def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, is_last=False):
+def _check_joins(graph, order, wires, brings=lambda link: None):
+    """Refuse inputs that are sure to get two values. Returns the ids of the steps that may not run. ``brings``: does a
+    wire that is no yes or no open "run only if"? None when only the run can tell."""
+    issues = unconditional_competing_input_issues(graph, order, brings)
+    if issues:
+        raise NanoodleError(issues[0], code="competing-input-wires")
+    return conditional_nodes(graph, order, wires, brings)
+
+
+def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, base_url, is_last=False):
     """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole run. Raises when it
     cannot work. ``is_last``: the model lists that were missing have been asked for."""
     check_structure(graph)
@@ -498,13 +565,10 @@ def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog
     found = resolve_inputs(graph, specs, unlisted, inputs)
     if settings:
         _apply_settings(graph, SettingResolver(setting_specs, graph), settings)
-    order = topo_order(graph)
-    plan_branches(graph, order, graph.wires())
-    issues = unconditional_competing_input_issues(graph, order)
-    if issues:
-        raise NanoodleError(issues[0], code="competing-input-wires")
+    order, wires = topo_order(graph), graph.wires()
+    plan_branches(graph, order, wires)
+    may_skip = _check_joins(graph, order, wires)
     supplied = apply_inputs(graph, found)
-    wires = graph.wires()
     for node in graph.nodes.values():
         with blamed(node):
             tidy_fields(node, {link.to_port for link in field_wires(graph, node, wires.inbound(node.id))})
@@ -516,12 +580,18 @@ def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog
             if all(spec.node_id != node.id for spec, _value in found):
                 node.fields["model"] = source
             node.fields["url"] = ""
-    apply_defaults(graph, specs, supplied)
+    missing = apply_defaults(graph, specs, supplied)
+    if any(map(is_run_if, wires.links)):    # now it is known which of them start at an input that was left empty
+        may_skip = _check_joins(graph, order, wires, partial(opens_run_if, graph=graph, wires=wires))
+    _refuse_missing(graph, [spec for spec in missing if spec.node_id not in may_skip])
     for node in graph.nodes.values():
         if not wires.fed(node.id, "timeoutMs"):
             with blamed(node):
                 node.fields["timeoutMs"] = timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % node.id)
-    steps, planner = certain_steps(graph, wires), _Planner(graph, wires, catalog, is_last)
+    # The steps that will run unless an earlier one fails, and whose failure ends the run.
+    steps = [node for node in graph.nodes.values()
+             if node.id not in may_skip and node.fields.get("onError") != "skip"]
+    planner = _Planner(graph, order, wires, catalog, is_last, base_url)
     planned = check_steps(planner, steps)
     check_avatar_sounds(graph, steps, wires, {spec.node_id for spec, _value in found})
     return Plan(graph, order, wires, planned, planner.missing())

@@ -9,10 +9,10 @@ import re
 
 from .catalog import MODEL_KINDS, catalog_item
 from .model_settings import chat_settings, choices_of, from_list, shape_field
-from .models import UNDECLARED_IMAGE_OPTIONS
+from .models import TEMPERATURE_LOCKED_RE, UNDECLARED_IMAGE_OPTIONS
 from .source_shape import is_automatic
 from .steps import as_dict, model_of
-from .unset import is_unset, js_number, js_string, js_truthy
+from .unset import is_unset, js_number, js_string, js_trim, js_truthy
 from .video_reference import show_when_ok, video_entry
 
 
@@ -22,17 +22,17 @@ def fit_wired_model(node, saved, catalog, wired):
     something to."""
     kind = MODEL_KINDS.get(node.type)
 
-    def row_of(step):
-        return catalog_item(catalog, kind, model_of(step))
-    row = row_of(node)
-    if not row or model_of(node) == model_of(saved):
+    # What was saved can be anything, because the wire replaces it.
+    model, old = model_of(node), js_trim(js_string(saved.fields.get("model")))
+    row = catalog_item(catalog, kind, model)
+    if not row or model == old:
         return node.fields, []
     if node.type == "llm":
         return _for_chat(node, row)
     if kind == "image":
-        return _for_pictures(node, row, row_of(saved), wired), []
+        return _for_pictures(node, row, catalog_item(catalog, kind, old), wired), []
     if kind == "video" and "modelOpts" not in wired:
-        return _for_clips(node, video_entry(catalog, model_of(node))), []
+        return _for_clips(node, video_entry(catalog, model)), []
     return node.fields, []
 
 
@@ -44,6 +44,8 @@ def _for_chat(node, row):
         fields.pop("reasoningEffort")
     if js_truthy(row.get("capabilities")) and not js_truthy(as_dict(row["capabilities"]).get("reasoning")):
         fields.pop("showThinking", None)
+    if TEMPERATURE_LOCKED_RE.search(model_of(node)):
+        fields.pop("temperature", None)
     return fields, [{**entry, "used": None} for entry in not_sent]
 
 

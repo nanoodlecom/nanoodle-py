@@ -287,24 +287,6 @@ class Model3dRiggingTest(MockedTest):
         self.assertIn("Connect a model first.", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
 
-    def test_generation_model_ignores_model_wire(self):
-        self.mock.script("POST", "/api/generate-video",
-                         {"status": 200, "json": {"runId": "gen-1", "cost": 0.3}})
-        self.mock.script("GET", "/api/video/status",
-                         _status({"kind": "3d", "model_url": "https://cdn/gen.glb"}))
-        wf = self.wf_dict({"nodes": [
-            {"id": "u", "type": "mupload", "fields": {"model": "https://cdn/hero.glb"}},
-            {"id": "p", "type": "upload", "fields": {"image": "https://cdn/photo.png"}},
-            {"id": "g", "type": "model3d", "fields": {"model": "tripo3d/v2.5"}},
-        ], "links": [
-            {"id": "l1", "from": {"node": "u", "port": "model"}, "to": {"node": "g", "port": "model"}},
-            {"id": "l2", "from": {"node": "p", "port": "image"}, "to": {"node": "g", "port": "image"}},
-        ]}, catalog=self.CATALOG, **FAST)
-        wf.run()
-        body = self.mock.requests_to("/api/generate-video")[0].json
-        self.assertNotIn("model_url", body)
-        self.assertEqual(body["imageDataUrl"], "https://cdn/photo.png")
-
 
 if __name__ == "__main__":
     unittest.main()

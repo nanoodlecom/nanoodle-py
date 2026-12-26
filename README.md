@@ -169,9 +169,14 @@ the parsed file. Lists for chat, image, audio, 3D and decision models
 Most settings of pictures and sound, such as `aspect` and the language of speech, need the
 image and the audio list in the same way.
 
+With the list, a model that cannot work with what you wired is also refused before anything
+is paid: one that takes no reference, fewer pictures, or only a public link, or one that
+[needs a sound or a picture](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#what-a-model-needs)
+which the step has no input for.
+
 A wire that brings a text, from a `text`, `split` or `llm` step for example, can set a
 length, a shape, a voice or an option of the model, such as `duration`, `size` or
-`modelOpts.quality`. The text is
+`modelOpts.quality`, and turn a switch such as `instrumental`. The text is
 [read as a person would](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#text-wires-into-settings):
 `about 8 seconds` is 8. A run without the list gets it from NanoGPT first, which is free.
 
@@ -202,7 +207,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, vframes, combine, soundtrack, trim, trimvideo, extractaudio, mixaudio |
 | NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶ |
 
@@ -216,6 +221,10 @@ video out of a picture and its depth map. It is local and needs FFmpeg.
   step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
 - **composite, mask:** `composite` puts several pictures into one. `mask` makes a black and white
   picture for `inpaint` out of a cutout or by brightness.
+- **compare:** answers yes or no without a model: is the number in a text high enough, or is a
+  word in it. Wire its `yes` or `no` into `runIf`, a port of almost every step, and that step
+  [only runs](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#run-only-if)
+  for that answer.
 - \* **inpaint:** white in the mask is painted, black is kept. A cutout, a picture without its
   background, is painted over in its shape.
 - **decide:** picks a picture, chooses a label, scores, or answers yes or no. With

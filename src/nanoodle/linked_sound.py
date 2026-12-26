@@ -7,7 +7,7 @@ import math
 from . import mp4cat
 from .cleanvoice import clean_voice_error
 from .errors import NanoodleError
-from .media import is_data_url, make_data_url, media_bytes
+from .media import make_data_url, media_bytes
 from .sound_files import stated_seconds
 from .steps import as_dict
 
@@ -18,18 +18,10 @@ VIDEO_SOUND_MODEL = "mmaudio-v2"
 SONG_PARTS = ("vocals", "drums", "bass", "guitar", "piano", "other")
 NO_SONG, NO_CLIP = "Connect a song to split.", "Connect a video first."
 _SONG_SECONDS, _CLIP_SECONDS = 60 * 60, 30
-_NO_FILE = {
-    "audio": "Split song needs a public link to the song. A file from your device has none, and neither has a sound that "
-             "was cut or mixed here. Paste a link into the Audio input, or connect a Music step.",
-    "video": "Sound for video needs a public link to the video. A file from your device has none, and neither has a video "
-             "that was cut or joined here. Paste a link into the Video input, or connect a step that makes a video.",
-}
-
-
-def check_public_link(port, held):
-    """Refuse a file for a step that needs a link. ``held`` is what the wire brings, where that is known."""
-    if is_data_url(held):
-        raise NanoodleError(_NO_FILE[port], code="invalid-input")
+SONG_FILE = ("Split song needs a public link to the song. A file from your device has none, and neither has a sound that "
+             "was cut or mixed here. Paste a link into the Audio input, or connect a Music step.")
+CLIP_FILE = ("Sound for video needs a public link to the video. A file from your device has none, and neither has a video "
+             "that was cut or joined here. Paste a link into the Video input, or connect a step that makes a video.")
 
 
 def video_sound_seconds(seconds):
@@ -61,7 +53,6 @@ def linked_seconds(engine, url, message):
 
 def split_song(engine, url, send):
     """{part of the song: its link}. ``send(extra)`` buys them: (the job's own link, [{"stem", "url"}, ...])."""
-    check_public_link("audio", url)
     seconds = linked_seconds(engine, url, "The length of this song can’t be read. Check that its link opens in a new tab, "
                                           "or use a link to an MP3 or WAV file.")
     if seconds > _SONG_SECONDS:
@@ -80,7 +71,6 @@ def split_song(engine, url, send):
 def video_sound(engine, node, url, send):
     """A video with sound that fits it, and that sound alone. ``send(extra)`` buys it and gives its link."""
     from .local_media import extract_audio_to_wav
-    check_public_link("video", url)
     seconds = linked_seconds(engine, url, "The length of this video can’t be read. Check that its link opens in a new tab, "
                                           "or use a link to an MP4 file.")
     told = video_sound_seconds(seconds)

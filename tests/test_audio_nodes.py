@@ -290,7 +290,7 @@ class RemixTest(MockedTest):
                 (model, hosted, {"audio_url": saved, "audio": "unused"}, {"audio_url": saved}),
                 (model, inline, {"audio_url": saved}, {"audio_url": saved}),
                 (model, hosted, {"audio_url": " "}, {"audio_url": hosted}),
-                (model, inline, {}, {"audio": inline}),
+                (model, inline, {}, None),      # it takes only a link, also when no catalog says so
                 ("ace-step-cover", hosted, {}, {"audio": hosted}),
         ]:
             with self.subTest(name=name, extra=extra, src=src):
@@ -303,6 +303,12 @@ class RemixTest(MockedTest):
                     }},
                 ], "links": [{"from": {"node": "song", "port": "audio"},
                               "to": {"node": "cover", "port": "audio"}}]}, **FAST)
+                if expected is None:
+                    paid = len(self.mock.requests)
+                    with self.assertRaisesRegex(NanoodleError, "needs a hosted track") as ctx:
+                        wf.run()
+                    self.assertEqual((ctx.exception.code, len(self.mock.requests)), ("unsupported-model-input", paid))
+                    continue
                 wf.run()
                 req = self.mock.requests_to("/api/v1/audio/speech")[-1]
                 self.assertEqual(req.json, {"model": name, "input": "try jazz", **expected})

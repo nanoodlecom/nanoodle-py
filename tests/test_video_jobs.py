@@ -111,33 +111,31 @@ class CatalogTest(JobTest):
 
     def test_media_the_model_cannot_take_is_refused_before_anything_is_sent(self):
         face, clip = ("upload", "https://host/face.png", "image"), ("vupload", "https://host/in.mp4", "video")
-        for node_type, uploads, kind, row in (
-                ("vedit", [clip, face], "video", {"architecture": {"input_modalities": ["text", "video"]}}),
-                # The same reason as in the other executors when the clip is missing too.
-                ("vedit", [face], "video", {"architecture": {"input_modalities": ["text", "video"]}}),
-                ("model3d", [face], "model3d", {"modalities": ["text"]})):
-            with self.subTest(type=node_type):
+        mesh, text_and_clip = ("mupload", "https://host/a.glb", "model"), {"architecture": {"input_modalities": ["text", "video"]}}
+        for node_type, uploads, kind, row, code in (
+                ("vedit", [clip, face], "video", text_and_clip, "unsupported-model-input"),
+                ("vedit", [("upload", face[1], "keyframe"), clip], "video", {}, "unsupported-model-input"),
+                ("vedit", [face], "video", text_and_clip, "missing-input"),
+                ("model3d", [face, mesh], "model3d", {"modalities": ["image"]}, "unsupported-model-input"),
+                ("model3d", [face], "model3d", {"modalities": ["text"]}, "unsupported-model-input")):
+            with self.subTest(type=node_type, row=row):
                 wf = self.step({"id": "v", "type": node_type, "fields": {"model": "m", "prompt": "p"}}, uploads,
                                {kind: [{"id": "m", **row}]})
                 with self.assertRaises(NanoodleError) as ctx:
                     wf.run()
-                self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("unsupported-model-input", "v"))
+                self.assertEqual((ctx.exception.code, ctx.exception.node_id), (code, "v"))
         self.assertEqual(self.mock.requests, [])
 
     def test_extras_left_out_are_reported(self):
         self.mock.script("POST", SUBMIT, {"status": 200, "json": {"runId": "r"}})
-        photo, mesh = "https://host/a.png", "https://host/a.glb"
-        for node_type, uploads, catalog, gone in (
-                ("tvideo", [("upload", photo, "ref%d" % i) for i in range(1, 7)], None, None),
-                ("vedit", [("vupload", "https://host/in.mp4", "video"), ("upload", photo, "keyframe")],
-                 {"video": [{"id": "m"}]}, "keyframes"),
-                ("model3d", [("upload", photo, "image"), ("upload", photo, "image2")], None, "images"),
-                ("model3d", [("upload", photo, "image"), ("mupload", mesh, "model")],
-                 {"model3d": [{"id": "m", "modalities": ["image"]}]}, "model_url")):
-            with self.subTest(type=node_type, gone=gone):
+        photo = "https://host/a.png"
+        for node_type, uploads, gone in (
+                ("tvideo", [("upload", photo, "ref%d" % i) for i in range(1, 7)], None),
+                ("model3d", [("upload", photo, "image"), ("upload", photo, "image2")], "images")):
+            with self.subTest(type=node_type):
                 self.finishes({"kind": "3d", "video": {"url": "https://cdn/x"}} if node_type == "model3d" else None)
                 result = self.step({"id": "v", "type": node_type, "fields": {"model": "m", "prompt": "p"}},
-                                   uploads, catalog).run()
+                                   uploads).run()
                 self.assertEqual([(n["code"], n["node_id"]) for n in result.notices], [("input-dropped", "v")])
                 self.assertNotIn(gone, self.submits()[-1])
 
@@ -156,7 +154,7 @@ class CatalogTest(JobTest):
     def test_background_problems_have_codes(self):
         for fields, url, code in (({"modelOpts": {"output_format": "webm"}}, "https://host/a.png", "invalid-setting"),
                                   ({}, "data:image/png;base64,AAAA", "invalid-input")):
-            with self.subTest(code=code), self.assertRaises(RunError) as ctx:
+            with self.subTest(code=code), self.assertRaises(NanoodleError) as ctx:
                 self.step({"id": "v", "type": "vedit", "fields": {"model": "m", **fields}},
                           [("vupload", "https://host/in.mp4", "video"), ("upload", url, "background")]).run()
             self.assertEqual(ctx.exception.code, code)

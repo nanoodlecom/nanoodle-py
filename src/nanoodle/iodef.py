@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field as dc_field
 from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
+from .branches import is_answer, is_run_if
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
@@ -195,6 +196,8 @@ SETTING_SPECS = {
                  ("auth", "Authorization (optional)", "text", "", None)],
     # Its names are no setting: they are the outputs that the wires start from.
     "split": [("missing", "If one is missing", "select", "stop", ["stop", "empty"])],
+    "compare": [("op", "Yes, if the text", "select", "at least", ["at least", "at most", "equals", "contains"]),
+                ("value", "This number or word", "text", None, None)],
     "join": [("sep", "Separator (use \\n for a line break)", "text", " ", None)],
     "inpaint": [("model", "Model", "model", None, None),
                 ("size", "Image size", "select", "1024x1024", _SIZES, _OPEN),
@@ -514,7 +517,8 @@ def _key_allocator(reserved):
 
 def derive_outputs(graph):
     """Sinks (non-empty outputs, no outgoing link) keyed by display name;
-    duplicates suffixed ' 2', ' 3' in topo order; primary port first."""
+    duplicates suffixed ' 2', ' 3' in topo order; primary port first. A wire into
+    "run only if" uses nothing, unless it takes the answer of a step."""
     try:
         order = topo_order(graph, graph.links)
     except NanoodleError:   # a cycle: still list the outputs, run() reports it
@@ -525,7 +529,7 @@ def derive_outputs(graph):
         node = graph.node(nid)
         if not outputs_of(node):
             continue
-        if wires.outbound(nid):
+        if any(not is_run_if(link) or is_answer(link, node) for link in wires.outbound(nid)):
             continue
         sinks.append(node)
     reserved = {}

@@ -10,7 +10,7 @@ import re
 from collections import namedtuple
 
 from .errors import NanoodleError
-from .fields import number_of, round_half_up, tidy_number
+from .fields import number_of, round_half_up, tidy_number, yes_no
 from .model_settings import choices_of
 from .setting_kit import Setting
 from .setting_ports import OPTION_STEPS, option_key
@@ -36,8 +36,8 @@ _CLOCK = re.compile(r" ?([0-9]{1,2})(?::([0-5][0-9])| ?m(?:in[a-z]*)?\.? ?([0-9]
 _NUMBER = re.compile(r"[0-9]+(?:[.,][0-9]+)*")
 
 
-def _number_in(text, time):
-    """The one number in a text: "8", "8 seconds", "about 8s". With ``time``, minutes count too ("1:30", "2 min").
+def number_in(text, time=False):
+    """The one number in a text: "8", "8 seconds", "about 8s", ".5". With ``time``, minutes count too ("1:30", "2 min").
     None when there is none, more than one, or one of something else: "3 shots" is no length."""
     text = text.lower()
     clock = _CLOCK.fullmatch(text) if time else None
@@ -48,11 +48,14 @@ def _number_in(text, time):
     if not found or next(numbers, None):
         return None
     digits, rest = found[0], text[found.end():]
+    # What stands right before the digits. Three characters hold a point, a sign, and what is before those.
+    before = text[max(0, found.start() - 3):found.start()]
+    head = re.sub(r"(^|[^\w.,])[.,]\Z", r"\1", before, flags=re.A)
     whole = re.fullmatch("[0-9]{1,3}(?:,[0-9]{3})+", digits)
-    x = js_number(digits.replace(",", "") if whole else digits.replace(",", ".", 1))
+    x = js_number("." + digits if head != before else digits.replace(",", "") if whole else digits.replace(",", ".", 1))
     if not math.isfinite(x) or re.match(" ?%", rest):
         return None
-    if re.fullmatch(r"(?:|.*[^\w.])-", text[:found.start()][-2:], re.A | re.S):
+    if re.search(r"(?:^|[^\w.])[-−–]\Z", head, re.A):
         x = -x
     unit = re.match(" ?-?([a-zà-ÿ秒分]+)", rest) if time else None
     unit = unit[1] if unit else "s"
@@ -186,7 +189,7 @@ def _choice_for(text, setting):
     numbers = [(number, value) for value, _label in options if (number := _number_of_choice(value)) is not None]
     others = [value for value, _label in options if _number_of_choice(value) is None]
     if numbers and all(re.fullmatch("auto|source|original|default", value, _I) for value in others):
-        x = _number_in(text, setting.time)
+        x = number_in(text, setting.time)
         return None if x is None else min(numbers, key=lambda found: (abs(found[0] - x), found[0]))[1]
     want = _shape_in(text)
     shaped = _shaped_choice(options, want, setting.saved) if want and _lists_shapes(options) else None
@@ -209,7 +212,7 @@ _NO_OPTION_WIRE = re.compile(
 
 
 def _option_setting(kit, key, port=None, saved=None):
-    """What a wire can put into an option of the model, as a Setting: its choices, or a number. None for a switch, a
+    """What a wire can put into an option of the model, as a Setting: its choices, a number, or on and off. None for a
     set, a free text and those above."""
     param = kit.entry.params.get(key)
     if (not isinstance(param, dict) or js_truthy(param.get("hidden")) or _NO_OPTION_WIRE.match(key)
@@ -218,8 +221,17 @@ def _option_setting(kit, key, port=None, saved=None):
     setting, kind = Setting(port, _option_label(kit, key), saved=saved), param.get("type")
     if kind in ("number", "integer"):
         return setting._replace(low=param.get("min"), high=param.get("max"), whole=kind == "integer")
+    if kind in ("switch", "boolean"):
+        return setting._replace(onoff=True)
     options = choices_of(param) if kind in ("select", "string", "text") else None
     return setting._replace(options=options) if options else None
+
+
+def option_choices(port, kit):
+    """The texts that a wire can choose from at an option of the model. A number has none, and nothing about the inputs
+    depends on one."""
+    setting = _option_setting(kit, option_key(port)) or Setting(port, "")
+    return ["yes", "no"] if setting.onoff else [value for value, _label in setting.options or () if value]
 
 
 def _option_label(kit, key):
@@ -235,15 +247,30 @@ def check_option_wire(port, kit):
         raise _refusal("A wire can’t set “%s” on this model. Remove that wire from the workflow." % _option_label(kit, key))
 
 
+def check_switch_wire(port, kit, fields):
+    """Refuse a wire from the yes or no of a step into a switch, before anything is paid. It brings the text that was
+    judged, and on the other answer the step does not run at all."""
+    key = option_key(port)
+    setting = _option_setting(kit, key) if key else next(
+        (own for own in kit.settings(fields) if own.port == port), None)
+    if setting and setting.onoff:
+        raise _refusal("A yes or no only decides whether a step runs, so it can’t turn “%s” on or off. Connect it to "
+                       "“run only if” instead." % setting.label)
+
+
+def short_text(text):
+    """The start of a long text for a message, never with half an emoji at its end."""
+    units = text.encode("utf-16-le", "surrogatepass")
+    return text if len(units) <= 120 else units[:120].decode("utf-16-le", "ignore") + "…"
+
+
 def _misfit(setting, text):
     """What stops the step when the text of a wire fits nothing."""
-    units = text.encode("utf-16-le", "surrogatepass")
-    if len(units) > 120:
-        text = units[:120].decode("utf-16-le", "ignore") + "…"      # never half an emoji
-
     def says(what):
         return _refusal("%s got “%s” from its wire. Use %s." % (
-            setting.label[:1].upper() + setting.label[1:], text, what))
+            setting.label[:1].upper() + setting.label[1:], short_text(text), what))
+    if setting.onoff:
+        return says("yes or no")
     values = [value for value, _label in setting.options or () if value]
     numbers = list(map(js_number, values))
     is_row = len(values) > 8 and all(map(math.isfinite, numbers)) and len(
@@ -264,6 +291,14 @@ def _within_limits(x, setting):
     return tidy_number(x) if math.isfinite(x) else x
 
 
+MARKS = "\"'*_`"
+
+
+def without(marks, text):
+    """A text without the characters of ``marks`` around it, and without .,;! at its end."""
+    return text.lstrip(marks).rstrip(marks + ".,;!")
+
+
 _FROM_SOURCE = re.compile("(?:auto|match|(?:match|same|same as|as)?[ _]?(?:the )?(?:source|input|input image|picture))", _I)
 _SHAPE_PORTS = ("size", "aspect")
 
@@ -271,8 +306,8 @@ _SHAPE_PORTS = ("size", "aspect")
 def fill_wired_settings(ntype, saved, texts, kit):
     """The fields of a step with the texts of its setting wires put in: ``texts`` is {port: text}, ``saved`` the
     fields without these wires, fitted to the model that runs. Raises ``invalid-setting`` for the first text that fits
-    nothing. A blank text clears the setting. One for a setting that the model does not have is left out. ``kit`` is
-    what the model takes (setting_kit.py), None when nobody knows."""
+    nothing. A blank text clears the setting, but leaves a switch as it is. One for a setting that the model does not
+    have is left out. ``kit`` is what the model takes (setting_kit.py), None when nobody knows."""
     if not texts:
         return saved
     if not kit:
@@ -294,7 +329,7 @@ def fill_wired_settings(ntype, saved, texts, kit):
     for port in sorted(texts, key=rank):
         check_option_wire(port, kit)
         key, raw = option_key(port), js_trim(re.sub("[%s]+" % re.escape(_JS_SPACE), " ", texts[port]))
-        text = js_trim(raw.lstrip("\"'*_`").rstrip("\"'*_`.,;!"))
+        text = js_trim(without(MARKS, raw))
         settings = kit.settings(fields)
         if key:
             setting = _option_setting(kit, key, port, opts.get(key))
@@ -321,12 +356,16 @@ def fill_wired_settings(ntype, saved, texts, kit):
                 fields[setting.port] = setting.match
             continue
         value = ""
-        if text and setting.options:
+        if setting.onoff:
+            if not text:
+                continue
+            value = yes_no(text)
+        elif text and setting.options:
             value = raw if any(raw == option for option, _label in setting.options) else _choice_for(text, setting)
             if value is None and (setting.free or (setting.own and setting.own(text))):
                 value = text
         elif text:
-            value = _number_in(text, setting.time)
+            value = number_in(text, setting.time)
             if value is not None:
                 value = _within_limits(value, setting)
         if value is None:
@@ -334,7 +373,7 @@ def fill_wired_settings(ntype, saved, texts, kit):
         if setting.match is not None and text:
             fields["matchSource"] = False
         if not key:
-            fields[setting.port] = js_string(value)
+            fields[setting.port] = value if setting.onoff else js_string(value)
         elif value == "":
             opts.pop(key, None)
         else:

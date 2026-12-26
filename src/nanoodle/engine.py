@@ -19,13 +19,16 @@ from functools import partial
 
 from . import audio_nodes, billing, chat_nodes, content, image_nodes, video_nodes
 from .audio_nodes import AUDIO_ENDPOINT, TRANSCRIBE_ENDPOINT, is_json_type
+from .branches import is_run_if
 from .catalog import MODEL_KINDS, catalog_item
 from .chat_stream import ChatStream, is_chat_stream
+from .compare import compare_text
 from .documents import document_text
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of, yes_no
 from .fitted_sound import with_fitted_sounds
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, VID_PORT_RE, display_name
+from .link_only import link_kind
 from .media import (GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, inline_sizes, is_page_type, media_type,
                     request_too_large, sniff_mime)
 from .model_settings import not_sent_message
@@ -38,7 +41,7 @@ from .split_text import split_text
 from .steps import (WAITING, api_message, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
                     text_field)
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, ask_once, default_http,
-                        download_to_file, follow_download, may_pass, send, shown_url, within_origin)
+                        download_to_file, follow_download, link_age, may_pass, send, shown_url, within_origin)
 from .video_nodes import VIDEO_SUBMIT
 from .wav import sound_for
 from .x402 import assert_payment_option, looks_like_result, parse_json, parse_nano_invoice
@@ -282,7 +285,7 @@ class Engine(object):
         self.notices = []
         self._lost_files = {}   # (node id, port) -> URL, see output_dropped
         self.drawings = {}      # Texture maker recipe -> Future of its picture (page_drawing.py)
-        # A step's id -> the wires that take its results, as [(port, port of the step it leads to, that step's type)].
+        # A step's id -> the wires that take its results, as [(link, the step it leads to)].
         self.takers = lambda node_id: ()
         # A step's id -> its inputs whose sound was cut here. A request gets a smaller copy of it (fitted_sound.py).
         self.cuts = lambda node_id: ()
@@ -1045,8 +1048,8 @@ class Engine(object):
         """
         resp = self._read_public(url, run_bound)
         if not (200 <= resp.status < 300):
-            error = NanoodleError("could not download media (%d): %s" % (resp.status, shown_url(url)),
-                                  code="download", status=resp.status)
+            error = NanoodleError("could not download media (%d): %s%s" % (
+                resp.status, shown_url(url), link_age(resp.status)), code="download", status=resp.status)
             error.url = url
             raise error
         return resp.body, resp.header("content-type") or ""
@@ -1278,7 +1281,8 @@ class Engine(object):
         filled = [port for port, value in inp.items() if value]
         check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
                    lists={port: len(value) for port, value in inp.items() if isinstance(value, list)},
-                   text_wired=any(port == "text" for port, _into, _type in self.takers(node.id)))
+                   text_wired=any(link.from_port == "text" for link, _step in self.takers(node.id)),
+                   link=lambda port: link_kind(inp.get(port)))
 
         def on_reply(usd, balance):
             # The amount first: a run that is over does not take it, and must then still know
@@ -1347,6 +1351,10 @@ def _run_choice(engine, node, inp, on_cost):
 
 def _run_split(engine, node, inp, on_cost):
     return split_text(node.fields, inp.get("text"))
+
+
+def _run_compare(engine, node, inp, on_cost):
+    return compare_text(node.fields, inp.get("text") or "")
 
 
 def _run_join(engine, node, inp, on_cost):
@@ -1483,7 +1491,7 @@ def _run_trimvideo(engine, node, inp, on_cost):
 
 
 def _cut_sound(engine, node, cut, source):
-    sound = sound_for([ntype for _out, _into, ntype in engine.takers(node.id)])
+    sound = sound_for([step.type for link, step in engine.takers(node.id) if not is_run_if(link)])
 
     def on_reduced(rate):
         engine.sent_changed(node, "sound-reduced",
@@ -1543,6 +1551,7 @@ _EXECUTORS = {
     "choice": _run_choice,
     "join": _run_join,
     "split": _run_split,
+    "compare": _run_compare,
     "slice-3d": _run_sprite,
     "sprite-stack-render": _run_sprite,
     "render3d": _run_render3d,

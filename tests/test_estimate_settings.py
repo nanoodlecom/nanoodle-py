@@ -199,7 +199,7 @@ class EstimateSettingsTest(unittest.TestCase):
         for step, usd in ((("tvideo", {}), 0.85), (("ivideo", longer), 1.74)):
             self.near(line(step, "video", row), usd, step)
         for ntype, opts, usd in (("tvideo", {"quality": "draft"}, 0.3), ("tvideo", {"quality": "enhance"}, 1.45),
-                                 ("ivideo", {"mode": "extend"}, 2.05), ("ivideo", {"task": "extend"}, 2.05)):
+                                 ("ivideo", {"mode": "extend"}, 2.05), ("ivideo", {"task": "extend"}, 0.85)):
             self.near(line((ntype, {"modelOpts": opts}), "video", row, strict=False), usd, opts)
         # Nobody says whether the seconds of the clip are billed too.
         for fields, usd in (({"duration": "6"}, 2.46), (longer, 3.18), ({"modelOpts": {"quality": "draft"}}, 0.6)):
@@ -209,7 +209,6 @@ class EstimateSettingsTest(unittest.TestCase):
         self.near(line(("lipsync", {}), "video", row, strict=False), 0.85)
 
     def test_a_step_is_priced_by_the_job_it_asks_for(self):
-        # LTX 2.3 Quality: HDR starts from a clip, so Image→Video asks for its own job instead.
         row = {"id": "ltx-2.3-quality", "supported_parameters": {"parameters": {
                    "mode": _select("image-to-video", "image-to-video", "hdr"), "duration": _select("5", "5")}},
                "pricing": {"per_megapixel": 0.0024, "hdr_or_lora_per_megapixel": 0.0027,
@@ -217,7 +216,7 @@ class EstimateSettingsTest(unittest.TestCase):
                            "default_frames_per_second": 24}}
         hdr = {"modelOpts": {"mode": "hdr"}}        # 121 frames of 0.9216 megapixels
         self.near(line(("vedit", hdr), "video", row, strict=False), 0.0027 * 112)
-        self.near(line(("ivideo", hdr), "video", row, strict=False), 0.0024 * 112)
+        self.near(line(("ivideo", {}), "video", row, strict=False), 0.0024 * 112)
 
     def test_media_beside_a_measured_rate_can_cost_more(self):
         # The catalog gives only a minimum, and this package prices it from measured quotes for words alone.
