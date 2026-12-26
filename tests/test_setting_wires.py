@@ -143,14 +143,16 @@ class ModelListTest(MockedTest):
             raise RuntimeError("no network here")
         self.assertEqual(self.refused(self.wf_dict(graph("size", "1:1"), http=broken)).code, "invalid-setting")
 
-    def test_a_server_that_never_answers_holds_the_run_for_the_time_of_one_list(self):
-        self.mock.script("GET", self.LIST, {"delay": 2, "json": []})
+    def test_a_list_that_never_comes_holds_the_run_for_one_time_limit_in_all(self):
         limit = model_lists.LIST_TIMEOUT_S
         self.addCleanup(setattr, model_lists, "LIST_TIMEOUT_S", limit)
         model_lists.LIST_TIMEOUT_S = 0.4
-        since = time.monotonic()
-        self.assertEqual(self.refused(self.wf_dict(graph("size", "1:1"))).code, "invalid-setting")
-        self.assertLess(time.monotonic() - since, 1.5)
+        for answer in ({"delay": 2, "json": []}, {"delay": 0.3, "status": 503}):     # a server that is busy is asked again
+            with self.subTest(answer):
+                self.mock.script("GET", self.LIST, answer)
+                since = time.monotonic()
+                self.assertEqual(self.refused(self.wf_dict(graph("size", "1:1"))).code, "invalid-setting")
+                self.assertLess(time.monotonic() - since, 1.5)
 
 
 if __name__ == "__main__":

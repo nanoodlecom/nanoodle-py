@@ -525,7 +525,8 @@ class EstimateFollowsSentTest(unittest.TestCase):
         self.assertEqual(priced(m3, mesh, [{"from": {"node": "u", "port": "model"}, "to": {"node": "m", "port": "model"}}],
                                 [up])["strict"]["basis"], "catalog")
         by_input = {"model3d": [{"id": "m/one", "pricing": {"per_run_by_variant": {"text:default": 0.1, "image:default": 0.2}}}]}
-        for node, port, is_mesh in ((text, "text", False), (up, "model", True)):
+        split = {"id": "s", "type": "split", "fields": {"names": "model"}}      # its output is text, whatever it is called
+        for node, port, is_mesh in ((text, "text", False), (up, "model", True), (split, "model", False)):
             wire = {"from": {"node": node["id"], "port": port}, "to": {"node": "m", "port": "model"}}
             self.assertEqual(has(priced(m3, by_input, [wire], [node]), "takes the mesh"), is_mesh)
 
