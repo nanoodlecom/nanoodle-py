@@ -9,9 +9,10 @@ import re
 
 from .catalog import MODEL_KINDS, catalog_item
 from .model_settings import chat_settings, choices_of, from_list, shape_field
+from .models import TEMPERATURE_LOCKED_RE
 from .source_shape import is_automatic
 from .steps import as_dict, model_of
-from .unset import is_unset, js_number, js_string, js_truthy
+from .unset import is_unset, js_number, js_string, js_trim, js_truthy
 from .video_reference import show_when_ok, video_entry
 
 
@@ -21,17 +22,17 @@ def fit_wired_model(node, saved, catalog, wired):
     something to."""
     kind = MODEL_KINDS.get(node.type)
 
-    def row_of(step):
-        return catalog_item(catalog, kind, model_of(step))
-    row = row_of(node)
-    if not row or model_of(node) == model_of(saved):
+    # What was saved can be anything, because the wire replaces it.
+    model, old = model_of(node), js_trim(js_string(saved.fields.get("model")))
+    row = catalog_item(catalog, kind, model)
+    if not row or model == old:
         return node.fields, []
     if node.type == "llm":
         return _for_chat(node, row)
     if kind == "image":
-        return _for_pictures(node, row, row_of(saved), wired), []
+        return _for_pictures(node, row, catalog_item(catalog, kind, old), wired), []
     if kind == "video" and "modelOpts" not in wired:
-        return _for_clips(node, video_entry(catalog, model_of(node))), []
+        return _for_clips(node, video_entry(catalog, model)), []
     return node.fields, []
 
 
@@ -43,6 +44,8 @@ def _for_chat(node, row):
         fields.pop("reasoningEffort")
     if js_truthy(row.get("capabilities")) and not js_truthy(as_dict(row["capabilities"]).get("reasoning")):
         fields.pop("showThinking", None)
+    if TEMPERATURE_LOCKED_RE.search(model_of(node)):
+        fields.pop("temperature", None)
     return fields, [{**entry, "used": None} for entry in not_sent]
 
 
@@ -110,7 +113,7 @@ def _range(entry):
 
 def declared_options(parameters):
     """The settings that an image model declares in its supported_parameters: name -> {"values"} (texts),
-    {"min", "max"} or {} (anything goes), with the default. "only" is the other choice that one needs: its
+    {"min", "max"}, {"onoff": True} or {} (anything goes), with the default. "only" is the other choice that one needs: its
     name ("size" is the step's own) and the values that will do. "hidden": the editor does not offer it, because each
     of its values comes with inputs and prices of its own."""
     listed = [(name, d, as_dict(d)) for name, d in parameters.items() if isinstance(d, (dict, list))]
@@ -124,7 +127,7 @@ def declared_options(parameters):
             out[name] = {"values": ["", *values] if len(values) > 1 and default is None else values, "default": default,
                          "hidden": js_truthy(entry.get("settings"))}
         elif entry.get("type") in ("boolean", "string"):
-            out[name] = {"default": default}
+            out[name] = {"onoff": entry["type"] == "boolean", "default": default}
         elif _range(entry):
             out[name] = _range(entry)
     sizes = _texts(parameters.get("resolutions"))

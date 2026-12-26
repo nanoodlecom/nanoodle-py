@@ -386,6 +386,11 @@ def may_pass(status):
     return status in RETRY_STATUSES or status >= 500
 
 
+def link_age(status):
+    """What to add to the message about a file that a site did not give."""
+    return " — its link may have expired" if status in (401, 403, 404, 410) else ""
+
+
 _DOWNLOAD_CHUNK = 256 * 1024
 # A download that gets nothing for this long is given up. It may take as long as it likes otherwise.
 DOWNLOAD_IDLE_S = 300.0
@@ -532,7 +537,8 @@ def download_to_file(url, path, headers=None, timeout=None,
                 status = e.code
                 e.close()
                 # Same wording as the engine's fetch_media error here.
-                err = NanoodleError("could not download media (%d)" % status, code="download", status=status)
+                err = NanoodleError("could not download media (%d)%s" % (status, link_age(status)), code="download",
+                                    status=status)
                 if may_pass(status):
                     last_error = err
                 else:

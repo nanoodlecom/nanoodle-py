@@ -112,7 +112,7 @@ An `http` function returns `HttpResponse(status, headers, body)` from `nanoodle.
 | `result.get(name, default=None)` | The same without an exception. |
 | `outputs` | All outputs, by name and by step id. Text is a `str`, a file is a `MediaRef`. |
 | `nodes` | Every step by id: `status`, `out` (values by port), `error`, `code`, `cost_usd`, `ms`, `run_id`, `skip_reason`, `gated_by`, `gate`. |
-| `notices` | What a step left out or sent otherwise than wired or set: `code`, `message`, `node_id`, `name`. The codes are `input-dropped`, `setting-dropped`, `output-missing`, `image-resized` and `audio-trimmed`, and `download` for a lost file. |
+| `notices` | What a step left out or sent otherwise than wired or set: `code`, `message`, `node_id`, `name`. The codes are `input-dropped`, `setting-dropped`, `file-not-opened`, `output-missing`, `image-resized` and `audio-trimmed`, and `download` for a lost file. |
 | `errors`, `gated`, `prompt_trims`, `payments`, `cost_usd`, `cost_exact`, `remaining_balance` | As in [the report](SPEC-report.md#the-run-report), with underscores. |
 
 A `MediaRef` has `url`, `mime`, `bytes()`, `save(path)` and `suggested_extension()`. `save` replaces an existing file and adds no extension:
@@ -143,12 +143,13 @@ Every file in `src/nanoodle/`, by task:
 | Files | Task |
 | --- | --- |
 | `__init__.py`, `errors.py`, `result.py` | What the package exports, exceptions, the result |
-| `workflow.py`, `preflight.py`, `scheduler.py`, `branches.py` | Prepare a run, check it, schedule steps, routes and gates |
+| `workflow.py`, `preflight.py`, `scheduler.py`, `branches.py`, `run_only_if.py` | Prepare a run, check it, schedule steps, routes, gates and "run only if" |
 | `wired_media.py`, `wired_model.py`, `quiet_wires.py`, `missing_outputs.py` | What wires bring: which links may be opened, a model that comes by wire, wires that bring nothing |
-| `graph.py`, `share.py` | Step types and wires, load graphs and links |
+| `graph.py`, `input_wires.py`, `share.py` | Step types and wires, how many wires a port takes, load graphs and links |
 | `iodef.py`, `inputs.py`, `fields.py`, `unset.py` | Inputs, outputs, settings and how values are read |
 | `public_link.py`, `web_address.py` | The `url` of an Image, Audio or Video input, addresses as a browser reads them, and which hosts are not public |
 | `requirements.py`, `known_picture.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
+| `model_needs.py`, `link_only.py`, `own_links.py`, `open_options.py` | What stops a step before anything is paid: an input that the model needs and the step has no port for, more files than it takes, a file where only a public link will do, a text with a link to the user's own network, and all of this while an earlier step still writes an option of the model |
 | `setting_ports.py`, `setting_kit.py`, `wired_settings.py`, `planned_settings.py`, `model_lists.py` | Text wires into settings: which ports take one, what the model offers there, how a text is read, what is known before the run, and the lists of models that it takes |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
 | `video_reference.py`, `model3d_request.py` | What a video or 3D model takes besides its text, and which job it does |
@@ -163,7 +164,7 @@ Every file in `src/nanoodle/`, by task:
 | `vlettering.py` | Video lettering: passes pictures between the page and ffmpeg |
 | `makers.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
 | `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
-| `documents.py`, `split_text.py` | Reading and checking the file of a Document input, and what a Split text step takes out of a text |
+| `documents.py`, `split_text.py`, `compare.py` | Reading and checking the file of a Document input, what a Split text step takes out of a text, and what a Compare answers |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
 
 `page_assets/` and `render3d_assets/` are copies from nanoodle-js, where `conformance/sync.mjs` puts them here. Playwright is an optional extra, so it is imported only when a step needs a browser.

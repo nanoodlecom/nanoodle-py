@@ -32,6 +32,7 @@ Get the lists from the provider's public model pages, such as `https://nano-gpt.
 - A price with the basis `"catalog"` can rest on an assumed length, as the table shows. Then `exact` is `False`.
 - An `exact` price can still differ from the bill. What was really charged is `cost_usd` in the result.
 - Local steps and custom endpoints have no entry.
+- Every other step counts, also one that a Decide, a Compare or a wire into `runIf` may keep from running. So the run can cost less.
 
 `wf.estimate(catalogs, strict=True)` leaves guesses out of `usd` and counts them as `unpriced`. It also treats every step with something in `modelOpts` or `extraJson` as a guess. Use it when you charge other people.
 
@@ -58,7 +59,7 @@ An upload step that is still empty counts as filled, also when it is optional: t
 | Frame rate | the one on the step, else the default in the list. The dearer rate counts above the limit in the list, or above 30, and when no frame rate is known | — |
 | Sound in a video | the default in the list, or the model's own switch in `modelOpts` | another switch is set that may change the price |
 | End frame | the start-to-end price, when the list has one | — |
-| Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second. Of two voices, both lengths together. Not below the length that is sent beside the voice | there are two voices, the length is [not certain](#the-length-of-the-step-before), or the length that is sent costs more |
+| Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second. Of two voices, the longer one, or both together when `order` in `modelOpts` lets them take turns. Not below the length that is sent beside the voice | there are two voices, the length is [not certain](#the-length-of-the-step-before), or the length that is sent costs more |
 | Video as source | the length that is sent, else `duration` of the step before, or the longer one of the clip and the sound for its lips. The rate is the one for an edit, else the one for a reference video | the length is not sent and [not certain](#the-length-of-the-step-before), it is none that the model lists, the clip and the sound differ in length, the list has a price by the frame, or a price of its own for a clip and does not say that only the new seconds are billed, or it lists no clip among the inputs of the model. Models that bill by the second of source video are `unpriced` when the step before has no `duration` |
 | Music, Remix | the length on the step, held to the range in the list as the run does, else the default in the list, else 30 seconds | the price depends on a length that nobody states |
 | Speech | the text, else 600 characters | — |

@@ -8,14 +8,17 @@ from .graph import outputs_of
 from .unset import folded
 
 
+# The steps that need not fill their first output, which only the run knows.
+_FILLS_SOME = ("render3d", "model3d", "compare")
+
+
 def main_port(node, out):
     """The port of ``out``, a step's results, that is the step's output. It is the first one its
     type declares, except where a wire or a setting decides what the step makes."""
     if node.type == "endpoint":
         return endpoint_out_port(node, emitted=out)[0]
     ports = [port for port, _type in outputs_of(node)]
-    # A render is a picture or a video, and a 3D job that makes no mesh returns something else.
-    made = [port for port in ports if port in out] if node.type in ("render3d", "model3d") else ()
+    made = [port for port in ports if port in out] if node.type in _FILLS_SOME else ()
     return (made or ports)[0]
 
 
@@ -27,9 +30,10 @@ class NodeRun(object):
     'skipped' with ``gated_by`` = that Decide node's id: downstream of a closed gate — never
     ran, never billed. (Comment nodes are 'skipped' with gated_by None.)
 
-    ``skip_reason`` says why a step was skipped: 'gated', 'branch' (a Decide route not taken)
-    or 'error' (it failed and its ``onError`` is "skip": ``error`` and ``code`` are kept and the
-    run goes on without its output). None for a comment.
+    ``skip_reason`` says why a step was skipped: 'gated', 'branch' (a yes or no routed the run elsewhere,
+    its "run only if" said no, or a custom endpoint returned another kind of result) or 'error' (it failed
+    and its ``onError`` is "skip": ``error`` and ``code`` are kept and the run goes on without its output).
+    None for a comment.
     """
 
     __slots__ = ("status", "out", "error", "code", "cost_usd", "ms", "gate", "gated_by", "skip_reason",

@@ -2583,9 +2583,13 @@ def _node_unit_usd(node, m, wiring):
             input_seconds, known = _source_seconds(node, wiring, "audio")
             secs = _lipsync_audio_seconds(node, wiring)
             if "right_audio" in wire_keys:
-                # LongCat bills the longer one when they speak together, both when they take turns.
-                _guess("the catalog bills two voices by the order they speak in, which the estimate does not read")
-                secs = (secs or 0) + (_lipsync_audio_seconds(node, wiring, "audio2") or 0) or None
+                # Two people: the longer voice when they speak together, both when they take turns. The catalog says so
+                # in words only.
+                _guess("the catalog bills two voices by the order they speak in, which it does not give as a price")
+                other = _lipsync_audio_seconds(node, wiring, "audio2")
+                if secs is not None and other is not None:
+                    in_turn = js_string(run.job_opts.get("order") or "").startswith(("left_", "right_"))
+                    secs = secs + other if in_turn else max(secs, other)
             if secs is not None:
                 if not quote["lengthHint"]:
                     own_length = quote["duration"]

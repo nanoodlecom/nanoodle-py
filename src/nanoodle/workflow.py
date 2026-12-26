@@ -27,9 +27,9 @@ from .branches import plan_branches   # noqa: F401
 from .decide import DecideGateClosed   # noqa: F401
 from .endpoint import endpoint_out_port   # noqa: F401
 from .errors import GatedOutputError, RunError, UnsupportedNodeError   # noqa: F401
-from .graph import (NODE_TYPES, classify_inbound, competing_input_issues, display_name,   # noqa: F401
-                    locked_node, topo_order, unconditional_competing_input_issues, wire_issue,
+from .graph import (NODE_TYPES, display_name, locked_node, topo_order, wire_issue,   # noqa: F401
                     wired_frames_floor)
+from .input_wires import competing_input_issues, unconditional_competing_input_issues   # noqa: F401
 from .iodef import resolve_input_key, resolve_setting_key   # noqa: F401
 from .media import MEDIA_INLINE_MAX, MediaRef, make_data_url   # noqa: F401
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt   # noqa: F401
@@ -205,7 +205,7 @@ class Workflow(object):
         deadline = None if limit is None else time.monotonic() + limit
         catalog, engine = self.catalog, self._make_engine(None)
         values = {"specs": self.inputs, "unlisted": self._unlisted_inputs, "setting_specs": self.settings,
-                  "inputs": self._normalize_inputs(inputs), "settings": settings}
+                  "inputs": self._normalize_inputs(inputs), "settings": settings, "base_url": engine.base_url}
         plan = plan_run(self._copy_graph(), catalog=catalog, **values)
         check_access(plan.graph, bool(self._api_key) or self._payment is not None, self._api_key, engine.base_url)
         check_programs(plan.steps, catalog)

@@ -1,0 +1,168 @@
+"""The checks before a run where the shared cases in conformance/cases cannot look."""
+
+import re
+import unittest
+
+from nanoodle import NanoodleError
+from nanoodle.graph import NODE_TYPES, Graph, Link, Node, WireIndex
+from nanoodle.link_only import sure_links
+from nanoodle.missing_outputs import is_still_render
+from nanoodle.model3d_request import glb_setting
+from nanoodle.model_needs import check_needs, check_port_cap
+from nanoodle.open_options import check_each_option
+
+FILE, LINK, OWN = "data:video/mp4;base64,AAAA", "https://cdn.example/v.mp4", "http://192.168.1.2/v.mp4"
+
+
+def graph_of(steps, links):
+    """(a graph, its wires) of steps {id: (type, fields)} in run order and wires "from>to.port"."""
+    wires = [Link("w%d" % i, source, "out", *target.split("."))
+             for i, (source, target) in enumerate(link.split(">") for link in links)]
+    return Graph({nid: Node(nid, ntype, dict(*fields)) for nid, (ntype, *fields) in steps.items()}, wires, []), (
+        WireIndex(wires))
+
+
+def link_at(steps, links, pending=(), port="video"):
+    """What kind of link comes to this port of the step "n"."""
+    graph, wires = graph_of({**steps, "n": ("cleanvoice",)}, links)
+    return sure_links(graph, list(graph.nodes), wires.inbound, lambda nid, field: (nid, field) in pending,
+                      lambda link: link == OWN)("n", port)
+
+
+class SureLinksTest(unittest.TestCase):
+    def test_every_step_that_makes_a_file_here_is_known_to_make_one(self):
+        # These hand on what they hold or what comes in, or call a server.
+        other = {"upload", "aupload", "vupload", "mupload", "trimvideo", "endpoint"}
+        for ntype, spec in NODE_TYPES.items():
+            if spec.get("network") or not any(kind in ("image", "audio", "video") for _port, kind in spec["outputs"]):
+                continue
+            with self.subTest(ntype):
+                self.assertEqual(link_at({"a": (ntype,)}, ["a>n.video"]), None if ntype in other else "file")
+
+    def test_a_file_is_certain_only_when_every_way_to_it_brings_one(self):
+        held, linked = ("vupload", {"video": FILE}), ("vupload", {"video": LINK})
+        self.assertEqual(link_at({"a": held}, ["a>n.video"]), "file")
+        self.assertEqual(link_at({"a": linked}, ["a>n.video"]), "https")
+        self.assertIsNone(link_at({"a": held}, ["a>n.video"], {("a", "video")}))
+        self.assertIsNone(link_at({"a": held, "b": linked}, ["a>n.video", "b>n.video"]))
+        self.assertEqual(link_at({"a": held, "b": ("combine",)}, ["a>n.video", "b>n.video"]), "file")
+        # A paid step gets the file behind it.
+        self.assertEqual(link_at({"a": ("vupload", {"video": OWN})}, ["a>n.video"]), "file")
+
+        def cut(source, start, pending=()):
+            return link_at({"a": source, "t": ("trimvideo", {"start": start})}, ["a>t.video", "t>n.video"], pending)
+        self.assertIsNone(cut(linked, "0.009"))
+        self.assertEqual(cut(linked, "0.01"), "file")
+        self.assertIsNone(cut(linked, "2", {("t", "start")}))
+        self.assertEqual(cut(held, ""), "file")
+
+
+class StillRenderTest(unittest.TestCase):
+    def test_a_stack_is_a_still_picture_only_when_it_is_sure_to_have_one_pose(self):
+        def still(fields, source, pending=()):
+            graph, wires = graph_of({"s": source, "r": ("sprite-stack-render", fields)}, ["s>r.sheet"])
+            return is_still_render("r", graph, wires.inbound, lambda nid, field: (nid, field) in pending)
+        self.assertTrue(still({}, ("slice-3d",)))
+        self.assertTrue(still({}, ("slice-3d", {"frames": "1"})))
+        self.assertFalse(still({"turntable": "true"}, ("slice-3d",)))
+        self.assertFalse(still({}, ("slice-3d", {"frames": "8"})))
+        self.assertFalse(still({}, ("slice-3d",), {("s", "frames")}))
+        self.assertFalse(still({}, ("slice-3d",), {("r", "turntable")}))
+        self.assertFalse(still({}, ("upload", {"image": FILE})))     # the picture can be a strip of poses
+
+
+class OpenOptionsTest(unittest.TestCase):
+    def test_up_to_500_sets_of_open_options_are_tried(self):
+        menu = {"type": "select", "options": [{"value": value} for value in "1234"]}
+        catalog = {"video": [{"id": "m1", "supported_parameters": {"parameters": dict.fromkeys("abcd", menu)}}]}
+        node = Node("n", "tvideo", {"model": "m1", "modelOpts": {"a": "4"}})
+
+        def tried(keys, works=lambda options: False):
+            """(how many sets, the message of the failure)"""
+            seen = []
+
+            def check(options):
+                seen.append(options)
+                if not works(options):
+                    raise NanoodleError("refused %s" % options)
+            try:
+                check_each_option(node, ["modelOpts." + key for key in keys], catalog, check)
+            except NanoodleError as error:
+                return len(seen), str(error)
+            return len(seen), ""
+        saved = "refused {'a': '4'}"
+        self.assertEqual(tried(""), (1, saved))
+        # The saved value first, and its problem is the one that is told.
+        self.assertEqual(tried("a"), (5, saved))
+        self.assertEqual(tried("abc"), (125, saved))
+        self.assertEqual(tried("abcd"), (0, ""))        # 625 are left to the turn of the step
+        self.assertEqual(tried("ab", lambda options: options["a"] == "2" and options.get("b") == "3")[1], "")
+
+
+class MeshTest(unittest.TestCase):
+    def test_the_file_that_a_next_step_opens_is_asked_for(self):
+        render, game = ("GLB", "GLTF"), ("GLB",)
+
+        def choice(*options, **more):
+            return {"type": "select", "options": [{"value": value} for value in options], "default": options[0], **more}
+
+        def setting(param, readers, options=None, model="m1"):
+            catalog = {"model3d": [{"id": model, "supported_parameters": {"parameters": {"target_formats": param}}}]}
+            found = glb_setting(options or {}, catalog, model, [("Next", reads) for reads in readers])
+            return found and found[1]
+        self.assertEqual(setting(choice("FBX", "glb", "GLTF"), [render]), "glb")
+        self.assertEqual(setting(choice("FBX", "GLTF"), [render]), "GLTF")
+        self.assertIsNone(setting(choice("FBX", "GLTF"), [game]))
+        self.assertEqual(setting(choice("FBX", "GLTF"), [game, render]), "GLTF")
+        self.assertIsNone(setting(choice("FBX", "GLB"), []))
+        self.assertEqual(setting(choice("fbx", "gltf", type="multiselect", default=["fbx"]), [render]), ["fbx", "gltf"])
+        # A quad mesh is an FBX whatever is asked for.
+        self.assertIsNone(setting(choice("FBX", "GLTF"), [render], {"quad": True}, "tripo3d/p2"))
+        self.assertEqual(setting(choice("FBX", "GLTF"), [render], {"quad": "false"}, "tripo3d/p2"), "GLTF")
+
+
+class ModelNeedsTest(unittest.TestCase):
+    def test_wires_count_and_not_the_numbers_of_their_ports(self):
+        def over(cap, *wired):
+            try:
+                check_port_cap(wired, cap, "M", str, "image")
+                return ""
+            except NanoodleError as error:
+                return str(error)
+        self.assertEqual(over(2, "ref9", "ref"), "")
+        self.assertIn("limit for M is 2. Remove the wire to “ref12”", over(2, "ref12", "ref", "ref2"))
+        self.assertIn("can’t send “ref3” to M", over(0, "ref3"))
+
+    def test_the_step_that_a_refusal_names_takes_the_model(self):
+        def video(modality, flags, **more):
+            kinds = ("text_to_video", "image_to_video", "video_to_video", "audio_input")
+            return {"id": "m", "architecture": {"modality": modality}, "capabilities": {
+                kind: kind in flags for kind in kinds}, **more}
+        lengthen = {"parameters": {"task": {"options": [{"value": "extend"}]}}}
+        avatar = "Avatar / lipsync"
+        rows = (
+            (("image", "edit"), {"id": "acme/upscaler"}, {"image": "Edit"}),
+            (("image", "edit"), {"id": "acme/inpainting"}, {"image": "Inpaint", "edit": "Inpaint"}),
+            ((), video("image+audio->video", ("image_to_video", "audio_input"), tags=["avatar", "Audio-Driven"]),
+             {"tvideo": avatar, "ivideo": avatar, "vedit": avatar}),
+            ((), video("image->video", ("image_to_video",)), {"tvideo": "Image→Video"}),
+            ((), video("image+video->video", ("image_to_video", "video_to_video")),
+             {"tvideo": "Video edit", "ivideo": "Video edit"}),
+            ((), video("text->video", ("text_to_video", "video_to_video"), supported_parameters=lengthen),
+             {"tvideo": "Video edit", "ivideo": "Video edit"}),
+            ((), video("text+image->video", ("text_to_video", "image_to_video")), {}))
+        for steps, row, expected in rows:
+            named = {}
+            for ntype in steps or ("tvideo", "ivideo", "vedit", "lipsync"):
+                try:
+                    check_needs(ntype, row)
+                except NanoodleError as error:
+                    named[ntype] = re.search(r"Use it on the (.+) step\.$", str(error))[1]
+            with self.subTest(row["id"]):
+                self.assertEqual(named, expected)
+                # Never the step that was refused itself.
+                self.assertTrue({NODE_TYPES[ntype]["title"] for ntype in named}.isdisjoint(named.values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

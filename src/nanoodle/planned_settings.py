@@ -9,6 +9,7 @@ from .errors import NanoodleError
 from .fields import choice_options, chosen_option, wired_text
 from .graph import Node, field_wires
 from .inputs import stored_field
+from .model3d_request import is_mesh_link
 from .models import current_model
 from .quiet_wires import is_quiet_text
 from .setting_kit import setting_kit
@@ -16,7 +17,7 @@ from .setting_ports import is_setting_port, option_key
 from .steps import model_of
 from .voice_sample import is_unknown_sampler
 from .wired_model import fit_wired_model
-from .wired_settings import check_option_wire, fill_wired_settings, unread
+from .wired_settings import check_option_wire, check_switch_wire, fill_wired_settings, unread
 
 # What only the run can tell.
 UNKNOWN = object()
@@ -85,10 +86,11 @@ def stored_settings(node, links):
 
 def lacks_list(ntype, model, links, catalog):
     """Does this step wait for the list with its model? Without it nothing says how to read a text for a setting, or
-    whether the model takes a voice sample."""
+    whether the model takes a voice sample. The settings of a chat model are always the same."""
     kind = MODEL_KINDS.get(ntype)
     has_sample = ntype == "tts" and any(link.to_port == "audio" for link in links)
-    if not kind or not (_setting_wires(ntype, links) or (has_sample and is_unknown_sampler(model, catalog))):
+    if not kind or ntype == "llm" or not (
+            _setting_wires(ntype, links) or (has_sample and is_unknown_sampler(model, catalog))):
         return False
     if model is UNKNOWN:
         return not (catalog or {}).get(kind)
@@ -117,13 +119,23 @@ def planned_settings(node, model, links, text_of, catalog):
     return fill_wired_settings(node.type, ready.fields, texts, kit), known
 
 
+def refuse_answers(node, model, links, catalog):
+    """Refuse one of these wires, which bring the yes or no of a step, when it goes into a switch of this model."""
+    into = _setting_wires(node.type, links)
+    ready = Node(node.id, node.type, {**node.fields, "model": model}, node.name)
+    kit = setting_kit(ready, catalog) if into else None
+    for link in into if kit else ():
+        check_switch_wire(link.to_port, kit, ready.fields)
+
+
 def with_known_settings(graph, catalog):
     """The steps of a graph for the estimate, by id, with the model and the settings that such inputs give them."""
     wires = graph.wires()
     text_of = known_texts(graph, wires)
 
     def filled(node):
-        links = field_wires(graph, node, wires.inbound(node.id))
+        links = [link for link in field_wires(graph, node, wires.inbound(node.id))
+                 if not is_mesh_link(node, link, lambda: text_of(link))]
         try:
             model = planned_model(node, links, text_of) if links else UNKNOWN
             if model is UNKNOWN:

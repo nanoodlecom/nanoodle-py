@@ -4,13 +4,13 @@ Mirrors the loader semantics of the nanoodle editor (applyGraphData) and the
 exported-app runtime (play.html RUNTIME_JS runGraph step 1).
 """
 
-import itertools
 import math
 import re
 
-from .branches import is_branch_decider, plan_branches, potentially_skipped_nodes
+from .branches import is_run_if, takes_run_if
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of, strict_json
+from .input_wires import unconditional_competing_input_issues
 from .media import is_data_url
 from .models import RETIRED_DECIDE_MODELS, current_model
 from .public_link import saved_link
@@ -70,6 +70,8 @@ NODE_TYPES = {
     "join":       {"title": "Join",             "outputs": [("text", "text")], "static": ["a", "b"]},
     # An output for each of its names, see outputs_of.
     "split":      {"title": "Split text",       "outputs": [], "static": ["text"]},
+    # The text comes out of one of the two.
+    "compare":    {"title": "Compare",          "outputs": [("yes", "text"), ("no", "text")], "static": ["text"]},
     "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video", "document"],
                    "dynamic": [IMG_PORT_RE], "network": True},
     # 🎮 Steps in which a chat model writes a program and repairs it (makers.py). The first output of a game is
@@ -181,6 +183,7 @@ _WIRE_FIELDS = {
     "choice": ("options", "selected"),
     "join": ("sep",),
     "split": ("missing",),
+    "compare": ("value",),      # a wired "op" that names none of the ways would count as "at least"
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
@@ -289,19 +292,27 @@ class Graph(object):
 class WireIndex(object):
     """Wires by the node they enter and leave, in link order."""
 
-    __slots__ = ("links", "_into", "_from", "_fed")
+    __slots__ = ("links", "_arriving", "_into", "_from", "_fed")
 
     def __init__(self, links):
         self.links = list(links)
+        self._arriving = {}
         self._into = {}
         self._from = {}
         self._fed = set()
         for link in self.links:
-            self._into.setdefault(link.to_node, []).append(link)
+            self._arriving.setdefault(link.to_node, []).append(link)
+            if not is_run_if(link):
+                self._into.setdefault(link.to_node, []).append(link)
             self._from.setdefault(link.from_node, []).append(link)
             self._fed.add((link.to_node, link.to_port))
 
+    def arriving(self, node_id):
+        """All wires into a node, also those that only say whether it runs."""
+        return self._arriving.get(node_id, [])
+
     def inbound(self, node_id):
+        """The wires that bring a node something."""
         return self._into.get(node_id, [])
 
     def outbound(self, node_id):
@@ -406,7 +417,8 @@ def wire_problem(graph, link):
         return "unsupported-target-port", (
             '%s feeds "%s" of %s, which decides how the graph runs and cannot come from a wire.'
             % (wire, port, display_name(target)))
-    if target.type in NODE_TYPES and not is_input_port(target, port) and not is_field_target(target, port):
+    if target.type in NODE_TYPES and not is_input_port(target, port) and not is_field_target(target, port) and not (
+            is_run_if(link) and takes_run_if(target.type)):
         return "invalid-target-port", ('%s uses undeclared target port "%s" on %s'
                                        % (wire, port, display_name(target)))
     if source.type in NODE_TYPES and target.type in NODE_TYPES:
@@ -425,87 +437,6 @@ def wire_issue(graph, link):
     """The message of wire_problem, or None."""
     problem = wire_problem(graph, link)
     return problem[1] if problem else None
-
-
-def competing_input_issues(links):
-    """Name inputs with more than one source among the supplied eligible wires."""
-    sources = {}
-    for link in links:
-        target = (link.to_node, link.to_port)
-        sources.setdefault(target, set()).add((link.from_node, link.from_port))
-    issues = []
-    for (node, port), endpoints in sources.items():
-        if len(endpoints) > 1:
-            addresses = sorted("%s.%s" % endpoint for endpoint in endpoints)
-            issues.append("input %s.%s has competing wires from %s. Leave one active wire for this input."
-                          % (node, port, ", ".join(addresses)))
-    return sorted(issues)
-
-
-_OPTIONAL_OUTPUTS = {
-    "edit": ("layers",),
-    "inpaint": ("layers",),
-    "sprite-stack-render": ("video",),
-    "render3d": ("image", "video"),
-}
-
-
-def _always_brings(graph, link):
-    """Does the step before give this output whenever it runs? A wire from the yes or no of a Decide counts: on the
-    other route it is not there at all."""
-    source = graph.node(link.from_node)
-    # A step that is skipped when it fails can have a fallback on the same input.
-    if source.fields.get("onError") == "skip":
-        return False
-    if source.type == "model3d":
-        return link.from_port == "model"
-    if source.type in ("tvideo", "ivideo", "vedit"):
-        return link.from_port == "video"
-    # Endpoint output follows its route; indexed extraction can yield fewer frames.
-    return source.type not in ("endpoint", "vframes") and link.from_port not in _OPTIONAL_OUTPUTS.get(source.type, ())
-
-
-# With more Decides than this, a broken join is only found when the run gets there.
-_MAX_ROUTERS = 8
-
-
-def _broken_joins(graph, order, wires, sure):
-    """Two wires may share an input when a Decide runs only one of them. Steps where both are active
-    whatever is answered stop with "competing wires" once the steps before them are paid for. Each set of
-    answers is tried the way a run reads it. Steps behind a gate are left alone, because they may not run
-    at all. ``sure`` are the wires that always bring something."""
-    routers = [nid for nid in order if is_branch_decider(graph.node(nid))]
-    if len(routers) > _MAX_ROUTERS or not competing_input_issues(sure):
-        return []
-    behind_gate = potentially_skipped_nodes(graph, wires.links, routes=False)
-    stuck, fine = {}, set()
-    for answers in itertools.product(("no", "yes"), repeat=len(routers)):
-        given = {nid: {"decision": {"branch": answer}} for nid, answer in zip(reversed(routers), answers)}
-        branches = plan_branches(graph, order, wires)
-        if branches is None:
-            return []
-        for nid in order:
-            active = branches.active_links(nid, given.get)
-            if not active or not branches.is_routed(nid) or nid in behind_gate:
-                continue
-            issues = competing_input_issues(link for link in active if link in sure)
-            if issues:
-                stuck[nid] = issues[0]
-            else:
-                fine.add(nid)
-    return [issue for nid, issue in stuck.items() if nid not in fine]
-
-
-def unconditional_competing_input_issues(graph, order):
-    """Inputs that are sure to get two values. Branches and optional outputs resolve at run time."""
-    links = [link for link in graph.valid_links()
-             if graph.node(link.from_node).type in NODE_TYPES and graph.node(link.to_node).type in NODE_TYPES]
-    if not competing_input_issues(links):
-        return []
-    sure = {link for link in links if _always_brings(graph, link)}
-    maybe_skipped = potentially_skipped_nodes(graph, links)
-    return sorted([*competing_input_issues(link for link in sure if link.to_node not in maybe_skipped),
-                   *_broken_joins(graph, order, WireIndex(links), sure)])
 
 
 # Media fields hold a data: or http(s) URL (the editor writes data: URLs; hand-authored
@@ -704,10 +635,10 @@ def topo_order(graph, links=None):
 
 def feeds_input(node, link, source=None):
     """Does this wire from the step ``source`` feed an input of the step?"""
-    # A text wire selects a 3D generator. A model wire supplies a mesh. Every output of these two is text, whatever
+    # A text wire selects a 3D generator. A model wire supplies a mesh. Every output of these three is text, whatever
     # it is called.
     is_choice = node.type == "model3d" and link.to_port == "model" and (
-        link.from_port == "text" or (source is not None and source.type in ("split", "decide")))
+        link.from_port == "text" or (source is not None and source.type in ("split", "decide", "compare")))
     return is_input_port(node, link.to_port) and not is_choice
 
 
@@ -719,18 +650,3 @@ def is_field_wire(node, link, source=None):
 def field_wires(graph, node, links):
     """Those of the inbound ``links`` of a node that replace its fields."""
     return [link for link in links if is_field_wire(node, link, graph.node(link.from_node))]
-
-
-def classify_inbound(node, links, step_of=lambda node_id: None):
-    """Split a node's inbound links into media/text INPUT ports vs FIELD OVERRIDES.
-
-    Declared static ports and dynamic families feed the node's input dict;
-    A declared field wire overrides the same-named field (that is how wired
-    prompt/system/lyrics/q replace typed values). Returns (inputs, overrides)
-    as {port_or_field: (from_node, from_port)}. ``step_of`` gives the node with an id.
-    """
-    inputs, overrides = {}, {}
-    for link in links:
-        found = overrides if is_field_wire(node, link, step_of(link.from_node)) else inputs
-        found[link.to_port] = (link.from_node, link.from_port)
-    return inputs, overrides

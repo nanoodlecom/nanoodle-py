@@ -6,9 +6,10 @@ from collections import namedtuple
 
 from .catalog import catalog_item, model3d_input_mods
 from .errors import NanoodleError
-from .graph import EDIT_IMG_RE
+from .graph import EDIT_IMG_RE, display_name
+from .models import ONE_MESH_FORMAT, QUAD_FBX_RE
 from .steps import as_dict, port_number
-from .unset import js_string, js_truthy
+from .unset import _JS_SPACE, js_string, js_trim, js_truthy
 
 _VIEW_KEYS = ("images", "image_urls", "view_images", "multiview_image_urls")
 _REFERENCE_KEYS = ("texture_image", "texture_image_url", "style_image", "ref_image")
@@ -74,14 +75,15 @@ def _missing(message):
 def plan_pictures(catalog, model, wired, mesh, reference):
     """Which picture goes where, as a PicturePlan. Raises when the model cannot take the pictures as they are
     wired: it would be paid for a result that lacks one. ``wired`` are the numbers of the image ports that bring
-    a picture, in order. ``mesh`` and ``reference`` say whether those are wired, also when the model takes none.
-    """
+    a picture, in order. ``mesh`` and ``reference`` say whether those are wired."""
     row = catalog_item(catalog, "model3d", model)
     takes, params, spec = model3d_input_mods(catalog, model), _params(row), model3d_views(row)
     # The website leaves out the picture at ``image`` for such a model and says so. It refuses the others, and so
     # do we.
     if not takes["image"] and any(port > 1 for port in wired):
         raise _unsupported("this 3D model takes no pictures — remove the image wires, or pick a model that does")
+    if mesh and takes["mesh"] is False:
+        raise _unsupported("Choose a model that accepts a 3D file.")
     ports, reference_key = wired if takes["image"] else [], None
     if reference:
         reference_key = next((key for key in _REFERENCE_KEYS if js_truthy(params.get(key))), None)
@@ -100,9 +102,7 @@ def plan_pictures(catalog, model, wired, mesh, reference):
     if row is None:
         return plan._replace(left=len(ports) - 1)
     if mesh and not (spec and spec.key == BESIDE_MESH_KEY):
-        raise _unsupported("this model takes no 3D file — remove the model wire, or pick a model that takes one"
-                           if takes["mesh"] is False else
-                           "this model takes a 3D file or several pictures, not both — remove one of them")
+        raise _unsupported("this model takes a 3D file or several pictures, not both — remove one of them")
     if not spec:
         raise _unsupported("this 3D model takes one picture, and %d are wired — remove the others, or pick a model "
                            "that takes several" % len(ports))
@@ -167,38 +167,80 @@ def move_views(inp, chosen, runs, catalog):
     return moved
 
 
-# The steps that open a 3D file here, and the port for it. They read GLB.
-_OPENS_GLB = {"render3d": "model", "slice-3d": "model", "game": "mesh[0-9]*", "build3d": "mesh"}
+def is_mesh_link(node, link, read):
+    """Does this wire bring a link to a 3D file as text to the ``model`` port of a 3D step, and not the name of a model?
+    ``read()`` gives what it brings."""
+    if node.type != "model3d" or link.to_port != "model":
+        return False
+    text = read()
+    return isinstance(text, str) and re.fullmatch("https://[^%s]+" % re.escape(_JS_SPACE), js_trim(text), re.I) is not None
 
 
-def feeds_glb_step(takers):
-    """Does one of these wires (engine.takers) lead to a step that opens a 3D file here?"""
-    return any(out == "model" and ntype in _OPENS_GLB and re.fullmatch(_OPENS_GLB[ntype], into)
-               for out, into, ntype in takers)
+def check_paint_model(settings, pictured, catalog, model):
+    """Meshy N1 paints from a picture. ``pictured``: is one wired?"""
+    if (js_truthy(_params(catalog_item(catalog, "model3d", model)).get("texture_model"))
+            and settings.get("texture_model") == "meshy-n1"
+            and js_string(settings.get("should_texture")) != "false" and not pictured):
+        raise _missing("Meshy N1 paints from a picture. Connect one, or pick another texture model.")
 
 
-def _is_glb(option):
-    value = option.get("value") if isinstance(option, dict) else option
-    return js_string(value).lower() == "glb"
+# The steps that open a 3D file here: the port for it, and the kinds of file they read.
+_READS_MESH = {"render3d": ("model", ("GLB", "GLTF")), "slice-3d": ("model", ("GLB", "GLTF", "PLY")),
+               "game": ("mesh[0-9]*", ("GLB",)), "build3d": ("mesh", ("GLB",))}
 
 
-def glb_setting(settings, catalog, model):
-    """(key, value, the value now) of the setting to change so that the model is exported as GLB. None when it is
-    already, or cannot be."""
+def mesh_readers(takers):
+    """Those that take the 3D file of a step on these wires (engine.takers): [(name, kinds that it reads)]."""
+    readers = []
+    for link, step in takers:
+        port, reads = _READS_MESH.get(step.type, (None, ()))
+        if port and link.from_port == "model" and re.fullmatch(port, link.to_port):
+            readers.append((display_name(step), reads))
+    return readers
+
+
+def _only_format(model, settings):
+    """The only kind of file that a model makes, or None. Tripo makes its quad meshes as FBX."""
+    quad = settings.get("quad")
+    return "FBX" if js_truthy(quad) and quad != "false" and QUAD_FBX_RE.search(model) else ONE_MESH_FORMAT.get(model)
+
+
+def unopened_mesh(settings, model, readers):
+    """What to say when the next step cannot open what this model makes, or "". The file is still good to save, so the
+    run goes on."""
+    made = _only_format(model, settings)
+    name = made and next((name for name, reads in readers if made not in reads), None)
+    if not name:
+        return ""
+    if made == "FBX":
+        return "Quads make this an FBX file, which %s can’t open. Turn quads off." % name
+    return "This model makes a %s file, which %s can’t open. Pick another model." % (made, name)
+
+
+def glb_setting(settings, catalog, model, readers):
+    """The setting to change so that the model is exported as GLB, or as glTF where it has no GLB and one of the next
+    steps reads that: (key, value, the value now, the kind). None when it is already, or cannot be."""
+    if not readers or _only_format(model, settings):
+        return None
     row = catalog_item(catalog, "model3d", model)
     defaults = as_dict(as_dict(as_dict(row).get("supported_parameters")).get("defaults"))
+
+    def kind_of(option):
+        return js_string(option.get("value") if isinstance(option, dict) else option).upper()
     for key, param in _params(row).items():
         options = as_dict(param).get("options")
         if not re.search(r"(?:^|_)format\Z|^target_formats\Z", key) or not isinstance(options, list):
             continue
-        glb = next((option for option in options if _is_glb(option)), None)
-        if glb is None:
+        listed = {kind_of(option): option for option in reversed(options)}
+        opens = next((kind for kind in ("GLB", "GLTF")
+                      if kind in listed and any(kind in reads for _name, reads in readers)), None)
+        if opens is None:
             continue
-        value = glb["value"] if isinstance(glb, dict) else glb
+        value = listed[opens]["value"] if isinstance(listed[opens], dict) else listed[opens]
         was = next((v for v in (settings.get(key), defaults.get(key), param.get("default")) if v is not None), None)
         if param.get("type") == "multiselect":
-            if isinstance(was, list) and was and not any(map(_is_glb, was)):
-                return key, [*was, value], was
-        elif was is not None and was != "" and not _is_glb(was):
-            return key, value, was
+            if isinstance(was, list) and was and opens not in map(kind_of, was):
+                return key, [*was, value], was, opens
+        elif was is not None and was != "" and kind_of(was) != opens:
+            return key, value, was, opens
     return None

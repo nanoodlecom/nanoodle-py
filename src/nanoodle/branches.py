@@ -1,89 +1,100 @@
-"""Conditional routing, in parity with nanoodle-js src/branches.mjs."""
+"""Which steps of a run are switched off: by a yes or no, or by "run only if"."""
+
+import re
 
 from .errors import NanoodleError
-from .fields import is_true, is_word
+from .fields import is_blank
 
 PORTS = ("yes", "no")
+# The input port that only says whether a step runs. Its wires bring no value and set no field.
+RUN_IF = "runIf"
 
 
-def is_branch_decider(node):
-    return node.type == "decide" and node.fields.get("branch") is True
+def is_run_if(link):
+    return link.to_port == RUN_IF
 
 
-def potentially_skipped_nodes(graph, links, routes=True):
-    """Nodes that may skip through a branch or legacy gate, for static preflight. Without ``routes``
-    only those behind a gate."""
-    fed = {(link.to_node, link.to_port) for link in links}
-    gates = {
-        node.id for node in graph.nodes.values()
-        if node.type == "decide" and not is_branch_decider(node)
-        and (is_true(node.fields.get("gate")) or (node.id, "gate") in fed)
-        and (is_word(node.fields.get("mode"), "yesno") or (node.id, "mode") in fed)
-    }
-    downstream = {}
-    skipped = set()
-    for link in links:
-        source = graph.node(link.from_node)
-        downstream.setdefault(link.from_node, set()).add(link.to_node)
-        if link.from_node in gates or (routes and is_branch_decider(source) and link.from_port in PORTS):
-            skipped.add(link.to_node)
-    pending = list(skipped)
-    while pending:
-        for target in downstream.get(pending.pop(), ()):
-            if target not in skipped:
-                skipped.add(target)
-                pending.append(target)
-    return skipped
+def takes_run_if(ntype):
+    """The steps that hold what the user puts in always run."""
+    return re.fullmatch("text|choice|upload|[avmd]upload|comment", ntype) is None
+
+
+def answers_yes_no(node):
+    """Does this step answer on one of its two ports, yes and no?"""
+    return node.type == "compare" or (node.type == "decide" and node.fields.get("branch") is True)
+
+
+def is_answer(link, source):
+    """Is this a wire from such an answer?"""
+    return link.from_port in PORTS and answers_yes_no(source)
+
+
+def _is_empty(value):
+    """Nothing, a blank text, or a list of nothing else."""
+    return all(map(_is_empty, value)) if isinstance(value, list) else is_blank(value)
 
 
 class _Branches(object):
     """The branches of one run."""
 
-    def __init__(self, wires, direct, selectors):
+    def __init__(self, wires, answers, selectors):
         self._wires = wires
-        self._direct = direct
+        self._answers = answers
         self._selectors = selectors
-        self._skipped = set()
+        self._skipped = {}
 
     def is_routed(self, nid):
         return nid in self._selectors
 
+    def by_run_if(self, nid):
+        """Of a step that active_links passed over: was it "run only if" that said no, and not its branch?"""
+        return self._skipped.get(nid) is True
+
     def active_links(self, nid, out_for):
-        """Today's inbound links of a step, or None when its branch was not taken. Ask in run order."""
+        """Today's inbound links of a step, or None when it is switched off. Ask in run order. ``out_for(node id)`` is
+        None for a step without a result: one that failed is left to those who handle failed steps."""
         def closed(link):
             if link.from_node in self._skipped:
                 return True
-            if link not in self._direct:
-                return False
-            branch = ((out_for(link.from_node) or {}).get("decision") or {}).get("branch")
-            return branch in PORTS and branch != link.from_port
+            out = out_for(link.from_node)
+            if link in self._answers:
+                branch = ((out or {}).get("decision") or {}).get("branch")
+                return branch in PORTS and branch != link.from_port
+            return is_run_if(link) and out is not None and _is_empty(out.get(link.from_port))
 
-        controls = self._selectors.get(nid)
-        if controls and all(closed(link) for link in controls):
-            self._skipped.add(nid)
+        shut = next((links for links in self._selectors.get(nid, ()) if all(map(closed, links))), None)
+        if shut:
+            self._skipped[nid] = is_run_if(shut[0])
             return None
-        return [link for link in self._wires.inbound(nid) if not closed(link)]
+        return [link for link in self._wires.arriving(nid) if not closed(link)]
 
 
 def plan_branches(graph, order, wires):
-    """The branches for one run over the steps in ``order``, or None when no wire leaves a yes or no."""
-    direct = set()
+    """The branches for one run over the steps in ``order``, or None when no wire can switch a step off.
+
+    A step has up to two sets of wires that can keep it from running, and needs an open one in each: its "run only
+    if" wires, and, of the others, the yes/no wires. Further downstream, where no yes/no wire arrives, any active
+    routed input opens a join.
+    """
+    answers = set()
     for link in wires.links:
         source = graph.node(link.from_node)
-        if source.type != "decide" or link.from_port not in PORTS:
+        if link.from_port not in PORTS or source.type not in ("decide", "compare"):
             continue
-        if not is_branch_decider(source):
+        if not answers_yes_no(source):
             raise NanoodleError("node %s: enable branching on Decide to wire %s"
                                 % (source.id, link.from_port), code="decide-branch")
-        direct.add(link)
-    if not direct:
+        answers.add(link)
+    if not answers and not any(map(is_run_if, wires.links)):
         return None
 
     selectors = {}
     for nid in order:
-        links = wires.inbound(nid)
-        controls = ([link for link in links if link in direct]
-                    or [link for link in links if link.from_node in selectors])
-        if controls:
-            selectors[nid] = controls
-    return _Branches(wires, direct, selectors)
+        links = wires.arriving(nid)
+        others = [link for link in links if not is_run_if(link)]
+        routes = ([link for link in others if link in answers]
+                  or [link for link in others if link.from_node in selectors])
+        sets = [found for found in ([link for link in links if is_run_if(link)], routes) if found]
+        if sets:
+            selectors[nid] = sets
+    return _Branches(wires, answers, selectors)
