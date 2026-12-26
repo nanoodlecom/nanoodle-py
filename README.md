@@ -200,8 +200,9 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 | local media† | resize, vframes, combine, soundtrack, trim, trimvideo, extractaudio, mixaudio |
 | NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§, game¶, draw2d¶, build3d¶ |
 
-These are all the steps of the editor. One more is not in it: **depthshift** makes a moving
-video out of a picture and its depth map. It is local and needs FFmpeg.
+These are the steps that the editor had on 2026-12-25. Newer ones, such as Compare, Split text and
+Overlay video, are not in this version yet. One more step is not in the editor: **depthshift** makes
+a moving video out of a picture and its depth map. It is local and needs FFmpeg.
 [Every step with its ports, fields and needs](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-format.md#node-types-and-ports).
 
 - † **FFmpeg:** these steps need `ffmpeg` and `ffprobe` on your `PATH`. Without them only `resize`,
