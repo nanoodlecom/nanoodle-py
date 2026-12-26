@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.0 (2026-12-25)
+## 0.11.0 (2026-12-26)
 
 ### New
 - **The Lettering step runs.** `lettering` cuts words from cloth or from a wired picture and sews them onto cloth or another picture. It is free and local, and needs the extra `render3d` and Chromium like `render3d`. Its pictures are the editor's, because the editor's own module draws them.
