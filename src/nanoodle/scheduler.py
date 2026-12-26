@@ -20,7 +20,7 @@ from .errors import NanoodleError, RunError
 from .fields import number_of, wired_text
 from .graph import (MAKER_TYPES, NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire,
                     wired_frames_floor)
-from .inputs import takes_text, wired_field
+from .inputs import stored_field, takes_text, wired_field
 from .iodef import derive_outputs
 from .missing_outputs import check_missing_files, check_still_render
 from .model3d_request import move_views
@@ -450,7 +450,7 @@ class GraphRun(object):
         reported by _ready."""
         wired = next((link for link in links if link.to_port == "timeoutMs"), None)
         if wired is None:
-            return node.fields.get("timeoutMs")
+            return stored_field(node, "timeoutMs")
         try:
             return wired_field(node, "timeoutMs", self._value(wired))
         except NanoodleError:

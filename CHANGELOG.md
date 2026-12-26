@@ -24,6 +24,7 @@
 - A graph file with a very long damaged `data:` URL no longer keeps the check before the run busy for minutes.
 - **A time limit that a Text brings to `split`, `dupload` or `vlettering` is checked before anything is paid.**
 - A saved setting of these steps below a wire that brings nothing is read as it is without the wire, so `Empty` counts as `empty`.
+- **The answer of a branching Decide that has no text to pass on leaves a saved number and a saved `timeoutMs` alone**, as it leaves a saved text. The step used to fail, because `yes` is no number.
 
 ## 0.11.0 (2026-12-25)
 

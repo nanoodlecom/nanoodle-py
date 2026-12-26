@@ -411,15 +411,6 @@ def check_access(graph, can_pay, api_key, base_url):
     check_base_url(base_url)
 
 
-def _step_limit(node, wires):
-    try:
-        return timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % node.id)
-    except NanoodleError:
-        if wires.fed(node.id, "timeoutMs"):     # the wire replaces it, or it is not set
-            return None
-        raise
-
-
 def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, is_last=False):
     """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole run. Raises when it
     cannot work. ``is_last``: the model lists that were missing have been asked for."""
@@ -449,8 +440,9 @@ def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog
             node.fields["url"] = ""
     apply_defaults(graph, specs, supplied)
     for node in graph.nodes.values():
-        with blamed(node):
-            node.fields["timeoutMs"] = _step_limit(node, wires)
+        if not wires.fed(node.id, "timeoutMs"):
+            with blamed(node):
+                node.fields["timeoutMs"] = timeout_ms(node.fields.get("timeoutMs"), "node %s timeoutMs" % node.id)
     steps, planner = certain_steps(graph, wires), _Planner(graph, wires, catalog, is_last)
     planned = check_steps(planner, steps)
     check_avatar_sounds(graph, steps, wires, {spec.node_id for spec, _value in found})

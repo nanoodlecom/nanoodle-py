@@ -218,13 +218,13 @@ def setting_value(spec, value, stored):
 
 # ---- stored and wired fields -----------------------------------------------------
 
-def _read_field(node, field, wired):
+def _read_field(node, field):
     """A stored value the way every runner should see it.
 
     Text is text in JavaScript's spelling, a model id and a link are trimmed, and a number
     or color is one; one that cannot be read counts as not set, so the step's default
     applies. A yes/no value and a choice get the spelling the steps compare. A list or
-    object where text belongs is refused, or counts as not set under a wire.
+    object where text belongs is refused.
     """
     value = node.fields.get(field)
     kind, words = _FIELD_KINDS.get((node.type, field)), _FIELD_WORDS.get((node.type, field))
@@ -233,8 +233,6 @@ def _read_field(node, field, wired):
     if words:
         return known_word(words, value)
     if kind in _TEXT_KINDS:
-        if wired and not is_scalar(value):
-            return None
         text = text_of(value, "node %s: %s" % (node.id, field))
         return current_model(node.type, text) if kind == "model" else text
     if kind in _READERS:
@@ -243,14 +241,19 @@ def _read_field(node, field, wired):
 
 
 def tidy_fields(node, wired):
-    """Read the stored fields. One of the ``wired`` ones is what is left when its wire brings nothing."""
+    """Read the stored fields, but none of the ``wired`` ones: see ``stored_field``."""
     for field in node.fields:
-        node.fields[field] = _read_field(node, field, field in wired)
+        if field not in wired:
+            node.fields[field] = _read_field(node, field)
 
 
 def stored_field(node, field):
-    """What is stored below a wire, read as it is without the wire: with the default of an input when it is unset."""
-    value = _read_field(node, field, True)
+    """What is stored below a wire that brought nothing, read as it is without the wire: with the default of an input
+    when it is unset. What cannot be read counts as unset too, because the run may be under way."""
+    try:
+        value = _read_field(node, field) if field != "timeoutMs" else timeout_ms(node.fields.get(field), field)
+    except NanoodleError:
+        value = None
     default = next((row[4] for row in INPUT_SPECS.get(node.type, ()) if row[0] == field), None)
     return default if value in (None, "") and not is_blank(default) else value
 

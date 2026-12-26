@@ -80,6 +80,20 @@ class BranchTest(MockedTest):
         self.assertEqual(ctx.exception.code, "competing-input-wires")
         self.assertEqual(self.mock.requests, [])
 
+    def test_a_bare_answer_leaves_a_saved_number_and_a_saved_time_limit_alone(self):
+        self.mock.script("POST", "/api/v1/decisions", decision({"type": "noul", "noul": 1}, 0.001))
+        self.mock.script("POST", "/api/v1/chat/completions", chat_response("ok"))
+        for saved in ({"temperature": "0.3"}, {"timeoutMs": "60000"}, {"temperature": "0.3", "timeoutMs": " 60000 "}):
+            with self.subTest(saved):
+                result = self.wf_dict({"nodes": [
+                    {"id": "route", "type": "decide", "fields": {"model": "m", "question": "Go?", "mode": "yesno", "branch": True}},
+                    {"id": "sink", "type": "llm", "fields": {"model": "m", "prompt": "typed", **saved}},
+                ], "links": [{"from": {"node": "route", "port": "yes"}, "to": {"node": "sink", "port": port}}
+                             for port in saved]}).run()
+                self.assertEqual(result.nodes["sink"].status, "done")
+                sent = self.mock.requests_to("/api/v1/chat/completions")[-1].json
+                self.assertEqual(sent["temperature"], 0.3 if "temperature" in saved else 0.8)
+
     def test_conditional_graph_and_retry(self):
         graph = json.loads(FIXTURE.read_text())
         cases = graph.pop("cases")
