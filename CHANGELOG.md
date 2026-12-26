@@ -24,6 +24,7 @@
 - A part of a recording for which the model sends no text at all is empty, without the notice that the names of the speakers are missing.
 - The estimate of a cut is certain when a known text sets its start or length.
 - A step that draws in Chromium no longer fails when a network of the computer comes or goes at that moment, such as that of a container.
+- The report and `result.nodes` have the working time, `ms`, of a step that failed, was skipped after a failure or closed its gate. It used to be `null`.
 
 ## 0.13.0 (2026-12-26)
 

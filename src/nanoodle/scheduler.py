@@ -228,6 +228,7 @@ class GraphRun(object):
         self.ready = [self.position[nid] for nid in order if not self.waiting_for[nid]]   # a heap
         self.startable = []       # (position, _Step) of steps that wait for a slot; a heap
         self.in_flight = {}       # node id -> _Step
+        self.began = {}           # node id -> when it went to work
         # (node id, future). Not a SimpleQueue: a signal that arrives as its get(timeout) runs
         # out can make it wait for ever, and Ctrl-C would then not stop the run.
         self.finished = queue.Queue()
@@ -492,7 +493,7 @@ class GraphRun(object):
     def _finish(self, nid, future):
         run = self.runs[nid]
         try:
-            run.out, seconds = future.result()
+            run.out = future.result()
         except DecideGateClosed as gate:
             # the decision ran and billed; "no" stops this branch on purpose
             run.out = gate.out
@@ -505,8 +506,7 @@ class GraphRun(object):
         except Exception as error:   # noqa: BLE001 - collected per node
             self._fail(nid, error)
         else:
-            run.ms = int(seconds * 1000)
-            self._settle(nid, "done", {"type": "node-done", "ms": run.ms, "cost_usd": run.cost_usd})
+            self._settle(nid, "done", {"type": "node-done", "ms": self._worked(nid), "cost_usd": run.cost_usd})
 
     def _fail(self, nid, error):
         run, node = self.runs[nid], self.graph.node(nid)
@@ -533,13 +533,17 @@ class GraphRun(object):
 
     def _settle(self, nid, status, event):
         """The one way a step ends: exactly one final event, then its dependents may go."""
-        self.runs[nid].status = status
+        self.runs[nid].status, self.runs[nid].ms = status, event.get("ms", self._worked(nid))
         self.unsettled -= 1
         for link in self.wires.outbound(nid):
             self.waiting_for[link.to_node] -= 1
             if not self.waiting_for[link.to_node]:
                 heapq.heappush(self.ready, self.position[link.to_node])
         self._progress({"type": event.pop("type"), "node_id": nid, "name": self._name(nid), **event})
+
+    def _worked(self, nid):
+        """How long a step has worked, in milliseconds. None when it never started."""
+        return int((time.monotonic() - self.began[nid]) * 1000) if nid in self.began else None
 
     def _name(self, nid):
         return display_name(self.graph.node(nid))
@@ -611,7 +615,7 @@ class GraphRun(object):
             engine.check_cancel()
             self._worker_progress({"type": "node-start", "node_id": nid, "name": self._name(nid)})
             engine.check_cancel()
-            started = time.monotonic()
+            self.began[nid] = time.monotonic()
             inputs = self._inputs(node, step.node, step.links)
             engine.check_cancel()
             engine.own_settings(node, ({}, not_sent))
@@ -642,7 +646,7 @@ class GraphRun(object):
             # the deadline must not become a successful output because the
             # scheduler was busy when the worker finished.
             engine.check_cancel()
-            return out, time.monotonic() - started
+            return out
 
     def _note_trim(self, node, trimmed):
         """Prompt length caps (see prompt_caps.py). Many image/video models reject an
