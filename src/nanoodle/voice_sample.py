@@ -39,17 +39,17 @@ def is_unknown_sampler(model, catalog):
     return _sample_key(model, _row_of(catalog, model)) is UNKNOWN
 
 
-def check_voice_sample(model, catalog, wired, sound=None, extra=None):
-    """Refuse a sample that this model cannot use, or its absence where the model has no other voice. ``sound`` is what
-    the wire brings, where that is known. ``extra()`` gives the advanced parameters, which can hold a sample too. None
-    when they are not known."""
+def check_voice_sample(model, catalog, wired, link=None, extra=None):
+    """Refuse a sample that this model cannot use, or its absence where the model has no other voice. ``link`` is what
+    kind of address the wire brings, where that is known (link_kind in link_only.py). ``extra()`` gives the advanced
+    parameters, which can hold a sample too; None when they are not known."""
     row = _row_of(catalog, model)
     sample, name = _sample_key(model, row), (row or {}).get("name") or model
     if wired and sample is UNKNOWN:
         raise unread()
     if wired and not sample:
         raise NanoodleError("%s can’t use a voice sample. Pick another model." % name, code="unsupported-model-input")
-    if wired and sample["link"] and sound and not re.match("https:", sound, re.I):
+    if wired and sample["link"] and link and link != "https":
         raise NanoodleError("%s only takes a voice sample by public link. Give the Audio input a link instead of a file, "
                             "or pick another model." % name, code="unsupported-model-input")
     if not wired and sample and sample is not UNKNOWN and sample["only"] and extra and not js_truthy(
@@ -69,9 +69,7 @@ def with_voice_sample(engine, node, sound, params):
     voice, also when the advanced parameters hold it."""
     model = model_of(node)
     sample = _sample_key(model, _row_of(engine.catalog, model))
-    if sound:
-        check_voice_sample(model, engine.catalog, True, sound)
-    elif not sample or sample is UNKNOWN:
+    if not sample or sample is UNKNOWN:
         return params
     if sound and not sample["link"]:
         from .local_media import sample_file

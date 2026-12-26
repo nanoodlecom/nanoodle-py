@@ -17,13 +17,14 @@ from .inline_images import INLINE_IMAGE_BUDGET, inline_length, send_pictures, te
 from .job_files import asset_outputs, reply_of, status_assets
 from .lora import lora_params
 from .media import as_url
-from .model3d_request import check_json_settings, feeds_glb_step, glb_setting, mesh_for, place_pictures, plan_pictures
+from .model3d_request import (check_json_settings, glb_setting, mesh_for, mesh_readers, place_pictures, plan_pictures,
+                              unopened_mesh)
 from .model3d_result import model3d_result, with_kinds
 from .model_settings import video_settings
 from .models import MESH_MODE_MODELS
 from .requirements import lipsync_needs_portrait, portrait_room, sound_too_long
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, model_of, port_number, prompt_of, text_field
-from .unset import js_string, js_trim, js_truthy
+from .unset import js_string, js_trim, js_truthy, well_formed
 from .video_reference import (port_name, source_key, video_entry, video_filled, video_job_opts, video_wires,
                               wire_keys)
 
@@ -64,7 +65,7 @@ def _finished(engine, node, run_id):
         what, interval, limit = "3D", engine.poll_model3d, engine.timeout_model3d
     else:
         what, interval, limit = "video", engine.poll_video, engine.timeout_video
-    path = VIDEO_STATUS + "?requestId=" + urllib.parse.quote(str(run_id), safe="")
+    path = VIDEO_STATUS + "?requestId=" + urllib.parse.quote(well_formed(js_string(run_id)), safe="")
     for answer, status, seconds in engine.poll_job(path, interval, limit, run_id, what):
         engine.note_poll(node, run_id, status, seconds)
         if status in FAILED:
@@ -149,42 +150,22 @@ def _keyframe_time(node):
     return max(0, number_of(node.fields.get("keyframeTime")) or 0)
 
 
-def _background(options, value):
-    if (options.get("output_format") or "mp4") != "mp4":
-        raise NanoodleError("Choose MP4 to use a background image.", code="invalid-setting")
-    url = as_url(value)
-    if not re.fullmatch(r"https://\S+", url, re.IGNORECASE):
-        raise NanoodleError("Use the sample background or connect an image with a public HTTPS URL.",
-                            code="invalid-input")
-    return url
-
-
 def run_vedit(engine, node, inp, on_cost):
     prompt = js_trim(text_field(node, "prompt"))
     entry, saved, own = _options(engine, node, inp)
     sent, pictures, params = {**own, **_source("video", inp["video"])}, [], entry.params
-    # A listed model never gets what its row lacks, not even a copy that
-    # modelOpts kept from another model. An unknown one gets what the graph says.
+    # check_step refuses a picture or keyframe that the model does not take. A listed model never gets what its row
+    # lacks, not even a copy that modelOpts kept from another model. An unknown one gets what the graph says.
     lacks = set()
-    if params is not None and not js_truthy(params.get("background_image")):
+    if inp.get("background"):
+        sent["background_image"] = as_url(inp["background"])
+    elif params is not None and not js_truthy(params.get("background_image")):
         lacks.add("background_image")
-        if inp.get("background"):
-            engine.input_dropped(node, "background image ignored — this model doesn't take one")
-    elif inp.get("background"):
-        sent["background_image"] = _background({**saved, **own}, inp["background"])
-    # The still a motion-transfer model animates, beside the clip that drives it. A model that also takes
-    # text would make a new video from the still and ignore the clip.
-    if inp.get("image"):
-        if params is None or ("image" in entry.mods and "video" in entry.mods and "text" not in entry.mods):
-            pictures.append(("imageDataUrl", as_url(inp["image"]), "character image"))
-        else:
-            engine.input_dropped(node, "character image ignored — this model would make a new video from it "
-                                       "instead of editing the clip")
     if params is not None and as_dict(params.get("keyframes")).get("type") != "array":
         lacks.add("keyframes")
-        if inp.get("keyframe"):
-            engine.input_dropped(node, "keyframe image ignored — this model doesn't take keyframes")
-    elif inp.get("keyframe"):
+    if inp.get("image"):    # the still that a motion-transfer model animates, beside the clip that drives it
+        pictures.append(("imageDataUrl", as_url(inp["image"]), "character image"))
+    if inp.get("keyframe"):
         pictures.append(("keyframes", as_url(inp["keyframe"]), "keyframe image"))
     kept = {key: value for key, value in saved.items() if key not in lacks}
     return _send(engine, node, on_cost, prompt, kept, sent, _extra_wires(engine, node, inp, entry, saved), pictures)
@@ -251,7 +232,7 @@ def run_lipsync(engine, node, inp, on_cost):
         if lipsync_needs_portrait(model_of(node), engine.catalog):
             pictures.append((as_url(inp["image"]), "portrait image"))
         else:
-            engine.input_dropped(node, "portrait image ignored — the catalog doesn't say this model animates one")
+            engine.input_dropped(node, "wired image ignored — this model doesn't take one")
     entry, saved, own = _options(engine, node, inp)
     wires = _extra_wires(engine, node, inp, entry, saved)
     if wires:       # two people: each voice goes out under its own name, and neither is cut
@@ -302,9 +283,6 @@ def run_model3d(engine, node, inp, on_cost):
     catalog, prompt = engine.catalog, js_trim(text_field(node, "prompt"))
     takes, (returns, picture) = model3d_input_mods(catalog, model), model3d_returns(catalog, model)
     mesh = mesh_for(model, js_trim(as_url(inp.get("model") or "")))
-    if mesh and takes["mesh"] is False:     # None: nobody knows, so the mesh goes out
-        engine.input_dropped(node, "This model generates from scratch — the model wire stays, but this run ignores it.")
-        mesh = ""
     if prompt and not takes["text"]:
         engine.note(node, "This model takes an image only — the prompt stays, but this run ignores it.")
         prompt = ""
@@ -314,7 +292,7 @@ def run_model3d(engine, node, inp, on_cost):
     wired = {port_number(port): js_trim(as_url(value))
              for port, value in {"image": node.fields.get("image"), **inp}.items()
              if EDIT_IMG_RE.match(port) and not is_blank(as_url(value))}
-    plan = plan_pictures(catalog, model, sorted(wired), bool(inp.get("model")), bool(inp.get("reference")))
+    plan = plan_pictures(catalog, model, sorted(wired), bool(mesh), bool(inp.get("reference")))
     if plan.left:
         engine.input_dropped(node, "%d view image(s) left out — without a model catalog nanoodle cannot tell how "
                                    "this model takes them" % plan.left)
@@ -323,12 +301,15 @@ def run_model3d(engine, node, inp, on_cost):
         settings["model_url"] = mesh
         if model in MESH_MODE_MODELS:
             settings["input_mode"] = "mesh"
-    glb = glb_setting(settings, catalog, model) if feeds_glb_step(engine.takers(node.id)) else None
+    readers = mesh_readers(engine.takers(node.id))
+    unopened, glb = unopened_mesh(settings, model, readers), glb_setting(settings, catalog, model, readers)
+    if unopened:
+        engine.sent_changed(node, "file-not-opened", unopened)
     if glb:
-        key, value, was = glb
+        key, value, was, opens = glb
         chosen, settings[key] = settings.get(key) is not None and not isinstance(was, list), value
         if chosen:
-            engine.own_settings(node, ({}, [{"field": key, "value": was, "used": value, "opens": "GLB"}]))
+            engine.own_settings(node, ({}, [{"field": key, "value": was, "used": value, "opens": opens}]))
     check_json_settings(place_pictures(settings, plan), catalog, model)
 
     # The wired pictures go out in this order: the single one or the views, then the reference.

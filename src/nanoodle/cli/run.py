@@ -1,13 +1,16 @@
 """nanoodle run: load, check, run, save, and with --json always one report on stdout."""
 
+import os
 import signal
 import threading
 import time
 import warnings
 
 from .. import MediaRef, NanoodleError, RunError
+from ..errors import LoadWarning
 from ..fields import round_half_up
 from ..graph import output_ports
+from ..parts_folder import PartsFolder
 from ..unset import folded
 from .load import load_workflow
 from .report import cli_message, print_json, put, refused_report, run_report, say
@@ -39,6 +42,7 @@ class _Interrupts(object):
         self.phase = self.RAISE
         self.source = None       # "Ctrl-C" or the signal's name once one arrived
         self.since = None        # when it arrived, or when saving began if that was later
+        self.is_urgent = False   # a second one arrived
         self._before = {}
 
     def _arrived(self, signum, _frame):
@@ -52,7 +56,7 @@ class _Interrupts(object):
             self.stop_run.set()
             return
         if self.phase != self.RAISE:
-            self.phase = self.HOLD
+            self.phase, self.is_urgent = self.HOLD, True
         raise KeyboardInterrupt
 
     def start_saving(self):
@@ -88,7 +92,7 @@ def _skipped(event):
     if event["reason"] == "gated":
         return "skipped — gate %s said no" % event["gated_by"]
     if event["reason"] == "branch":
-        return "skipped — its branch was not chosen"
+        return "skipped — %s" % ("“run only if” said no" if event.get("by_run_if") else "its branch was not chosen")
     return "skipped after failing — %s" % event["error"]
 
 
@@ -165,7 +169,8 @@ def _text_report(wf, result, saved):
                 if path:
                     lines.append("%s_frame%d: %s" % (key, number, path))
         elif value is not None:
-            lines.append("%s:\n%s" % (key, value))
+            side = " " + result.nodes[output.node_id].out["decision"]["branch"] if output.type == "compare" else ""
+            lines.append("%s%s:\n%s" % (key, side, value))
         elif folded(key) in result._gated_outputs:
             lines.append("%s: (skipped — the gate %r answered no)" % (key, result._gated_outputs[folded(key)]))
         else:
@@ -248,11 +253,29 @@ def _save(saved, steps, interrupts):
         interrupts.phase = interrupts.HOLD
 
 
+def _wait_for_parts(parts, interrupts):
+    """Wait for paid answers that are still on their way, before the program ends. False when that is interrupted."""
+    if interrupts.is_urgent:
+        parts.give_up()
+    if not parts.sending or interrupts.is_urgent:
+        return True
+    say("Waiting up to 2 minutes for the answer to a part that may be paid for. Press Ctrl-C to quit now.")
+    interrupts.phase = interrupts.RAISE
+    try:
+        parts.wait()
+        return True
+    except KeyboardInterrupt:
+        return False
+
+
 def run_command(args):
     wf, default_out = None, not args.out
+    folder = os.path.join(args.out or DEFAULT_OUT, "unfinished-parts")
+    parts = PartsFolder(folder, lambda error: say(
+        "warning: the paid parts of this step cannot be kept in %s: %s" % (folder, error)))
     with _Interrupts() as interrupts:
         try:
-            wf = load_workflow(args)
+            wf = load_workflow(args, parts)
             # A graph recovered from a damaged link, a media path that could not be
             # used, or a wire that was dropped changes what the run sends.
             for warning in wf.warnings:
@@ -278,8 +301,13 @@ def run_command(args):
         if failure is None and saved.errors:
             failure = NanoodleError(saved.errors[0]["message"], code="output-save-failed")
 
+        kept = [LoadWarning("the parts that are paid for are kept in %s — run the same command again, with the same --out, "
+                            "and only the missing parts are sent" % folder, "parts-kept")
+                ] if parts.left and not parts.failure else []
+        for warning in kept:
+            say("warning: %s" % warning)
         if args.json:
-            arrived = print_json(run_report(wf, result, saved, failure))
+            arrived = print_json(run_report(wf, result, saved, failure, kept))
         else:
             arrived = put(_text_report(wf, result, saved))
             _print_cost(result)
@@ -292,4 +320,6 @@ def run_command(args):
         elif isinstance(failure, RunError):
             say("run failed: %s" % failure)
         _print_job_notes(result)
+        if not _wait_for_parts(parts, interrupts):
+            return 130
         return 130 if interrupts.source else 1 if failure or not arrived else 0

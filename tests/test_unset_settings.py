@@ -20,6 +20,7 @@ from nanoodle.estimate import node_unit_usd
 from nanoodle.graph import Node
 from nanoodle.transport import HttpResponse
 from nanoodle.unset import is_unset, js_string
+from nanoodle.video_reference import check_video_ports, video_entry
 
 # Public catalog snapshot, not a payment receipt.
 with open(fixture("audit-1214-catalog.json"), encoding="utf-8") as _fh:
@@ -88,8 +89,17 @@ EXTRA = {
 CATS = dict(FIXTURE, video=FIXTURE["video"] + EXTRA["video"], audio=FIXTURE["audio"] + EXTRA["audio"])
 
 
-# A lip-sync model refuses a clip without the sound for the lips.
-EDIT_INPUTS = {"video": "https://media.invalid/in.mp4", "audio": "https://media.invalid/voice.mp3"}
+VOICE = {"audio": "https://media.invalid/voice.mp3"}
+
+
+def edit_inputs(model):
+    """A lip-sync model refuses a clip without the sound for the lips, and other models refuse the sound."""
+    clip = {"video": "https://media.invalid/in.mp4"}
+    try:
+        check_video_ports("vedit", video_entry(CATS, model), {}, ["audio"])
+    except NanoodleError:
+        return clip
+    return {**clip, **VOICE}
 
 
 def sent_body(node, inp=None, cats=CATS, numbers_as_text=False):
@@ -171,7 +181,8 @@ class UnsetSettingsTest(unittest.TestCase):
         for v, text in ((2 ** 53, "9007199254740992"), (2 ** 53 + 1, "9007199254740992"),
                         (2 ** 53 + 3, "9007199254740996"), (-(2 ** 53 + 3), "-9007199254740996"),
                         (123456789012345678901, "123456789012345680000"), (10 ** 400, "Infinity"),
-                        ([2 ** 53 + 1], "9007199254740992"), (-7, "-7"), (10 ** 20, "100000000000000000000")):
+                        ([2 ** 53 + 1], "9007199254740992"), (-7, "-7"), (10 ** 20, "100000000000000000000"),
+                        ([1, [None, [], ["a", [True]]], {}], "1,,,a,true,[object Object]"), ([], ""), ([[], []], ",")):
             self.assertEqual(js_string(v), text, repr(v)[:30])
         image = {"image": [{"id": "m", "pricing": {"per_image": {"1k": 0.02, "2k": 0.06}}}]}
         p = priced({"id": "i", "type": "image", "fields": {"model": "m", "prompt": "x", "size": 2 ** 53 + 1}}, image)
@@ -191,10 +202,9 @@ class UnsetSettingsTest(unittest.TestCase):
         checked = 0
         for m in CATS["video"]:
             checked += self.assert_empty_agrees({"id": "v", "type": "vedit", "fields": {"model": m["id"], "prompt": "x"}},
-                                                "duration", EDIT_INPUTS)
+                                                "duration", edit_inputs(m["id"]))
             checked += self.assert_empty_agrees({"id": "v", "type": "lipsync", "fields": {"model": m["id"], "prompt": "x"}},
-                                                "duration", {"image": PNG_DATA_URL,
-                                                             "audio": "https://media.invalid/voice.mp3"})
+                                                "duration", {"image": PNG_DATA_URL, **VOICE})
         self.assertEqual(checked, len(CATS["video"]) * 2 * len(UNSET))
 
     def test_unsent_edit_or_avatar_length_is_only_a_hint(self):
@@ -206,8 +216,7 @@ class UnsetSettingsTest(unittest.TestCase):
             pp = (m.get("supported_parameters") or {}).get("parameters") or {}
             if pp.get("duration") or pp.get("seconds") or (m.get("pricing") or {}).get("unit") == "input_video_second":
                 continue
-            for ntype, inp in (("vedit", EDIT_INPUTS),
-                               ("lipsync", {"image": PNG_DATA_URL, "audio": "https://media.invalid/voice.mp3"})):
+            for ntype, inp in (("vedit", edit_inputs(m["id"])), ("lipsync", {"image": PNG_DATA_URL, **VOICE})):
                 node = {"id": "v", "type": ntype, "fields": {"model": m["id"], "prompt": "x"}}
                 for d in ("1", "3", "10"):
                     what = "%s %s %s" % (ntype, m["id"], d)
@@ -415,8 +424,7 @@ class UnsetSettingsTest(unittest.TestCase):
             # (even one holding 5) asks for one image, and is priced as one.
             checked += self.assert_empty_agrees(node, "variations")
             checked += self.assert_empty_agrees({"id": "i", "type": "edit", "fields": {"model": m["id"], "prompt": "a fox"}},
-                                                "size", {"image": PNG_DATA_URL, "image2": PNG_DATA_URL,
-                                                         "image3": PNG_DATA_URL})
+                                                "size", {"image": PNG_DATA_URL})
         self.assertEqual(checked, len(CATS["image"]) * 3 * len(UNSET))
         # A seed goes out as given (0 is a seed) and never changes the price.
         for m in CATS["image"]:

@@ -309,8 +309,9 @@ def _shown_size(data, what):
 
 def mask_to_source(mask_url, source_url, fetcher=None, **limits):
     """The mask drawn on black at the source's size: white is repainted, and whatever
-    the mask leaves transparent is kept. ``fetcher(url)`` downloads without the key."""
-    from .pictures import draw, on_black, open_upright
+    the mask leaves transparent is kept. A cutout becomes white, whatever its colors. ``fetcher(url)`` downloads
+    without the key."""
+    from .pictures import draw, mask_on_black, open_upright
     source, mask = media_bytes(source_url, fetcher), media_bytes(mask_url, fetcher)
     if sniff_mime(source) == SVG:
         size = open_upright(source, "the source image", **limits).size
@@ -320,5 +321,5 @@ def mask_to_source(mask_url, source_url, fetcher=None, **limits):
         _shown_size(mask, "the mask")       # one that is too large is refused before it is decoded
     image = open_upright(mask, "the mask", size, **limits)
     out = io.BytesIO()
-    on_black(draw(image, size, 0, 0, *size)).save(out, "PNG")
+    mask_on_black(draw(image, size, 0, 0, *size)).save(out, "PNG")
     return make_data_url(out.getvalue(), "image/png")

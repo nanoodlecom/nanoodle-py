@@ -38,7 +38,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Optional
 
-from .unset import js_trim
+from .unset import js_string, js_trim
 
 # Character caps by model id. Mirrors nanoodle-js PROMPT_CAPS verbatim.
 PROMPT_CAPS = {
@@ -237,6 +237,17 @@ def fit_prompt_text(s: Optional[str], cap: int) -> str:
     return _from_units(js_trim(head[:word] if word >= floor else head))
 
 
+# The lowest limit of a listed Speech model. Nobody has to ask for the list because of a text that is not longer.
+SHORTEST_SPEECH = 200
+
+
+def speaks_in_parts(node):
+    """Does this step speak a text over the limit in parts (speech_parts.py)? A model that designs a voice makes another
+    one for every request."""
+    return _node_type(node) == "tts" and not re.search(
+        "voice-design", js_string(_node_fields(node).get("model") or ""), re.I)
+
+
 def with_fitted_prompt(node, fields, catalog=None, learned=None):
     """Fit the prompt rather than lose the run to a 400 the caller cannot act on.
 
@@ -246,7 +257,7 @@ def with_fitted_prompt(node, fields, catalog=None, learned=None):
     """
     cap = prompt_cap(node, catalog=catalog, learned=learned, fields=fields)
     p = (fields or {}).get("prompt")
-    if not cap or not isinstance(p, str):
+    if not cap or not isinstance(p, str) or speaks_in_parts(node):
         return fields, None
     # lengths are UTF-16 code units throughout — the unit the cap is stated in, and the
     # unit nanoodle-js reports, so the same graph discloses the same figures either side

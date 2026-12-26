@@ -3,12 +3,15 @@ song-count purge, and all three response branches (JSON url / runId poll /
 binary body with header cost)."""
 
 import json
+import shutil
 import unittest
+from unittest import mock
 
 from tests._util import FAST, MockedTest
 from tests.harness import binary_response
 
 from nanoodle import MediaRef, NanoodleError, RunError
+from nanoodle.linked_sound import split_song
 
 
 class TtsTest(MockedTest):
@@ -81,6 +84,15 @@ class TtsTest(MockedTest):
         self.assertEqual(self.mock.requests, [])
 
 
+class SplitSongTest(unittest.TestCase):
+    def test_a_job_without_a_sound_that_can_be_opened_brings_none(self):
+        for first, files, made in ((None, [["x"], {"stem": "vocals"}, {"stem": "drums", "url": 5}], {}),
+                                   ("https://cdn/v.mp3", [None], {"vocals": "https://cdn/v.mp3"}),
+                                   (None, [{"stem": "bass", "url": "https://cdn/b.mp3"}], {"bass": "https://cdn/b.mp3"})):
+            with self.subTest(files=files), mock.patch("nanoodle.linked_sound.linked_seconds", return_value=9):
+                self.assertEqual(split_song(None, "https://cdn/s.mp3", lambda extra: (first, files)), made)
+
+
 class MusicPollTest(MockedTest):
     def test_run_id_poll_branch_and_query_string(self):
         self.mock.script("POST", "/api/v1/audio/speech",
@@ -105,6 +117,13 @@ class MusicPollTest(MockedTest):
         self.assertEqual(result["Music"].url, "https://cdn/song.mp3")
         self.assertAlmostEqual(result.cost_usd, 0.05)   # charged at submit
         self.assertGreaterEqual(len(polls), 1)
+
+    def test_half_an_emoji_does_not_lose_a_job_that_is_paid(self):
+        self.mock.script("POST", "/api/v1/audio/speech", {"status": 200, "json": {"runId": "job-9", "cost": 0.05}})
+        self.mock.script("GET", "/api/tts/status", {"status": 200, "json": {"status": "completed", "audioUrl": "https://cdn/s.mp3"}})
+        wf = self.wf_dict({"nodes": [{"id": "n", "type": "music", "fields": {"model": "m\ud83d", "prompt": "lofi"}}]}, **FAST)
+        self.assertEqual(wf.run()["Music"].url, "https://cdn/s.mp3")
+        self.assertEqual(self.mock.requests_to("/api/tts/status")[0].query, "runId=job-9&model=m%EF%BF%BD&cost=0.05")
 
     def test_poll_completed_url_variant(self):
         self.mock.script("POST", "/api/v1/audio/speech", {"status": 200, "json": {"id": "j2"}})
@@ -290,7 +309,7 @@ class RemixTest(MockedTest):
                 (model, hosted, {"audio_url": saved, "audio": "unused"}, {"audio_url": saved}),
                 (model, inline, {"audio_url": saved}, {"audio_url": saved}),
                 (model, hosted, {"audio_url": " "}, {"audio_url": hosted}),
-                (model, inline, {}, {"audio": inline}),
+                (model, inline, {}, None),      # it takes only a link, also when no catalog says so
                 ("ace-step-cover", hosted, {}, {"audio": hosted}),
         ]:
             with self.subTest(name=name, extra=extra, src=src):
@@ -303,6 +322,12 @@ class RemixTest(MockedTest):
                     }},
                 ], "links": [{"from": {"node": "song", "port": "audio"},
                               "to": {"node": "cover", "port": "audio"}}]}, **FAST)
+                if expected is None:
+                    paid = len(self.mock.requests)
+                    with self.assertRaisesRegex(NanoodleError, "needs a hosted track") as ctx:
+                        wf.run()
+                    self.assertEqual((ctx.exception.code, len(self.mock.requests)), ("unsupported-model-input", paid))
+                    continue
                 wf.run()
                 req = self.mock.requests_to("/api/v1/audio/speech")[-1]
                 self.assertEqual(req.json, {"model": name, "input": "try jazz", **expected})
@@ -341,6 +366,7 @@ class RemixTest(MockedTest):
         self.assertIn("no audio", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_oversized_local_source_is_clear_error(self):
         big = "data:audio/mpeg;base64," + "A" * 4_700_000
         wf = self.wf_dict({"nodes": [

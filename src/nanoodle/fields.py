@@ -137,7 +137,7 @@ def tidy_number(n):
 
 def round_half_up(n):
     """The nearest whole number as JavaScript finds it: 2.5 is 3 (Python's own round makes it 2)."""
-    return math.floor(n + 0.5)
+    return math.floor(n + 0.5) if math.isfinite(n) else n
 
 
 def number_of(value):

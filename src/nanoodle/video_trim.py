@@ -13,7 +13,7 @@ from . import mp4cat
 from .errors import NanoodleError
 from .fields import number_of, round_half_up
 from .local_media import (_SLACK, _end_of, _failed, _ffmpeg, _probe_clip, _read_pictures, _run_args, _write_bytes,
-                          h264_args, work_folder)
+                          h264_args, seek_to, work_folder)
 from .media import make_data_url, media_bytes
 from .unset import js_string, js_trim
 
@@ -112,7 +112,7 @@ def _encoded_sound(path, start, seconds, rate, folder, ra):
     """The sound of the part as AAC, None when there is none left."""
     out = os.path.join(folder, "sound.m4a")
     layouts = "mono" if rate < 48000 else "mono|stereo"
-    _ffmpeg(["-ss", "%.6f" % start, "-t", "%.6f" % seconds, "-i", path, "-map", "0:a:0",
+    _ffmpeg([*seek_to(start), "-t", "%.6f" % seconds, "-i", path, "-map", "0:a:0",
              "-af", "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=" + layouts,
              "-c:a", "aac", "-b:a", str(rate), *_NO_NAMES, "-flags:a", "+bitexact", out], timeout=_ENCODE_S, **ra)
     with open(out, "rb") as f:

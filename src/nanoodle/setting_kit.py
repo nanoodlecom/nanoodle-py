@@ -11,12 +11,13 @@ from .fields import number_of
 from .graph import Node
 from .model_settings import (catalog_format, choices_of, image_lists, image_settings, range_of, range_values,
                              sample_rule, track_modes, video_settings, word_list)
+from .models import SOUND_EFFECT_RE, TEMPERATURE_LOCKED_RE
 from .price_tables import video_lora_on
 from .source_shape import source_shape
 from .steps import as_dict, model_of
 from .unset import _JS_SPACE, js_number, js_string, js_truthy
 from .video_reference import Entry, show_when_ok, video_entry, video_job
-from .wired_model import declared_options
+from .wired_model import row_options
 
 # The sizes offered for a picture model that lists none. Such a model gets any other size as well.
 _PICTURE_SIZES = (("1024x1024", "square"), ("1024x1536", "portrait"), ("1536x1024", "landscape"), ("auto", "auto"))
@@ -27,11 +28,12 @@ _SOUND_TYPES = ("mp3", "opus", "aac", "flac", "wav", "pcm")
 _MOST_SAMPLES = 16
 
 # One setting. ``options`` are the choices as (value, label), None for a number from ``low`` to ``high``, where
-# ``whole`` is one without decimals and ``time`` a length. ``saved`` is what goes out for the value in the fields.
+# ``whole`` is one without decimals and ``time`` a length. ``onoff`` is a switch. ``saved`` is what goes out for the
+# value in the fields.
 # ``match``: an edit can take the shape of its picture, "" or the choice that says so. ``free``: any text will do,
 # ``own(text)``: this one will. ``locked``: the model leaves no choice.
-Setting = namedtuple("Setting", "port label options low high time whole saved match free own locked",
-                     defaults=(None, None, None, False, False, None, None, False, None, False))
+Setting = namedtuple("Setting", "port label options low high time whole onoff saved match free own locked",
+                     defaults=(None, None, None, False, False, False, None, None, False, None, False))
 
 
 def _list(values):
@@ -49,7 +51,7 @@ def _is_one_word(text):
 def _picture_params(row):
     """The options that a picture model declares, in the form of a video entry."""
     params = {}
-    for key, option in declared_options(as_dict(row.get("supported_parameters"))).items():
+    for key, option in row_options(row).items():
         param = {"label": (key[0].upper() + key[1:]).replace("_", " "), "default": option.get("default"),
                  "hidden": option.get("hidden")}
         if "only" in option:
@@ -58,6 +60,8 @@ def _picture_params(row):
             param.update(type="select", options=[{"value": value} for value in option["values"]])
         elif option.get("min") is not None:
             param.update(type="integer" if option["int"] else "number", min=option["min"], max=option["max"])
+        elif option.get("onoff"):
+            param["type"] = "boolean"
         params[key] = param
     return params
 
@@ -73,12 +77,12 @@ def _picture_settings(node, row, _entry):
         value, left_open = source_shape(shapes or sizes, None) if sizes else (None, None)
         if value or left_open:
             out[-1] = out[-1]._replace(match=value or "")
-    else:
-        fixed, most = number_of(params.get("fixed_image_count")), number_of(params.get("max_output_images"))
-        if fixed and fixed > 1:
-            out.append(Setting("variations", "variations", _up_to(fixed, fixed), locked=True))
-        elif most and most > 1:
-            out.append(Setting("variations", "variations", _up_to(1, most)))
+    fixed, most = number_of(params.get("fixed_image_count")), number_of(params.get("max_output_images"))
+    converts = node.type != "image" and as_dict(node.fields.get("modelOpts")).get("vector_operation") == "convert"
+    if fixed and fixed > 1:
+        out.append(Setting("variations", "variations", _up_to(fixed, fixed), locked=True))
+    elif most and most > 1 and not converts:
+        out.append(Setting("variations", "variations", _up_to(1, most)))
     out.append(Setting("seed", "Seed", whole=True))
     return out
 
@@ -165,6 +169,8 @@ def _sound_settings(node, row, catalog):
             add(rule["key"], "Samples", _up_to(rule["min"], most))
         add("seed", "Seed", whole=True)
         add("response_format", "Format", types)
+        if not SOUND_EFFECT_RE.search("%s %s" % (model_of(node), row.get("name") or "")):
+            add("instrumental", "Instrumental (no vocals)", onoff=True)
     elif node.type == "tts":
         if word_list(params.get("voices")):
             add("voice", "Voice", _list(params["voices"]), own=is_own_voice)
@@ -188,7 +194,17 @@ def _sound_settings(node, row, catalog):
     return out
 
 
+def _chat_settings(model, row):
+    """A chat model has these with or without a list that knows it."""
+    can = as_dict(row).get("capabilities")
+    out = [] if TEMPERATURE_LOCKED_RE.search(model) else [Setting("temperature", "temperature", low=0, high=2)]
+    if not js_truthy(can) or js_truthy(as_dict(can).get("reasoning")):
+        out.append(Setting("showThinking", "show thinking", onoff=True))
+    return out
+
+
 _PIECE = [Setting("start", "start (sec)", low=0, time=True), Setting("length", "length (sec)", low=0, time=True)]
+_SIDES = [Setting("width", "width (px)", low=1, whole=True), Setting("height", "height (px)", low=1, whole=True)]
 
 
 class SettingKit(object):
@@ -203,7 +219,7 @@ class SettingKit(object):
             job = video_job(node.type, self.entry, {})
             self.job_key = job and job.key
         elif self._kind == "image":
-            self.entry = Entry(None, _picture_params(row), {}, as_dict(row.get("pricing")), (), "", False, False)
+            self.entry = Entry(None, None, _picture_params(row), {}, as_dict(row.get("pricing")), (), "", False, False)
 
     def _with(self, fields):
         return Node(self._node.id, self._node.type, fields)
@@ -211,7 +227,9 @@ class SettingKit(object):
     def settings(self, fields):
         """The plain ones that the model has beside these ``fields``. One can change which choices another has."""
         if not self._kind:
-            return _PIECE
+            return _SIDES if self._node.type == "resize" else _PIECE
+        if self._kind == "chat":
+            return _chat_settings(model_of(self._node), self._row)
         if self._kind == "audio":
             return _sound_settings(self._with(fields), self._row, self._catalog)
         read = _clip_settings if self._kind == "video" else _picture_settings
@@ -227,16 +245,16 @@ class SettingKit(object):
     def elsewhere(self, key):
         """Does another model of the list have this option?"""
         def options(row):
-            listed = as_dict(as_dict(row).get("supported_parameters"))
             if self._kind == "image":
-                return declared_options(listed)
+                return row_options(as_dict(row))
+            listed = as_dict(as_dict(row).get("supported_parameters"))
             return listed if listed.get("parameters") is None else as_dict(listed["parameters"])
         return any(key in options(row) for row in self._catalog[self._kind])
 
 
 def setting_kit(node, catalog):
     """The SettingKit of a step with its fields, its model among them. None when no list has the model, so that no
-    text can be read."""
+    text can be read. A chat model needs none."""
     kind = MODEL_KINDS.get(node.type)
     row = kind and catalog_item(catalog, kind, model_of(node))
-    return None if kind and not row else SettingKit(node, catalog, row)
+    return None if kind and kind != "chat" and not row else SettingKit(node, catalog, row)

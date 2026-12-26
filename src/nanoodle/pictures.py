@@ -152,6 +152,49 @@ def on_black(image):
     return image.convert("RGB")
 
 
+_ROWS = 256     # looked at in one go
+
+
+def _is_cutout(image):
+    """Is this mask a cutout? It has see-through parts, and colors or one flat tone: its shape is the mask. Brush strokes
+    are white already, and a drawn mask has dark and light parts in shades of grey. Very faint pixels do not tell their
+    color."""
+    from PIL import ImageMath
+    if image.mode != "RGBA" or image.getextrema()[3][0] >= 250:
+        return False
+
+    def shown(given, band):
+        """A canvas keeps a color multiplied by its opacity, in whole numbers, so a faint one comes back changed."""
+        alpha = given["a"]
+        return ((given[band] * alpha * 2 + 255) / 510 * 510 + alpha) / (alpha * 2)
+
+    def extreme(given, which):
+        return given[which](given[which](shown(given, "r"), shown(given, "g")), shown(given, "b"))
+
+    def tones(rows, pick):
+        return ImageMath.lambda_eval(lambda given: given["convert"](pick(given), "L"),
+                                     **dict(zip("rgba", rows.split())))
+    white, seen, hued, dark, light = True, 0, 0, 255, 0
+    for top in range(0, image.height, _ROWS):
+        rows = image.crop((0, top, image.width, min(image.height, top + _ROWS)))
+        low, high = tones(rows, lambda given: extreme(given, "min")), tones(rows, lambda given: extreme(given, "max"))
+        alpha = rows.getchannel("A")
+        any_opacity, enough = (alpha.point([255 * (value >= least) for value in range(256)]) for least in (1, 32))
+        white = white and not sum(low.histogram(any_opacity)[:250])
+        lows, highs = low.histogram(enough), high.histogram(enough)
+        seen += sum(lows)
+        hued += sum(ImageMath.lambda_eval(lambda given: given["convert"]((given["h"] - given["l"] > 24) * 255, "L"),
+                                          l=low, h=high).histogram(enough)[1:])
+        dark = min(dark, next((tone for tone, count in enumerate(highs) if count), 255))
+        light = max(light, next((tone for tone in range(255, -1, -1) if lows[tone]), 0))
+    return not white and (hued > seen / 100 or light - dark < 96)
+
+
+def mask_on_black(image):
+    """The mask that goes out: on black, and a cutout in white."""
+    return image.getchannel("A").convert("RGB") if _is_cutout(image) else on_black(image)
+
+
 # ---- resize ---------------------------------------------------------------------
 
 def resize_plan(sw, sh, mode, tw, th):

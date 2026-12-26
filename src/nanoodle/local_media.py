@@ -414,23 +414,34 @@ def fit_image_jpeg(url, max_dim, budget, fetcher=None, cancel_check=None, deadli
 
 # The bytes that a WAV header of ffmpeg can take before the sound.
 _WAV_HEADER_ROOM = 128
+# Long enough for ten hours of sound on a slow computer.
+_CUT_S = 10 * 60
+# ffmpeg begins to decode this many seconds before a cut: the first frames of an MP3 need the ones before them, and would
+# be silent.
+_RUN_UP = 1
+
+
+def seek_to(seconds):
+    """ffmpeg's option to begin reading at this second. None for the start: a jump to 0 drops the first packet of a clip
+    whose sound begins a little before its picture, as Opus does in a WebM."""
+    return ["-ss", "%.6f" % seconds] if seconds > 0 else []
 
 
 def trim_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, fetcher=None, whole_if_blank=False,
-                      cancel_check=None, deadline=None):
+                      cancel_check=None, deadline=None, on_reduced=lambda rate: None):
     """A piece of a sound as WAV. Without a length above 0 it is 30 seconds, or
     with ``whole_if_blank`` the rest of the clip. A common WAV file needs no ffmpeg.
-    ``sound`` is a rate in Hz for mono, or "full" or "fit" for the clip's own sound, which becomes 16 kHz
-    mono when it is too long for that; see wav.sound_for."""
+    ``sound`` and ``on_reduced`` as in wav.cut."""
     check = cancel_check or (lambda: None)
     check()
     start, length = max(0, number_of(start) or 0), number_of(length) or 0
-    default = None if whole_if_blank else 30
+    default = None if whole_if_blank else wav.DEFAULT_TRIM_SECONDS
     data = media_bytes(url, fetcher)
-    cut = wav.cut(data, start, length, sound, default, check)
+    cut = wav.cut(data, start, length, sound, default, check, on_reduced)
     if cut is None:
         try:
-            cut = _cut_with_ffmpeg(data, url, start, length, sound, default, _run_args(cancel_check, deadline))
+            cut = _cut_with_ffmpeg(data, url, start, length, sound, default, _run_args(cancel_check, deadline),
+                                   on_reduced)
         except NanoodleError as error:
             # Without ffmpeg many channels become one.
             if error.code == "missing-tool":
@@ -451,24 +462,47 @@ def _seconds_of(path, run_args):
     return number_of(said.get("format", {}).get("duration"))
 
 
-def _cut_with_ffmpeg(data, url, start, length, sound, default, ra):
+def sound_seconds(data, url, run_args):
+    """The length of a sound, None when nothing here can tell."""
+    seconds = wav.seconds_of(data)
+    if seconds is None:
+        with work_folder() as folder:
+            seconds = _seconds_of(_write_bytes(folder, "sound", data, url), run_args)
+    return seconds
+
+
+def _cut_with_ffmpeg(data, url, start, length, sound, default, ra, on_reduced):
     with work_folder() as folder:
         path = _write_bytes(folder, "sound", data, url)
         # When nothing says how long it is, ffmpeg still cuts what there is.
         start, seconds = wav.piece(start, length, _seconds_of(path, ra), default)
-        out = os.path.join(folder, "piece.wav")
+        out, early = os.path.join(folder, "piece.wav"), min(start, _RUN_UP)
 
         def write(*quality):
-            _ffmpeg(["-ss", str(start), "-i", path, *(["-t", str(seconds)] if seconds is not None else []),
-                     "-vn", *quality, "-c:a", "pcm_s16le", "-f", "wav", out], **ra)
+            _ffmpeg([*seek_to(start - early), "-i", path, "-ss", "%.6f" % early,
+                     *(["-t", str(seconds)] if seconds is not None else []),
+                     "-vn", *quality, "-c:a", "pcm_s16le", "-f", "wav", out], timeout=_CUT_S, **ra)
+
+        def write_own():
+            """The clip's own sound, or in mono at the best rate that is allowed."""
+            # ffmpeg stops soon after this many bytes, so a file that is not longer is complete.
+            most = math.floor((wav.MOST_CHARS.get(sound, wav.MOST_CHARS["full"]) - 100) * 3 / 4) + _WAV_HEADER_ROOM
+            write("-af", "aformat=channel_layouts=mono|stereo", "-fs", str(most))
+            rate, channels = wav.head_of(out)
+            if sound == "speech" and os.path.getsize(out) / rate / channels / 2 > wav.LONG_SPEECH:
+                write("-ac", "1", "-ar", str(wav.SPEECH_RATE))
+                return
+            smaller, used = [way.rate for way in wav.copies(0, rate, channels)[1:]], None
+            while smaller and os.path.getsize(out) > most:
+                used = smaller.pop(0)
+                write("-ac", "1", "-ar", str(used), *(["-fs", str(most)] if smaller else []))
+            if used and sound == "full":
+                on_reduced(used)
         try:
-            most = wav.OWN_SOUND_BYTES.get(sound)
-            if most:
-                # ffmpeg stops soon after this many bytes, so a file that is not longer is complete.
-                most += _WAV_HEADER_ROOM
-                write("-af", "aformat=channel_layouts=mono|stereo", "-fs", str(most))
-            if not most or os.path.getsize(out) > most:
-                write("-ac", "1", "-ar", str(wav.SPEECH_RATE if most else sound))
+            if isinstance(sound, str) and not (sound == "speech" and (seconds or 0) > wav.LONG_SPEECH):
+                write_own()
+            else:
+                write("-ac", "1", "-ar", str(wav.SPEECH_RATE if isinstance(sound, str) else sound))
         except NanoodleError as error:
             if re.search("does not contain any stream|no audio|matches no streams", str(error), re.I):
                 raise _failed("this clip has no sound in it — pick one that has, or turn on audio in the step that "
@@ -499,10 +533,7 @@ def sample_file(url, seconds, most, fetcher=None, cancel_check=None, deadline=No
     is short enough and has at most ``most`` characters stays as it is. Anything else becomes a mono WAV of its first
     ``seconds``."""
     data = media_bytes(url, fetcher)
-    file, length = make_data_url(data), wav.seconds_of(data)
-    if length is None:
-        with work_folder() as folder:
-            length = _seconds_of(_write_bytes(folder, "sound", data, url), _run_args(cancel_check, deadline))
+    file, length = make_data_url(data), sound_seconds(data, url, _run_args(cancel_check, deadline))
     fits = length is not None and length <= seconds + _SPARE_SECONDS
     if fits and len(file) <= most and (_is_mp3(data) or sniff_mime(data) == "audio/wav"):
         return file, False
@@ -511,11 +542,9 @@ def sample_file(url, seconds, most, fetcher=None, cancel_check=None, deadline=No
     return piece, is_full if length is None else not fits
 
 
-def extract_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, fetcher=None,
-                         cancel_check=None, deadline=None):
-    return trim_audio_to_wav(url, start, length, sound, fetcher=fetcher,
-                             whole_if_blank=True, cancel_check=cancel_check,
-                             deadline=deadline)
+def extract_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, **options):
+    """The same for the sound of a video, up to its end unless a length is given."""
+    return trim_audio_to_wav(url, start, length, sound, whole_if_blank=True, **options)
 
 
 # ---- reading a clip -------------------------------------------------------------------
@@ -524,6 +553,10 @@ def extract_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, fetcher=None
 _SLACK = 0.0005
 # Makes the pixels square, as a browser shows them: the shorter side grows.
 _SQUARE = "scale=round(iw*max(sar\\,1)):round(ih/min(sar\\,1)),setsar=1"
+# The pixel formats of ffmpeg that can have see-through parts, and what reads those of a WebM.
+_WITH_ALPHA = re.compile(r"rgba|bgra|argb|abgr|gbrap|yuva|ya\d|ayuv|vuya|pal8", re.A)
+_CLEAR_READERS = {"vp8": "libvpx", "vp9": "libvpx-vp9"}
+_AS_JPEG = ["-pix_fmt", "yuvj420p", "-q:v", "2"]
 
 
 def _probe_clip(path, ra):
@@ -531,12 +564,13 @@ def _probe_clip(path, ra):
     does not say) and how far apart the pictures are. ``even``: they are all that far apart, for sure.
     ``begins``: seconds from the start of the file to the first picture. ``colors``: how they are stored, None
     for what the file does not name. A browser then takes it as ``usual``, which goes by the height it is
-    stored with."""
+    stored with. ``mono``: has its first sound one channel? ``clear``: None when no part of a picture can be
+    see-through, else what ffmpeg needs before the file to read those parts."""
     result = _ffprobe([
         # Before 5.1 "stream_side_data=rotation" is an error.
-        "-show_entries", "stream=codec_type,width,height,sample_aspect_ratio,color_space,color_primaries,color_transfer,"
-        "start_time,duration,avg_frame_rate,r_frame_rate:"
-        "stream_disposition=attached_pic:stream_side_data_list:format=start_time,duration"], path, **ra)
+        "-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,sample_aspect_ratio,color_space,"
+        "color_primaries,color_transfer,start_time,duration,avg_frame_rate,r_frame_rate,channels:"
+        "stream_disposition=attached_pic:stream_tags:stream_side_data_list:format=start_time,duration"], path, **ra)
     streams = result.get("streams", [])
     v = next((s for s in streams if s.get("codec_type") == "video"
               and not s.get("disposition", {}).get("attached_pic")), None)
@@ -558,6 +592,10 @@ def _probe_clip(path, ra):
 
     def named(key):
         return None if v.get(key) in (None, "", "unknown", "reserved", "gbr") else v[key]
+    sound = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    # The readers that ffmpeg takes for VP8 and VP9 leave the see-through parts out.
+    says = any(name.lower() == "alpha_mode" and value == "1" for name, value in v.get("tags", {}).items())
+    reader = _CLEAR_READERS.get(v.get("codec_name")) if says else None
 
     return dict(width=width, height=height, frame=d / n,
                 duration=stated or number_of(file.get("duration")) or 0,
@@ -566,7 +604,8 @@ def _probe_clip(path, ra):
                             primaries=named("color_primaries"), transfer=named("color_transfer")),
                 # Matroska can state one rate for uneven pictures. It never states the length of a stream.
                 even=stated > 0 and v.get("avg_frame_rate") == v.get("r_frame_rate"),
-                audio=any(s.get("codec_type") == "audio" for s in streams))
+                audio=sound is not None, mono=sound is not None and sound.get("channels") == 1,
+                clear=["-c:v", reader] if reader else [] if _WITH_ALPHA.match(v.get("pix_fmt", "")) else None)
 
 
 def _read_pictures(path, ra):
@@ -706,19 +745,66 @@ def frame_pattern(folder, name):
     return os.path.join(str(folder).replace("%", "%%"), name)
 
 
-def _save_frames(path, folder, numbers, ra):
-    """Pictures by their number, in one pass over the clip. A number may come up more than once."""
-    wanted = sorted(set(numbers))
-    _ffmpeg(["-i", path, "-map", "0:V:0", "-vf", "select='%s',%s" % ("+".join("eq(n,%d)" % n for n in wanted), _SQUARE),
-             "-fps_mode", "passthrough", "-frames:v", str(len(wanted)), "-pix_fmt", "yuvj420p", "-q:v", "2",
-             "-start_number", "0", frame_pattern(folder, "frame-%d.jpg")], **ra)
-    saved = {}
-    for i, number in enumerate(wanted):
-        frame = os.path.join(folder, "frame-%d.jpg" % i)
-        if not os.path.isfile(frame):
+def _save_frames(path, folder, clip, count, numbers, ra):
+    """Pictures by their number, in one pass over the clip. A number may come up more than once. ``count`` of them were
+    asked for."""
+    wanted, clear, usual = sorted(set(numbers)), clip["clear"], clip["colors"]["usual"]
+
+    def save(ending, square, as_picture):
+        select = "select='%s',%s" % ("+".join("eq(n,%d)" % n for n in wanted), square)
+        _ffmpeg([*(clear or ()), "-i", path, "-map", "0:V:0", "-vf", select, "-fps_mode", "passthrough",
+                 "-frames:v", str(len(wanted)), *as_picture, "-start_number", "0",
+                 frame_pattern(folder, "frame-%d" + ending)], **ra)
+        paths = [os.path.join(folder, "frame-%d%s" % (i, ending)) for i in range(len(wanted))]
+        if not all(map(os.path.isfile, paths)):
             raise _failed("a video frame could not be read")
-        saved[number] = _data_url_from_file(frame, "image/jpeg")
+        return paths
+    if clear is None:
+        frames = [_data_url_from_file(frame, "image/jpeg") for frame in save(".jpg", _SQUARE, _AS_JPEG)]
+    else:
+        # A PNG holds red, green and blue, and ffmpeg would count every unnamed matrix as that of a small clip.
+        square = _SQUARE if clip["colors"]["matrix"] else _SQUARE.replace(",setsar", ":in_color_matrix=%s,setsar" % usual)
+        try:
+            paths = save(".png", square, ["-pix_fmt", "rgba"])
+        except NanoodleError as error:
+            if not re.search("unknown decoder", str(error), re.I):
+                raise
+            raise NanoodleError("this ffmpeg cannot read the see-through parts of the clip. Install an ffmpeg build "
+                                "with %s." % clear[1], code="missing-tool") from error
+        frames = _clear_stills(paths, _MOST_CLEAR / count, ra)
+    saved = dict(zip(wanted, frames))
     return [saved[number] for number in numbers]
+
+
+# Characters that pictures with see-through parts can take together.
+_MOST_CLEAR = 64 * 1024 * 1024
+
+
+def _clear_stills(paths, share, ra):
+    """The PNG files of a clip that can have see-through parts, as data: URLs. A JPEG would paint those parts, so only a
+    picture without any becomes one. One that takes more than its ``share`` of the room becomes a WebP."""
+    from PIL import Image
+
+    def drawn_as(path, kind, *args):
+        _ffmpeg(["-i", path, *args, "%s.%s" % (path, kind)], **ra)
+        return _data_url_from_file("%s.%s" % (path, kind), "image/" + kind)
+    urls = []
+    for path in paths:
+        url = _data_url_from_file(path, "image/png")
+        with Image.open(path) as picture:
+            is_clear = picture.getextrema()[3][0] < 255
+        if not is_clear:
+            url = drawn_as(path, "jpeg", *_AS_JPEG)
+        elif len(url) > share:
+            try:
+                url = drawn_as(path, "webp", "-c:v", "libwebp", "-quality", "90")
+            except NanoodleError as error:      # not every ffmpeg writes WebP
+                if error.code != "media-failed":
+                    raise
+        urls.append(url)
+        if sum(map(len, urls)) > _MOST_CLEAR and not all(one.startswith("data:image/jpeg") for one in urls):
+            raise _failed("These frames are larger than 64 MB together. Take fewer frames or use a smaller video.")
+    return urls
 
 
 def _jump_to_frame(path, folder, seconds, ra):
@@ -729,7 +815,7 @@ def _jump_to_frame(path, folder, seconds, ra):
         _ffmpeg(["-ss", str(at), "-i", path, "-map", "0:V:0", "-vf", _SQUARE,
                  # FFmpeg 8 needs an explicit JPEG format when a late
                  # seek returns no picture to negotiate one from.
-                 "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "2", frame], **ra)
+                 "-frames:v", "1", *_AS_JPEG, frame], **ra)
 
     try:
         grab(seconds)
@@ -748,8 +834,8 @@ def _jump_to_frame(path, folder, seconds, ra):
 def extract_video_frames(url, count=1, gap=0.5, dir="end", fetcher=None,
                          cancel_check=None, deadline=None, *, stride=None,
                          start_sec=None, end_sec=None):
-    """{"frame1": JPEG data URL, ...}. With a stride or a range the real display times
-    decide; without them the clip's stated length does, as in the browser."""
+    """{"frame1": data URL, ...}, JPEG but where a picture has see-through parts. With a stride or a range the
+    real display times decide; without them the clip's stated length does, as in the browser."""
     stride, start, end = frame_range(stride, start_sec, end_sec)
     n = max(1, min(MAX_FRAMES, int(number_of(count) or 1)))
     gap = number_of(gap)
@@ -760,19 +846,20 @@ def extract_video_frames(url, count=1, gap=0.5, dir="end", fetcher=None,
     ra = _run_args(cancel_check, deadline)
     with work_folder() as folder:
         path = _write_input(folder, "video", url, fetcher)
+        clip = _probe_clip(path, ra)
         if stride is not None or start is not None or end is not None:
             ticks, tick = _frame_times(path, cancel_check, deadline)
             if stride is None and (gap > 0 or n == 1) and _is_webm(path):
                 numbers = _frames_on_screen(path, ticks, tick, n, gap, start, end, from_end, ra)
             else:
                 numbers = _frames_in_range(ticks, tick, n, stride, gap, start, end, from_end)
-            frames = _save_frames(path, folder, numbers, ra)
+            frames = _save_frames(path, folder, clip, n, numbers, ra)
         else:
-            frames = _spaced_frames(path, folder, n, gap, from_end, ra)
+            frames = _spaced_frames(path, folder, clip, n, gap, from_end, ra)
     return {"frame%d" % i: frame for i, frame in enumerate(frames, 1)}
 
 
-def _spaced_frames(path, folder, count, gap, from_end, ra):
+def _spaced_frames(path, folder, clip, count, gap, from_end, ra):
     """Pictures ``gap`` seconds apart. Forward it is the first one at or after each time, as ffmpeg finds
     it. Back from the last one it is the picture that is on screen at that time."""
     clock, pictures = _read_pictures(path, ra)
@@ -783,7 +870,7 @@ def _spaced_frames(path, folder, count, gap, from_end, ra):
         times = [starts[max(0, bisect.bisect_right(starts, time + _SLACK) - 1)] for time in times]
     times = [max(0, time) for time in times]
     frames = []
-    if count <= max(2, last / _SECONDS_PER_JUMP):
+    if clip["clear"] is None and count <= max(2, last / _SECONDS_PER_JUMP):
         for seconds in times:
             frame = _jump_to_frame(path, folder, seconds, ra)
             if frame is None:
@@ -797,7 +884,7 @@ def _spaced_frames(path, folder, count, gap, from_end, ra):
     ticks, tick = _frame_times(path, ra["cancel_check"], ra["deadline"])
     numbers = [bisect.bisect_left(ticks, round_half_up((clock + seconds) / tick), 0, len(ticks) - 1)
                for seconds in times]
-    return frames + _save_frames(path, folder, numbers, ra)
+    return frames + _save_frames(path, folder, clip, count, numbers, ra)
 
 
 STILLS = 16
@@ -886,8 +973,9 @@ def _join_graph(clips, size, dedup, closing=""):
                 raise _failed("clip has no readable duration")
             if c["audio"]:
                 trim = f"atrim=start={skip:.6f}," if skip else ""
-                src = (f"[{i}:a:0]{trim}asetpts=PTS-STARTPTS,"
-                       "aresample=48000,aformat=channel_layouts=stereo,apad")
+                # ffmpeg takes 3 dB off one channel that becomes two. A browser does not.
+                stereo = "pan=stereo|c0=c0|c1=c0" if c["mono"] else "aformat=channel_layouts=stereo"
+                src = f"[{i}:a:0]{trim}asetpts=PTS-STARTPTS,aresample=48000,{stereo},apad"
             else:
                 # A silent clip must still occupy its place on the audio timeline.
                 src = "anullsrc=r=48000:cl=stereo"

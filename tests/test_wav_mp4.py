@@ -55,26 +55,38 @@ class WavTest(unittest.TestCase):
         with self.assertRaisesRegex(NanoodleError, r"\(9s\) is past the end of this clip, which is only 1\.0s") as ctx:
             wav.cut(tone(1, 8000, 1), 9, 1, 8000)
         self.assertEqual(ctx.exception.code, "media-failed")
+        with self.assertRaisesRegex(NanoodleError, "is past the end of this clip"):
+            wav.cut(tone(1, 8000, 1), 1e308, 1, 8000)
 
     def test_the_steps_that_take_a_sound_decide_its_quality(self):
-        for takers, sound in (((), "full"), (("trim", "soundtrack"), "full"), (("trim", "remix"), "fit"),
-                              (("cleanvoice",), "fit"), (("remix", "transcribe"), 16000), (("llm",), 16000),
-                              (("lipsync",), 16000)):
+        for takers, sound in (((), "full"), (("trim", "remix"), "full"), (("remix", "transcribe"), "full"),
+                              (("llm", "lipsync", "transcribe"), "speech"), (("game", "llm"), "fit")):
             self.assertEqual(wav.sound_for(takers), sound, takers)
 
     def test_a_clip_keeps_its_own_sound_up_to_a_size(self):
-        clip = tone(1, 44100, 2)
-        self.assertEqual(wav.cut(clip, 0, 0, "full"), clip)
-        self.assertEqual(wav.cut(clip, 0.5, 0, "fit"), wav._header(88200, 44100, 2) + clip[-88200:])
-        with mock.patch.dict(wav.OWN_SOUND_BYTES, fit=len(clip) - 45):
-            made = wav.cut(clip, 0, 0, "fit")
-        self.assertEqual((struct.unpack_from("<HHI", made, 20), len(samples_of(made))), ((1, 1, 16000), 16000))
+        clip, told = tone(1, 48000, 2), []
+        self.assertEqual(wav.cut(clip, 0, 0, "full", on_reduced=told.append), clip)
+        self.assertEqual(wav.cut(clip, 0.5, 0, "fit"), wav.header(96000, 48000, 2) + clip[-96000:])
+        full = 192000 * 4 / 3 + 100
+        for word in ("full", "fit"):
+            for room, rate, channels in ((full, 48000, 2), (full - 1, 44100, 1), (64200, 24000, 1), (1, 16000, 1)):
+                with self.subTest(word, room=room), mock.patch.dict(wav.MOST_CHARS, {word: room}):
+                    made = wav.cut(clip, 0, 0, word, on_reduced=told.append)
+                    self.assertEqual(struct.unpack_from("<HHI", made, 20), (1, channels, rate))
+                    self.assertAlmostEqual(len(samples_of(made)), rate * channels, delta=1)
+        self.assertEqual(told, [44100, 24000, 16000])       # for a request nobody has to know
 
     def test_numbers_of_another_kind_become_whole_ones(self):
         raw = array.array("f", (0, 0.5, -1, 1.5)).tobytes()
         clip = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(raw), b"WAVE", b"fmt ", 16, 3, 2, 8000, 64000, 8, 32,
                            b"data", len(raw)) + raw
         self.assertEqual(list(samples_of(wav.cut(clip, 0, 0, "full"))), [0, 16384, -32768, 32767])
+
+    def test_what_is_halfway_between_two_numbers_is_rounded_as_in_javascript(self):
+        # At the second of the new moments the mean is a third of 3, halved: 0.5, or a hair less.
+        raw = array.array("h", (0, 0, 0, 0, 3, 0, 3, 0)).tobytes()
+        cut = wav.cut(wav.header(len(raw), 32000, 2) + raw, 0, 0, 24000)
+        self.assertEqual(array.array("h", cut[44:]).tolist(), [0, 1, 2])
 
     def test_many_channels_become_one_without_ffmpeg(self):
         clip = tone(1, 16000, 6)
@@ -92,7 +104,7 @@ class WavTest(unittest.TestCase):
     def test_a_stop_is_noticed_within_a_long_clip(self):
         check = mock.Mock(side_effect=[None, None, NanoodleError("stop", code="cancelled")])
         with self.assertRaisesRegex(NanoodleError, "stop"):
-            wav.cut(tone(20, 16000, 1), 0, 0, 16000, None, check)
+            wav.cut(tone(20, 16000, 1), 0, 0, 8000, None, check)
 
 
 class Mp4JoinTest(unittest.TestCase):

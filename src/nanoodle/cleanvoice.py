@@ -15,9 +15,13 @@ the run does not download it to find out.
 import re
 
 from .errors import NanoodleError
+from .unset import js_trim
 
 CLEANVOICE_DEFAULT_MODEL = "elevenlabs/audio-isolation"
 CLEANVOICE_QUOTED_SECS = 60
+CLEANVOICE_FILE = (
+    "Clean voice needs a hosted file — NanoGPT downloads it from a public link, and a clip uploaded or made in your "
+    "browser has none. Wire a generated video or track, or paste a public https link to the recording.")
 _VIDEO_EXT = re.compile(r"\.(mp4|m4v|mov|webm|mkv|avi)(\?|#|$)", re.I)
 _HTTP = re.compile(r"^https?://", re.I)
 
@@ -27,9 +31,9 @@ def _text(v):
         return ""
     url = getattr(v, "url", None)
     if isinstance(url, str):
-        return url.strip()
+        return js_trim(url)
     if isinstance(v, str):
-        return v.strip()
+        return js_trim(v)
     return ""
 
 
@@ -49,10 +53,7 @@ def clean_voice_source(inp, fields):
         raise NanoodleError(
             "no audio — wire audio or a video in, or paste a public link to the recording", code="missing-input")
     if not _HTTP.match(url):
-        raise NanoodleError(
-            "Clean voice needs a hosted file — NanoGPT downloads it from a public link, "
-            "and a clip uploaded or made in your browser has none. Wire a generated video "
-            "or track, or paste a public https link to the recording.", code="invalid-input")
+        raise NanoodleError(CLEANVOICE_FILE, code="invalid-input")
     return {"url": url, "video": is_video}
 
 

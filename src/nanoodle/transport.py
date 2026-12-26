@@ -221,6 +221,8 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
         raise RequestNotSent("%s is not an http(s) address" % shown_url(url))
     url = quote(url, safe=_URL_SAFE, errors="replace")
     headers = dict(headers or {})
+    if any(re.search("[^\t -~\x80-\xff]", value) for value in headers.values()):
+        raise _not_sent(url, "a header (the key, for one) holds a line break or another character that cannot be sent")
     if http_pool.uses_proxy(url):
         return _through_proxy(method, url, headers, body, timeout, whole, leaving, answered, enough, arrived)
     parts = urlsplit(url)
@@ -242,11 +244,7 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
             sent = conn is not None and conn.began
             raise (_no_answer(url, e, timeout) if sent else _not_sent(url, e, timeout)) from None
         except ValueError:
-            if conn is None:
-                raise _not_sent(url, "the host name is not valid") from None
-            conn.close()
-            # The exception quotes the header, and the header can be the key.
-            raise RequestNotSent("the request has a header HTTP does not allow — check the API key") from None
+            raise _not_sent(url, "the host name is not valid") from None
         except NanoodleError:   # leaving() stopped it
             conn.close()
             raise
@@ -363,7 +361,7 @@ def follow_download(ask, url):
         return error
 
     here, public = web_address(url), not is_local_link(url)
-    address = here.href if here and origin_of(url) is None else url     # "https:/host/a.png" opens in a browser too
+    address = here.href     # the host that was looked at: urllib finds another one in "http://a.example\\@10.0.0.1/"
     for _ in range(DOWNLOAD_REDIRECTS + 1):
         resp = ask(address)
         location = resp.headers.get("location") if resp.status in (301, 302, 303, 307, 308) else None
@@ -384,6 +382,11 @@ RETRY_STATUSES = frozenset((408, 409, 425, 429))
 
 def may_pass(status):
     return status in RETRY_STATUSES or status >= 500
+
+
+def link_age(status):
+    """What to add to the message about a file that a site did not give."""
+    return " — its link may have expired" if status in (401, 403, 404, 410) else ""
 
 
 _DOWNLOAD_CHUNK = 256 * 1024
@@ -532,7 +535,8 @@ def download_to_file(url, path, headers=None, timeout=None,
                 status = e.code
                 e.close()
                 # Same wording as the engine's fetch_media error here.
-                err = NanoodleError("could not download media (%d)" % status, code="download", status=status)
+                err = NanoodleError("could not download media (%d)%s" % (status, link_age(status)), code="download",
+                                    status=status)
                 if may_pass(status):
                     last_error = err
                 else:
@@ -596,8 +600,12 @@ def encode_multipart(fields, file_field, filename, file_bytes, file_mime):
     """Build a multipart/form-data body. Returns (content_type, body_bytes).
 
     ``fields`` are plain text form fields, a list as several with the name and "[]". The file part is named
-    ``file_field`` (the NanoGPT transcription endpoint REQUIRES the name "file")."""
+    ``file_field`` (the NanoGPT transcription endpoint REQUIRES the name "file"). The type of the file comes from its
+    data: URL, so a line break in it must not begin a header or a field: this writes both as a browser does."""
     boundary = "----nanoodle" + uuid.uuid4().hex
+    filename = well_formed(filename).replace("\r", "%0D").replace("\n", "%0A").replace('"', "%22")
+    if not re.fullmatch("[ -~]+", file_mime or ""):
+        file_mime = "application/octet-stream"
     lines = []
     for name, value in ((name + "[]" * isinstance(value, list), item) for name, value in fields.items()
                         for item in (value if isinstance(value, list) else [value])):
@@ -608,7 +616,7 @@ def encode_multipart(fields, file_field, filename, file_bytes, file_mime):
     lines.append(b"--" + boundary.encode("ascii"))
     lines.append(('Content-Disposition: form-data; name="%s"; filename="%s"'
                   % (file_field, filename)).encode("utf-8"))
-    lines.append(("Content-Type: %s" % (file_mime or "application/octet-stream")).encode("utf-8"))
+    lines.append(("Content-Type: %s" % file_mime).encode("utf-8"))
     lines.append(b"")
     lines.append(file_bytes)
     lines.append(b"--" + boundary.encode("ascii") + b"--")

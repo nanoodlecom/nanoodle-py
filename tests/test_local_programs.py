@@ -119,6 +119,54 @@ class EncoderTest(FakeFfmpeg):
         self.assertEqual(local_media.h264_args()[1], "libx264")
 
 
+class ClearClipTest(FakeFfmpeg):
+    """A clip with see-through parts, for programs that not every computer has."""
+
+    CLIP = "data:video/webm;base64,AAAA"
+
+    def kinds(self, count, **files):
+        """What becomes of the pictures. ``files``: what ffmpeg makes of one, by the ending that is asked for."""
+        for kind, data in files.items():
+            with open(os.path.join(self.folder, kind), "wb") as f:
+                f.write(data)
+        self.program("ffprobe", """case "$*" in
+*packet=*) echo '{"packets":[%s]}';;
+*show_frames*) echo '{"streams":[{"time_base":"1/1"}],"frames":[%s]}';;
+*) echo '{"streams":[{"codec_type":"video","codec_name":"vp9","pix_fmt":"yuv420p","width":2,"height":2,"tags":{"ALPHA_MODE":"1"}}]}';;
+esac""" % (",".join('{"pts_time":"%d","duration_time":"1"}' % at for at in range(count)),
+           ",".join('{"best_effort_timestamp":%d}' % at for at in range(count))))
+        self.program("ffmpeg", """case "$*" in *"-c:v libvpx-vp9 -i"*|*libwebp*) ;; *) echo "read without the see-through parts" >&2; exit 1;; esac
+for last; do :; done; kind="%s/${last##*.}"
+[ -e "$kind" ] || { echo "Unknown ${last##*.}" >&2; exit 1; }
+i=0; case "$last" in *%%d*) while [ $i -lt %d ]; do /bin/cp "$kind" "${last%%%%%%d*}$i.png"; i=$((i+1)); done;; *) /bin/cp "$kind" "$last";; esac"""
+                     % (self.folder, count))
+        return {url[:15] for url in local_media.extract_video_frames(self.CLIP, count, 1, "start").values()}
+
+    def test_a_picture_that_takes_more_than_its_share_becomes_a_webp_and_never_a_jpeg(self):
+        out = io.BytesIO()
+        Image.frombytes("RGBA", (600, 600), os.urandom(600 * 600 * 4)).save(out, "PNG")
+        noise = out.getvalue()
+        self.assertGreater(len(noise) * 4 / 3, 2 ** 26 / 40)
+        self.assertEqual(self.kinds(2, png=noise, webp=b"x"), {"data:image/png;"})
+        self.assertEqual(self.kinds(40, webp=b"x"), {"data:image/webp"})
+        os.unlink(os.path.join(self.folder, "webp"))        # an ffmpeg that writes none keeps the PNG
+        with self.assertRaises(NanoodleError) as caught:
+            self.kinds(40)
+        self.assertEqual((caught.exception.code, str(caught.exception)), (
+            "media-failed", "These frames are larger than 64 MB together. Take fewer frames or use a smaller video."))
+
+    def test_an_ffmpeg_that_cannot_read_the_see_through_parts_says_so(self):
+        self.program("ffprobe", """case "$*" in
+*packet=*) echo '{"packets":[{"pts_time":"0"}]}';;
+*) echo '{"streams":[{"codec_type":"video","codec_name":"vp8","width":2,"height":2,"tags":{"alpha_mode":"1"},"time_base":"1/1"}],"frames":[{"best_effort_timestamp":0}]}';;
+esac""")
+        self.program("ffmpeg", """case "$*" in *"-c:v libvpx -i"*) echo "Unknown decoder 'libvpx'" >&2; exit 1;; esac""")
+        with self.assertRaises(NanoodleError) as caught:
+            local_media.extract_video_frames(self.CLIP, 1)
+        self.assertEqual(caught.exception.code, "missing-tool")
+        self.assertRegex(str(caught.exception), "see-through parts of the clip.*libvpx")
+
+
 class NeededProgramsTest(unittest.TestCase):
     """What is refused before the run on a computer that has none of the programs."""
 

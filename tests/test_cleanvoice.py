@@ -129,6 +129,13 @@ class CleanVoiceRunTest(MockedTest):
             clean_voice_source({}, {})
         self.assertIn("no audio", str(ctx.exception))
 
+    def test_space_around_a_link_is_what_javascript_calls_space(self):
+        link = "https://cdn.example/a.mp3"
+        self.assertEqual(clean_voice_source({}, {"url": "\ufeff" + link + "\u00a0"})["url"], link)
+        with self.assertRaises(NanoodleError) as ctx:
+            clean_voice_source({}, {"url": "\x1c"})
+        self.assertEqual(ctx.exception.code, "invalid-input")
+
 
 ELEVEN = {"per_second": 0.002016666666666667, "minimum": 0.00121}
 VEED = {"per_billing_interval": 0.01375, "billing_interval_seconds": 60, "minimum": 0.01375}

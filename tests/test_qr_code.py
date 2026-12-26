@@ -9,7 +9,7 @@ import unittest
 
 from tests.test_page_drawing import needs_browser, page
 
-from nanoodle import NanoodleError
+from nanoodle import NanoodleError, Workflow
 from nanoodle.qr_code import check_qr_picture, plain_qr, qr_code, qr_contents, tile_place
 from nanoodle.unset import js_trim
 
@@ -82,6 +82,13 @@ class CodeTest(unittest.TestCase):
 
 @needs_browser
 class BrowserTest(unittest.TestCase):
+    def test_the_seed_changes_the_drawing_and_1_is_the_usual_one(self):
+        steps = [{"id": name, "type": "qr", "fields": {"text": "nanoodle.com", **more}}
+                 for name, more in (("a", {}), ("b", {"seed": 1}), ("c", {"seed": 2}))]
+        nodes = Workflow.from_dict({"nodes": steps, "links": []}, api_key="").run().nodes
+        a, b, c = (nodes[name].out["image"].url for name in "abc")
+        self.assertTrue(a == b and a != c)
+
     def test_contents_and_squares_are_those_of_the_packaged_module(self):
         chance = random.Random(3)
         texts = [text for text in ("".join(chance.choices(PARTS, k=chance.randint(1, 6))) for _ in range(5000)) if js_trim(text)]

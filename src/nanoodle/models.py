@@ -11,6 +11,11 @@ from .unset import js_trim
 # Chat models without sampling or thinking controls: temperature and
 # reasoning_effort are left out rather than sent and refused.
 FIXED_SAMPLING_MODELS = frozenset(("google/gemini-4-carbon",))
+# Chat models whose temperature NanoGPT ignores: OpenAI's reasoning models but not their
+# chat versions, its search models, and the one above.
+TEMPERATURE_LOCKED_RE = re.compile(
+    r"(^|/)(azure-)?o[134](-|$)|(^|/)gpt-5(?![.\d-]*chat)|(^|/)gpt-latest$|-search-preview$|^google/gemini-4-carbon$",
+    re.ASCII)
 
 # Decision models that NanoGPT took away -> the one that took over.
 RETIRED_DECIDE_MODELS = {"perplexity/pplx-decider-v1.1-27b": "perplexity/pplx-decider-v1.2"}
@@ -21,6 +26,26 @@ RETIRED_DECIDE_MODELS = {"perplexity/pplx-decider-v1.1-27b": "perplexity/pplx-de
 # without a catalog row, and only these: a leftover aspect must not go to any
 # other model.
 ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
+_LEVELS = ["low", "medium", "high"]
+_GROUND = {"values": ["auto", "opaque", "transparent"], "default": "auto"}
+# Settings that the provider documents and its catalog leaves out, as of 2026-12-25: (ids, name -> as
+# supported_parameters has it). What a catalog row declares itself comes first (wired_model.py).
+UNDECLARED_IMAGE_OPTIONS = (
+    (re.compile(r"^gpt-image-1\Z"), {"quality": {"values": _LEVELS, "default": "high"}, "background": _GROUND}),
+    (re.compile(r"^gpt-image-2\Z"), {"quality": {"values": _LEVELS, "default": "medium"}}),
+    (re.compile(r"^openai/gpt-image-2\.5/"), {
+        "quality": {"values": [*_LEVELS, "xhigh", "max"], "default": "high"}, "background": _GROUND}),
+    (re.compile(r"^ideogram/vector\Z"), {
+        "vector_operation": {"values": ["generate", "convert"], "default": "generate"},
+        "mode": {"values": ["default", "simple"], "default": "default", "applies_to": ["convert"]}}),
+)
+# Models that turn a picture into an SVG for another price than the one listed: it holds while the catalog lists
+# ``listed``, for any size.
+CONVERSION_PRICES = {"ideogram/vector": {"listed": 0.272, "usd": 0.17}}
+# The listed price of these is for the quality they start with. A higher one costs more, and no list says how much.
+QUALITY_PRICED_RE = re.compile("gpt-image")
+# With a LoRA these cost more than listed, and no list says how much.
+LORA_PRICED_RE = re.compile("flux-3/klein")
 # Sizes that a picture model takes beside the resolutions in its catalog row.
 EXTRA_IMAGE_SIZES = {"gpt-image-2.6-flare": ("960x960",), "gpt-image-2.6-sunburst": ("960x960",)}
 # Edit models that demand a FIXED, ORDERED set of input images. Nothing in the live catalog
@@ -34,6 +59,21 @@ IMG_INPUT_ROLES = {
     "bria/virtual-try-on": ("person", "garment"),
     "bria/product-holding": ("person", "product"),
 }
+# Picture models that work from the picture alone, as their catalog rows say (prompt_length
+# not_applicable). They get no instruction, also without a catalog.
+NO_PROMPT_MODELS = frozenset((
+    "bria/upscale-exact", "bria/rmbg-3", "google/virtual-try-on", "recraft-ai/recraft-creative-upscale",
+    "recraft-ai/recraft-crisp-upscale", "topaz/restore/image", "topaz-transparent-upscale", "topaz-denoise-max",
+    "topaz-super-focus", "birefnet/v2", "marigold-v2", "Cropper", "ideogram-v3-remove-text", "vosr2/image",
+    "seedvr2-image", "clarity-ai-crystal-upscaler", "clarity-ai-pro-upscaler", "clarity-ai-flux-upscaler",
+    "clarity-ai-creative-upscaler", "flux-pro/v1/erase", "bria/fibo-edit-1.5/eraser", "Upscaler", "ghiblify",
+    "background-remover"))
+# Edit models that read an instruction at most as a hint. A blank one is fine and is not sent.
+# So is one for a vector drawing that is only converted.
+PROMPT_OPTIONAL_RE = re.compile(
+    r"^(?:bria/(?:remove-background-guided|fibo-edit-1\.5/expand)"
+    r"|bytedance/seedream(?:-v5\.5/layer-decomposition|/v5/flash/layerize)"
+    r"|kandinsky/image-sr-2\.0|depth-pro-2/image)$|upscal", re.I | re.ASCII)
 # The longest long and short side of a picture, for models that say so in their description only.
 PICTURE_SIDES = {"bytedance/dreamactor-v2": (1920, 1080)}
 # Models whose listed price is for each started block of this many megapixels, which they say in
@@ -46,6 +86,10 @@ SVG_MODELS = frozenset(("ideogram/vector", "recraft-ai/recraft-vectorize/image-t
 # 3D models that take a mesh and also build from scratch. A wired mesh goes with
 # input_mode "mesh", and only that mode needs one.
 MESH_MODE_MODELS = frozenset(("hyper3d/lowpoly",))
+# Models that make one kind of file, which is no GLB.
+ONE_MESH_FORMAT = {"meshy/print/multi-color": "3MF", "tripo3d/splat": "SPLAT", "speridlabs/idol": "PLY"}
+# Models that make an FBX when their switch ``quad`` is on.
+QUAD_FBX_RE = re.compile(r"^tripo3d/(?:v2\.5|h3\.0|p2|convert)$")
 
 # ---- LoRA ----
 # Model ids by the parameters they take their LoRAs in. The first row whose
@@ -71,7 +115,7 @@ LORA_SLOTS = {"flux2dev": 4, "flux2klein": 3, "zimage": 3, "ltx": 3, "krea": 3,
 # of these: some of a family's edit and base models refuse the parameters.
 IMAGE_LORA_RE = re.compile(
     r"flux-2-klein"
-    r"|flux-3/klein/(?:base/)?text-to-image"
+    r"|flux-3/klein/(?:base/)?(?:text-to-image|edit-image)"
     r"|minimax-h3/(?:text-to-image|image-edit)"
     r"|p-h3-image"
     r"|(?:^|[-/])lora(?:$|[-/])", re.I | re.ASCII)
@@ -115,7 +159,7 @@ def audio_dropped_keys(model):
 
 
 # Song models that refuse a request without lyrics.
-AUDIO_LYRICS_MODEL_RE = re.compile(r"/generate-song$|yue2-3b/(?:text|music)-to-music$", re.I | re.ASCII)
+AUDIO_LYRICS_MODEL_RE = re.compile(r"/(?:generate|extend)-song$|yue2-3b/(?:text|music)-to-music$", re.I | re.ASCII)
 # Sound effect models, told by their id or their name in the catalog. Nothing is
 # sung there: lyrics and instrumental are left out.
 SOUND_EFFECT_RE = re.compile(r"(?:^|[/\s._-])sfx|sound[\s_-]?effects?", re.I | re.ASCII)

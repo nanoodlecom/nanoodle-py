@@ -265,8 +265,8 @@ def wired_field(node, field, value):
         return timeout_ms(wired_text(value), "node %s timeoutMs" % node.id)
     if field == "reasoningEffort" and not is_scalar(value):
         return None
-    text = wired_text(value)
     kind, words = _FIELD_KINDS.get((node.type, field)), _FIELD_WORDS.get((node.type, field))
+    text = wired_text(value[0] if kind in MEDIA_KINDS and isinstance(value, list) and value else value)
     if words:
         return known_word(words, text)
     if kind in _READERS or field in _WIRED_JSON:

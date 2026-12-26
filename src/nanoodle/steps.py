@@ -2,12 +2,24 @@
 
 import json
 import re
+import time
 
 from .errors import NanoodleError
 from .fields import text_of
 from .graph import SOUND_PORT_RE
 from .media import as_url
 from .unset import js_trim
+
+
+def until(deadline, cancel):
+    """For a check before the run: whether the run is over by now, and a function that raises when it is."""
+    def is_over():
+        return (deadline is not None and time.monotonic() >= deadline) or (cancel is not None and cancel.is_set())
+
+    def cancel_check():
+        if is_over():
+            raise NanoodleError("nobody waits for this check", code="cancelled")
+    return is_over, cancel_check
 
 
 def text_field(node, field, default=""):

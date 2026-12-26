@@ -1,6 +1,7 @@
 """Video family (tvideo / ivideo / vedit / lipsync): submit payloads, the
 poll loop (pending -> completed / failed / timeout / garbage), url extraction."""
 
+import re
 import unittest
 
 from tests._util import FAST, MockedTest
@@ -259,9 +260,15 @@ class SourceMediaTest(MockedTest):
             self.assertEqual(run("swap", "image", **opts)["imageDataUrl"], "https://host/key.png")
             self.assertEqual(run("angle", "ref2", **opts)["reference_images"],
                              ["https://host/first.jpg", "https://host/key.png"])
-        self.assertEqual(run("alternate", "ref2", catalog=catalog)["referenceImages"], ["https://host/first.jpg"])
-        self.assertNotIn("imageDataUrl", run("plain", "image", catalog=catalog))
-        self.assertNotIn("reference_images", run("plain", "ref2", catalog=catalog))
+        self.assertEqual(run("alternate", "ref1", catalog=catalog)["referenceImages"], ["https://host/key.png"])
+        paid = len(self.mock.requests)
+        for model, port, message in (("alternate", "ref2", "picture limit for alternate is 1. Remove the wire to “ref 2”"),
+                                     ("plain", "image", "can’t send “character” to plain."),
+                                     ("plain", "ref2", "can’t send “ref 1” to plain.")):
+            with self.subTest(model=model, port=port), self.assertRaisesRegex(NanoodleError, re.escape(message)) as ctx:
+                run(model, port, catalog=catalog)
+            self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("unsupported-model-input", "n3"))
+        self.assertEqual(len(self.mock.requests), paid)
 
     def test_public_background_on_mp4_only(self):
         catalog = {"video": [
@@ -276,18 +283,18 @@ class SourceMediaTest(MockedTest):
             graph["links"][1]["to"]["port"] = "background"
             return self.wf_dict(graph, catalog=catalog, **FAST)
 
-        for model in ("replace", "plain"):
-            self._complete()
-            make(model).run()
-        with self.assertRaisesRegex(RunError, "MP4"):
+        self._complete()
+        make("replace").run()
+        with self.assertRaisesRegex(NanoodleError, "can’t send “background” to plain"):
+            make("plain").run()
+        with self.assertRaisesRegex(NanoodleError, "MP4"):
             make("replace", fmt="webm").run()
-        with self.assertRaisesRegex(RunError, "HTTPS"):
+        with self.assertRaisesRegex(NanoodleError, "HTTPS"):
             make("replace", image="data:image/png;base64,TEST").run()
-        swap, plain = self.mock.requests_to("/api/generate-video")
+        [swap] = self.mock.requests_to("/api/generate-video")
         self.assertEqual(swap.json["videoUrl"], "https://nanoodle.com/examples/field-notes/media/11-clip.mp4")
         self.assertEqual(swap.json["background_image"], "https://nanoodle.com/examples/field-notes/media/11-background.png")
         self.assertNotIn("imageDataUrl", swap.json)
-        self.assertNotIn("background_image", plain.json)
 
     def test_vedit_keyframe_wire_rides_as_keyframes(self):
         self._complete()
@@ -301,12 +308,15 @@ class SourceMediaTest(MockedTest):
         self.assertEqual(submit.json["effect_strength"], 1)
 
     def test_vedit_keyframe_wire_never_sent_without_param(self):
-        # neither the stale wire nor a stored modelOpts copy rides
+        # The wire is refused, and a stored modelOpts copy stays home.
+        graph = self._keyframe_graph("plain-v2v", {"modelOpts": {
+            "keyframes": [{"time": 0, "image_url": "https://host/stale.jpg"}]}})
+        with self.assertRaisesRegex(NanoodleError, "can’t send “keyframe” to plain-v2v"):
+            self.wf_dict(graph, catalog=self.KEYFRAME_CATALOG, **FAST).run()
+        self.assertEqual(self.mock.requests, [])
         self._complete()
-        wf = self.wf_dict(self._keyframe_graph("plain-v2v", {"modelOpts": {
-            "keyframes": [{"time": 0, "image_url": "https://host/stale.jpg"}]}}),
-            catalog=self.KEYFRAME_CATALOG, **FAST)
-        wf.run()
+        graph["links"].pop()
+        self.wf_dict(graph, catalog=self.KEYFRAME_CATALOG, **FAST).run()
         submit = self.mock.requests_to("/api/generate-video")[0]
         self.assertNotIn("keyframes", submit.json)
 
@@ -398,13 +408,13 @@ class SourceMediaTest(MockedTest):
         self.assertEqual(submit.json["resolution"], "720p")
         self.assertEqual(submit.json["aspect_ratio"], "16:9")
 
-    def test_lipsync_audio_only_model_refuses_a_wired_portrait_before_paying(self):
+    def test_lipsync_audio_only_model_leaves_a_wired_portrait_out_with_a_warning(self):
+        self._complete()
         wf = self.wf_dict(self._vibemv_graph(with_image=True),
                           catalog=self.VIBEMV_CATALOG, **FAST)
-        with self.assertRaises(NanoodleError) as ctx:
-            wf.run()
-        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("unsupported-model-input", "n3"))
-        self.assertEqual(self.mock.requests, [])
+        notices = wf.run().notices
+        self.assertNotIn("imageDataUrl", self.mock.requests_to("/api/generate-video")[0].json)
+        self.assertEqual([(notice["code"], notice["node_id"]) for notice in notices], [("input-dropped", "n3")])
 
     def test_lipsync_catalog_i2v_model_still_needs_image(self):
         wf = self.wf_dict({"nodes": [

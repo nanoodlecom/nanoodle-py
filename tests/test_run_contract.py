@@ -411,14 +411,14 @@ class ValuesTest(RunCase):
         self.assertEqual(self.http.bodies[0]["size"], " 1k ", "only the link of a file is trimmed")
 
     def test_a_wired_number_that_cannot_be_read_is_an_error(self):
-        nodes, links = [step("t", "text", text="abc"), llm("a")], [link("t", "text", "a", "temperature")]
+        nodes, links = [step("t", "text", text="abc"), llm("a")], [link("t", "text", "a", "maxTokens")]
         error = self.fail_graph(nodes, links)
         self.assertEqual((error.code, error.result.nodes["a"].error),
-                         ("invalid-setting", 'temperature expects a number, got "abc"'))
+                         ("invalid-setting", 'maxTokens expects a number, got "abc"'))
         self.assertEqual((self.http.bodies, error.result.cost_exact), ([], True))
-        nodes[0]["fields"]["text"] = "0.5"
+        nodes[0]["fields"]["text"] = " 25 "
         self.run_graph(nodes, links)
-        self.assertEqual(self.http.bodies[0]["temperature"], 0.5)
+        self.assertEqual(self.http.bodies[0]["max_tokens"], 25)
 
     def test_a_run_leaves_the_loaded_graph_alone(self):
         wf = self.workflow([llm("a", temperature="0.2", prompt="saved")])

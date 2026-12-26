@@ -3,7 +3,7 @@
 import re
 import time
 
-from .catalog import catalog_item, image_limit, supported, takes_no_prompt
+from .catalog import catalog_item, image_limit, takes_no_prompt
 from .errors import NanoodleError
 from .fields import number_of
 from .graph import EDIT_IMG_RE
@@ -11,7 +11,8 @@ from .inline_images import inline_length, mask_to_source, model_pictures, pictur
 from .lora import air_params, lora_params
 from .media import as_url, b64_image_mime
 from .model_settings import image_settings
-from .steps import as_dict, media_ports, model_of, prompt_of, text_field
+from .picture_sets import pictures_asked
+from .steps import media_ports, model_of, prompt_of, text_field
 from .unset import js_string, js_trim
 
 IMG_ENDPOINT = "/v1/images/generations"          # note: NOT /api/v1
@@ -28,11 +29,6 @@ def image_model_opts(opts):
     if not isinstance(opts, dict):
         return {}
     return {k: v for k, v in opts.items() if not _PROTECTED_OPT_RE.fullmatch(re.sub(r"[_-]", "", js_string(k)))}
-
-
-def asked_variations(value):
-    """How many pictures an Image step asks for: at least one, whatever is stored."""
-    return max(1, int(number_of(value) or 1))
 
 
 # How long the link to a picture may take to show its shape.
@@ -89,9 +85,10 @@ def _images(answer):
     return found
 
 
-def _generate(engine, node, on_cost, prompt, own, n=1, **sources):
+def _generate(engine, node, on_cost, prompt, own, **sources):
     """``own`` are the _settings of the step. Ask for them once: each one that is not used is reported."""
-    body = {"model": model_of(node), "n": n, "response_format": "b64_json"}
+    count = pictures_asked(node, catalog_item(engine.catalog, "image", model_of(node)))
+    body = {"model": model_of(node), "n": count, "response_format": "b64_json"}
     if prompt:
         body["prompt"] = prompt  # omit when blank — upscalers run with no instruction
     body.update(sources)
@@ -99,30 +96,27 @@ def _generate(engine, node, on_cost, prompt, own, n=1, **sources):
     return _images(engine._billed_json(engine._post_json(IMG_ENDPOINT, body), on_cost))
 
 
-def _all_images(engine, images):
+def _picked(node):
+    """The place of the picture that the author picked from the set."""
+    return int(number_of(node.fields.get("sel")) or 0)
+
+
+def _all_images(engine, node, images):
     """Edit and Inpaint: every picture the model returned. ``image`` is the
-    first, ``images`` all of them, and ``layers`` the layer descriptions aligned
+    picked one, or the first, ``images`` all of them, and ``layers`` the layer descriptions aligned
     with them, when a layer-decomposition model gives any."""
     refs = [engine._media_ref(url) for url, _layer in images]
     layers = [layer for _url, layer in images]
-    out = {"image": refs[0], "images": refs}
+    out = {"image": refs[_picked(node) if 0 <= _picked(node) < len(refs) else 0], "images": refs}
     if any(layer is not None for layer in layers):
         out["layers"] = layers
     return out
 
 
 def run_image(engine, node, inp, on_cost):
-    prompt = prompt_of(node, "no prompt")
-    row = catalog_item(engine.catalog, "image", model_of(node))
-    count, most = asked_variations(node.fields.get("variations")), image_limit(row, "max_output_images")
-    if most is not None:
-        # Some models make, and bill, the same number whatever they are asked for.
-        fixed = number_of(as_dict(supported(row)).get("fixed_image_count")) or 0
-        count = fixed if fixed > 1 else min(count, most)
-    images = _generate(engine, node, on_cost, prompt, _settings(engine, node), n=count)
+    images = _generate(engine, node, on_cost, prompt_of(node, "no prompt"), _settings(engine, node))
     refs = [engine._media_ref(url) for url, _layer in images]
-    chosen = int(number_of(node.fields.get("sel")) or 0)
-    return {"image": refs[min(max(0, chosen), len(refs) - 1)], "images": refs}
+    return {"image": refs[min(max(0, _picked(node)), len(refs) - 1)], "images": refs}
 
 
 def run_edit(engine, node, inp, on_cost):
@@ -134,7 +128,7 @@ def run_edit(engine, node, inp, on_cost):
         images = images[:most]
     prompt = "" if takes_no_prompt(engine.catalog, model_of(node)) else js_trim(text_field(node, "prompt"))
     own = _settings(engine, node, images[0])
-    return _all_images(engine, send_pictures(
+    return _all_images(engine, node, send_pictures(
         engine, node, [(url, "source image") for url in images], {"text": text_length(prompt)},
         lambda urls: _generate(engine, node, on_cost, prompt, own, imageDataUrl=urls if len(urls) > 1 else urls[0])))
 
@@ -155,7 +149,7 @@ def run_inpaint(engine, node, inp, on_cost):
         return _generate(engine, node, on_cost, prompt, own, imageDataUrl=picture, maskDataUrl=mask)
     mask = mask_for(source)
     if source == original:
-        return _all_images(engine, paint(source, mask))
+        return _all_images(engine, node, paint(source, mask))
     # A copy that was drawn for the model can take more room than the file it was drawn from: a small AVIF
     # is a large PNG.
     drawn = picture_size(source)
@@ -164,4 +158,4 @@ def run_inpaint(engine, node, inp, on_cost):
         same = urls[0] == source or picture_size(urls[0]) == drawn
         return paint(urls[0], mask if same else mask_for(urls[0]))
     beside = {"image": inline_length(mask), "text": text_length(prompt)}
-    return _all_images(engine, send_pictures(engine, node, [(source, what)], beside, send))
+    return _all_images(engine, node, send_pictures(engine, node, [(source, what)], beside, send))

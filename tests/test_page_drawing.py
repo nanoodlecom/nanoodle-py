@@ -113,7 +113,8 @@ class ChecksBeforeTheRunTest(unittest.TestCase):
             wf = workflow(recipe_step("u", {**FIRST, "note": "x"}), {"id": "l", "type": "lettering", "fields": {}})
         self.assertEqual([spec.default for spec in wf.inputs], [FIRST, None])
         self.assertEqual([(s.field, s.kind) for s in wf.settings],
-                         [("font", "select"), ("finish", "select"), ("color", "color"), ("backgroundColor", "color")])
+                         [("font", "select"), ("finish", "select"), ("color", "color"), ("backing", "select"),
+                          ("backgroundColor", "color"), ("shape", "select")])
 
     def test_the_package_has_every_asset(self):
         root = Path(__file__).resolve().parents[1]

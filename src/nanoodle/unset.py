@@ -85,13 +85,21 @@ def js_number(v):
             return _big(int(digits, base))
         return math.nan
     if isinstance(v, list):
-        return js_number(",".join(_js_text_of_item(x) for x in v))
+        return js_number(_list_text(v))
     return math.nan
 
 
-def _js_text_of_item(x):
-    """How JavaScript writes a list item when it joins a list into text."""
-    return "" if x is None else js_string(x)
+def _list_text(v):
+    """How JavaScript joins a list into text. It does the same with a list inside, so these are all values in turn. A
+    function that called itself for each level would end at a few hundred."""
+    texts, left = [], [v]
+    while left:
+        item = left.pop()
+        if isinstance(item, list) and item:
+            left.extend(reversed(item))
+        else:
+            texts.append("" if item is None or item == [] else js_string(item))
+    return ",".join(texts)
 
 
 def _js_number_text(x):
@@ -138,7 +146,7 @@ def js_string(v):
     if isinstance(v, str):
         return v
     if isinstance(v, list):
-        return ",".join(_js_text_of_item(x) for x in v)
+        return _list_text(v)
     return "[object Object]"
 
 
@@ -151,7 +159,7 @@ def js_parse_float(v):
     if isinstance(v, float):
         return v
     if isinstance(v, list):
-        v = ",".join(_js_text_of_item(x) for x in v)
+        v = _list_text(v)
     if not isinstance(v, str):
         return math.nan
     m = _DECIMAL_RE.match(v.lstrip(_JS_SPACE))

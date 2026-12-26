@@ -467,7 +467,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
         views = priced(n, three, wire("image", "image2", "image3"), [src])
         self.assertIsNone(views["strict"]["usd"], "there are model options")
         self.near(views["loose"]["usd"], 0.5)
-        # A wired mesh replaces a saved model_url, except on a model that is known to take none.
+        # A wired mesh replaces a saved model_url. A model that is known to take none is not asked.
         mesh_by = {"text:standard": 0.3, "image:standard": 0.6}
         cats = {"model3d": [
             {"id": "m/gen", "modalities": ["image", "text"],
@@ -485,7 +485,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
         def m3(model):
             return {"id": "n", "type": "model3d", "fields": {"model": model, "prompt": "a chair",
                                                              "modelOpts": {"model_url": stale}}}
-        self.assertEqual(sent_body(m3("m/gen"), cats, {"model": wired_mesh})["model_url"], stale)
+        self.assertIsNone(sent_body(m3("m/gen"), cats, {"model": wired_mesh}))
         self.assertIsNone(priced(m3("m/gen"), cats, mesh_link, [mesh])["strict"]["usd"])
         self.assertEqual(priced(m3("m/gen"), cats, mesh_link, [mesh])["loose"]["basis"], "guess")
         self.assertEqual(sent_body(m3("m/rig"), cats, {"model": wired_mesh})["model_url"], wired_mesh)
@@ -1008,21 +1008,26 @@ class EstimateFollowsSentTest(unittest.TestCase):
             self.near(line["loose"]["usd"], usd, what)
             self.assertEqual(line["strict"]["usd"] is not None, sure, "%s: %s" % (what, line["loose"]["guesses"]))
 
-    def test_two_voices_are_priced_as_if_they_speak_in_turn_which_is_a_guess(self):
+    def test_two_voices_are_priced_by_the_order_they_speak_in_which_is_a_guess(self):
         cats = {"video": [{
             "id": "v/two", "supported_parameters": {"parameters": {"left_audio": {"type": "string"},
                                                                    "right_audio": {"type": "string"}}},
             "pricing": {"per_second_by_resolution": {"480p": 0.04}, "default_resolution": "480p",
                         "minimum_billable_duration": 3, "maximum_billable_duration": 64}}]}
-        avatar = {"id": "n", "type": "lipsync", "fields": {"model": "v/two", "prompt": "x"}}
+
+        def avatar(order=None):
+            opts = {"modelOpts": {"order": order}} if order else {}
+            return {"id": "n", "type": "lipsync", "fields": {"model": "v/two", "prompt": "x", **opts}}
         voices = [{"id": "a", "type": "aupload", "fields": {"duration": 5}},
                   {"id": "b", "type": "aupload", "fields": {"duration": 8}}]
         both = [{"from": {"node": source, "port": "audio"}, "to": {"node": "n", "port": port}}
                 for source, port in (("a", "audio"), ("b", "audio2"))]
-        line = priced(avatar, cats, both, voices)
-        self.near(line["loose"]["usd"], 13 * 0.04)
-        self.assertIsNone(line["strict"]["usd"])
-        self.near(priced(avatar, cats, both[:1], voices[:1])["strict"]["usd"], 5 * 0.04)
+        for order, seconds in ((None, 8), ("meanwhile", 8), ("left_right", 13), ("right_left", 13)):
+            with self.subTest(order=order):
+                line = priced(avatar(order), cats, both, voices)
+                self.near(line["loose"]["usd"], seconds * 0.04)
+                self.assertIsNone(line["strict"]["usd"])
+        self.near(priced(avatar(), cats, both[:1], voices[:1])["strict"]["usd"], 5 * 0.04)
 
     def test_a_decide_mode_in_another_case_is_priced_as_the_mode_it_is_read_as(self):
         rows = [{"id": "d", "pricing": {"prompt": 1, "completion": 0, "unit": "per_million_tokens"}}]
@@ -1117,7 +1122,8 @@ class StrictFreeFormTest(unittest.TestCase):
 
     def test_every_billable_type_is_listed(self):
         from nanoodle.graph import MAKER_TYPES      # always a guess, see test_makers
-        self.assertEqual(sorted(MODEL_KINDS), sorted([*EVERY_MODELS, *MAKER_TYPES]))
+        by_length = ("splitsong", "videosound")     # a guess until the length is known, see conformance/estimates/audio.json
+        self.assertEqual(sorted(MODEL_KINDS), sorted([*EVERY_MODELS, *MAKER_TYPES, *by_length]))
 
     def test_strict_mode_prices_no_step_that_sends_free_form_settings_whatever_the_keys_and_the_node_type(self):
         # Not empty: a dict with a key (one holding None too), a list with an item,

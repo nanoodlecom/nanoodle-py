@@ -6,7 +6,6 @@ that network. So only one that the user put into an input step is read, or that 
 this network returned.
 """
 
-import re
 import threading
 from concurrent.futures import Future, wait
 
@@ -16,14 +15,13 @@ from .errors import NanoodleError
 from .fields import is_blank
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, MESH_PORT_RE, display_name
 from .media import as_url, is_media_link, make_data_url, sniff_mime
+from .own_links import LINKED_SOUND_STEPS, closed_link, is_users_link, written_link
 from .transport import shown_url
 from .unset import js_string, js_trim
 from .web_address import is_local_link
 
 # The ports that take a whole list of pictures.
 _LIST_PORTS = {"edit": EDIT_IMG_RE, "llm": IMG_PORT_RE, "decide": IMG_PORT_RE}
-# The steps that take the link to a sound as a setting too -> the links that stand in for a wired sound.
-_LINKED_SOUND_STEPS = {"transcribe": re.compile("https:", re.I), "cleanvoice": re.compile("https?:", re.I)}
 _USUAL_TYPE = {"image": "image/png", "video": "video/mp4", "audio": "audio/mpeg", "model": "model/gltf-binary",
                "text": "text/html"}
 
@@ -127,21 +125,15 @@ class WiredMedia(object):
         if not home and is_local_link(self.engine.base_url):
             return link
         kind = _kind_of_port(port)
-
-        def refuse(why, instead):
-            error = NanoodleError("NanoGPT can't open %s, which is on your own computer or network, and %s. %s, or use "
-                                  "a public link" % (shown_url(link), why, instead), code="download")
-            error.url = link
-            raise error
-        if not home and not self._is_users(link):
-            refuse("only an input step or a custom endpoint may bring such a link", "Put the file into an input step")
+        if not home and not is_users_link(link, self.graph.nodes.values()):
+            raise written_link(link)
         file = self._file(link, kind)
         if file is None and paid and home:
             # The server may still be writing it, and without it the step cannot be paid for.
             file = file_of_kind(self.engine, link, kind)
         if file is None and paid:
-            refuse("the %s could not be read there" % kind, "Have your server return the file itself" if home
-                   else "Put the file itself into the input step")
+            raise closed_link(link, "the %s could not be read there" % kind, "Have your server return the file itself"
+                              if home else "Put the file itself into the input step")
         return link if file is None else file
 
     def _file(self, link, kind):
@@ -166,20 +158,11 @@ class WiredMedia(object):
         """The link in the step stands in for a wired sound: ``inp`` with the file behind it, when it is a local
         one. ``source`` is the step that brings the link, None when it is saved."""
         link = js_trim(js_string(node.fields.get("url") or ""))
-        stands_in = _LINKED_SOUND_STEPS.get(node.type)
+        stands_in = LINKED_SOUND_STEPS.get(node.type)
         if not stands_in or not stands_in.match(link) or not (is_blank(inp.get("audio")) and is_blank(inp.get("video"))):
             return inp
         sound = self.open(node, "audio", source or node.id, link)
         return inp if sound == link else {**inp, "audio": sound}
-
-    def _is_users(self, link):
-        """Did the user put this link into an input step, or into the setting of a step that takes one?"""
-        def held(node):
-            if node.type.endswith("upload"):
-                return node.fields.values()
-            return (node.fields.get("url"),) if node.type in _LINKED_SOUND_STEPS else ()
-        return any(isinstance(value, str) and js_trim(value) == js_trim(link)
-                   for node in self.graph.nodes.values() for value in map(as_url, held(node)))
 
     def _writer(self, source, link):
         """Whose rule a local link follows that ``source`` gives or passes on: "home" when a custom endpoint on

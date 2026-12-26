@@ -61,15 +61,28 @@ def picture_head(url):
         return KnownPicture()
 
 
-def known_picture(node_id, graph, wires, held):
-    """The same for what reaches the port ``image`` of a step. ``held(source)`` is what the input step behind a wire
-    holds, None when that is not known."""
+def _lettering(node_id, settled, wires, held):
+    """The same for a Lettering step. It is as large as the picture behind the words, or cut out around them."""
+    node, later = settled[node_id]
+
+    def can_be(field, value):
+        return field in later or node.fields.get(field) == value
+    behind = [link for link in wires.inbound(node_id) if link.to_port == "background"]
+    is_covered = behind and all(held((link.from_node, link.from_port)) for link in behind)
+    is_cut = can_be("backing", "transparent") and not is_covered
+    return KnownPicture(not is_cut, None if is_cut or (behind and can_be("shape", "background")) else 1024)
+
+
+def known_picture(node_id, settled, wires, held):
+    """The same for what reaches the port ``image`` of a step. ``settled``: node id -> (the step with its fields as far
+    as they are known, the names of those that only the run can tell). ``held(source)`` is what the input step behind a
+    wire holds, None when that is not known."""
     solid, resized = False, False
     while True:
         inbound = [link for link in wires.inbound(node_id) if link.to_port == "image"]
         found, link = KnownPicture(), inbound[0] if len(inbound) == 1 else None    # of several, one comes: which?
         node_id = link and link.from_node
-        step = link and graph.node(node_id).type
+        step = link and settled[node_id][0].type
         if step in ("mask", "resize") or (step == "qr" and wires.fed(node_id, "image")):    # it has what its own has
             solid, resized = solid or step != "resize", resized or step == "resize"
             continue
@@ -77,6 +90,8 @@ def known_picture(node_id, graph, wires, held):
             media = held((node_id, link.from_port))
             # A Texture maker recipe
             found = KnownPicture(True, max(512, media["size"])) if isinstance(media, dict) else picture_head(media)
-        elif step in ("lettering", "qr"):
+        elif step == "lettering":
+            found = _lettering(node_id, settled, wires, held)
+        elif step == "qr":
             found = KnownPicture(True, 1024)
         return KnownPicture(solid or found.solid, None if resized else found.short)

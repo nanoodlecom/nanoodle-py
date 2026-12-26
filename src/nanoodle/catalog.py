@@ -9,6 +9,7 @@ catalog states about the model changes a request.
 import re
 
 from .fields import number_of
+from .models import NO_PROMPT_MODELS
 from .unset import js_string, js_trim, js_truthy
 
 # Step type -> the catalog list with its models. These are also the steps that NanoGPT bills: a type that is
@@ -19,6 +20,7 @@ MODEL_KINDS = {
     "image": "image", "edit": "image", "inpaint": "image",
     "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",
     "music": "audio", "remix": "audio", "tts": "audio", "transcribe": "audio", "cleanvoice": "audio",
+    "splitsong": "audio", "videosound": "audio",
     "model3d": "model3d",
 }
 
@@ -57,19 +59,22 @@ def image_limit(item, key):
 
 
 def takes_no_prompt(catalog, model_id):
-    """Does the catalog say that this image model works from the picture alone, such as one that removes
-    the background?"""
+    """Does this image model work from the picture alone, such as one that removes the background? The catalog says so,
+    and without it our own list."""
     rule = (supported(catalog_item(catalog, "image", model_id)) or {}).get("prompt_length")
-    return isinstance(rule, dict) and rule.get("status") == "not_applicable"
+    says = rule.get("status") if isinstance(rule, dict) else None
+    return says == "not_applicable" if js_truthy(says) else js_trim(js_string(model_id or "")) in NO_PROMPT_MODELS
 
 
-def video_input_mods(catalog, model_id):
-    """The kinds of input a video model's row states, or None when it states none."""
-    arch = (catalog_item(catalog, "video", model_id) or {}).get("architecture")
+def input_mods(row):
+    """The input kinds of a video row, such as text and image. The two lists of a row differ on a few models, and the
+    editor goes by this one."""
+    arch = row.get("architecture")
     arch = arch if isinstance(arch, dict) else {}
-    if isinstance(arch.get("input_modalities"), list):
-        return arch["input_modalities"]
-    return str(arch["modality"]).split("->")[0].split("+") if arch.get("modality") else None
+    if js_truthy(arch.get("modality")):
+        return js_string(arch["modality"]).split("->")[0].split("+")
+    listed = arch.get("input_modalities")
+    return listed if isinstance(listed, list) else []
 
 
 def pricing_advertises_refs(pricing):

@@ -133,8 +133,8 @@ def _result_entry(value, path):
     return {"url": None if path else value.url, "mime": value.mime, "file": path}
 
 
-def run_report(wf, result, saved, error):
-    """``saved`` is the ResultSaver, ``error`` what made the run fail or None."""
+def run_report(wf, result, saved, error, notices=()):
+    """``saved`` is the ResultSaver, ``error`` what made the run fail or None, ``notices`` are the program's own."""
     report = {"contract": CONTRACT, "outputs": {
         output.key: _result_entry(result.outputs.get(output.key), saved.outputs.get(output.key))
         for output in wf.outputs}}
@@ -155,7 +155,7 @@ def run_report(wf, result, saved, error):
         "promptTrims": [_both_spellings(t) for t in result.prompt_trims],
         # every x402 deposit this run asked for: the one thing a caller cannot find out again
         "payments": [_both_spellings(p) for p in result.payments],
-        "warnings": [_warning_entry(w) for w in [*wf.warnings, *result.notices]],
+        "warnings": [_warning_entry(w) for w in [*wf.warnings, *notices, *result.notices]],
         "runError": run_error(error) if error is not None else None,
         "nodes": {node_id: _node_entry(wf.graph.node(node_id), run) for node_id, run in result.nodes.items()}})
     return report

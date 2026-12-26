@@ -181,10 +181,9 @@ class TiersTest(unittest.TestCase):
         self.assertEqual(one("edit", "gpt-image-2.6-flare", {"prompt": "x", "size": "1k"},
                              links=l1, extra_nodes=sources(l1)).item["basis"], "guess")
 
-    def test_edit_requests_one_image_whatever_its_variations(self):
+    def test_an_edit_asks_for_its_variations_as_an_image_does(self):
         l1 = [wire("image")]
-        self.near(one("edit", "flux-2-flex", {"prompt": "x", "variations": 3}, links=l1, extra_nodes=sources(l1)).usd, 0.12)
-        # The Image step still asks for its variations.
+        self.near(one("edit", "flux-2-flex", {"prompt": "x", "variations": 3}, links=l1, extra_nodes=sources(l1)).usd, 0.36)
         self.near(one("image", "flux-realism", {"prompt": "x", "variations": 2}).usd, 0.1802)
 
     def test_fees_samples_long_context_and_3d_input_variants(self):

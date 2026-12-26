@@ -17,6 +17,7 @@ from nanoodle import NanoodleError, Workflow
 from nanoodle.engine import Engine
 from nanoodle.media import make_data_url, parse_data_url, sound_format
 from nanoodle.transport import HttpResponse
+from nanoodle.web_address import web_address
 from nanoodle.wired_media import file_of_kind
 
 PNG = parse_data_url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAA"
@@ -182,8 +183,9 @@ class PaidStepTest(unittest.TestCase):
 
     def test_only_the_link_in_the_input_step_is_read(self):
         mine = "http://127.0.0.1/b.png"
-        run = Run([text("t", "http://127.0.0.1/a.png"), upload(mine), LOOK, {**LOOK, "id": "w"}],
-                  [("t.text", "v.image"), ("p.image", "w.image")], link=mine)
+        run = Run([text("a", "http://127.0.0.1/a.png"), {"id": "t", "type": "join", "fields": {}}, upload(mine), LOOK,
+                   {**LOOK, "id": "w"}],
+                  [("a.text", "t.a"), ("t.text", "v.image"), ("p.image", "w.image")], link=mine)
         self.assertEqual(run, ([mine], [VISION + ": file"], "download"))
 
     def test_a_step_that_runs_out_of_time_does_not_end_the_read_for_another(self):
@@ -285,7 +287,7 @@ class EndpointTest(unittest.TestCase):
                 with self.subTest(host=host):
                     link = "http://%s/a.png" % host
                     run = Run([endpoint("a"), RESIZE], [("a.image", "r.image")], link)
-                    self.assertEqual(run, ([link], [ASKED], None) if opens else STOPPED)
+                    self.assertEqual(run, ([web_address(link).href], [ASKED], None) if opens else STOPPED)
 
     def test_what_an_endpoint_at_home_says_in_words_is_a_text(self):
         chat, asked = endpoint("a", AT_HOME, mode="chat"), "127.0.0.1:9000/make: nothing of it"

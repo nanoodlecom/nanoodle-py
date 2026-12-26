@@ -1,0 +1,124 @@
+"""How many paid requests a Speech or Transcribe step makes of a long text or recording (speech_parts.py,
+long_recording.py), as far as the graph tells it before a run. Opus is taken for granted: a computer whose ffmpeg cannot
+write it needs more.
+"""
+
+import math
+from typing import NamedTuple
+
+from .errors import NanoodleError
+from .long_recording import check_count, goes_in_parts, kind_of, parts_of
+from .media import is_data_url, parse_data_url, sniff_mime
+from .paid_parts import MOST_PARTS
+from .planned_settings import UNKNOWN, sure_text
+from .sound_files import held_seconds
+from .speech_parts import check_speech_texts, texts_to_speak
+from .steps import as_dict, model_of
+from .unset import is_unset, js_parse_float, js_string
+from .wav import cut_length
+
+
+class Length(NamedTuple):
+    seconds: float | None       # None when nothing tells it
+    known: bool
+
+
+class Requests(NamedTuple):
+    seconds: float | None
+    known: bool
+    count: int
+    most: int                   # when the provider cannot open the link
+
+
+def spoken_texts(node, row, wiring):
+    """The texts that a Speech step sends, each of them a request. [] when nobody knows the text yet."""
+    held = None
+    wire = wiring.wire(node, "prompt")
+    if wire:
+        source, port = wire
+        held = UNKNOWN if source is None else sure_text(source, port, source.fields, bool(wiring.into(source)))
+    # An empty optional input leaves the step's own text.
+    text = node.fields.get("prompt") if held is None else "" if held is UNKNOWN else held
+    return texts_to_speak(node, "" if text is None else js_string(text), {"audio": [row]})
+
+
+def _held_file(source):
+    port = {"aupload": "audio", "vupload": "video"}.get(source.type)
+    file = source.fields.get(port)
+    return file if is_data_url(file) else None
+
+
+def length_of(source, wiring):
+    """The length of what the step ``source`` hands on. It is as long as its ``duration`` says, a file as its bytes say,
+    and a cut as long as it is set to, if its source is not shorter."""
+    cuts = {}
+    while source and source.type in ("trim", "extractaudio") and source.id not in cuts:
+        cuts[source.id] = source
+        source = wiring.before(source, "audio", "video")
+    seconds, known = _own_length(source, wiring) if source else (None, False)
+    for cut in reversed(cuts.values()):
+        seconds = cut_length(cut.type, cut.fields.get("start"), cut.fields.get("length"),
+                             math.inf if seconds is None else seconds)
+        seconds = seconds if 0 < seconds < math.inf else None
+        known = known and not (wiring.feeds(cut, "start") or wiring.feeds(cut, "length"))
+    return Length(seconds, known)
+
+
+def _own_length(source, wiring):
+    file = _held_file(source)
+    held = held_seconds(file) if file and not wiring.into(source) else None
+    if held:
+        return held, True
+    length = source.fields.get("duration")
+    seconds = math.nan if is_unset(length) else js_parse_float(length)
+    return (seconds, wiring.keeps_length(source)) if seconds > 0 else (None, False)
+
+
+def recording_parts(node, row, wiring):
+    """What a Transcribe step sends."""
+    source = wiring.before(node, "audio")
+    length = length_of(source, wiring)
+    if length.seconds is None or math.isinf(length.seconds):
+        return Requests(*length, 1, 1)
+    model = model_of(node)
+
+    def count(mime, size):
+        return parts_of(length.seconds, model, row, True).count if goes_in_parts(
+            model, row, mime, size, length.seconds) else 1
+    if source.type in ("trim", "extractaudio"):
+        return Requests(*length, count("", length.seconds * 32000), 1)
+    file = source.fields.get("audio")
+    if is_data_url(file):
+        try:
+            mime, data = parse_data_url(file)
+        except NanoodleError:       # the run says what is wrong with it
+            return Requests(*length, 1, 1)
+        return Requests(*length, count(mime if kind_of(mime) else sniff_mime(data), len(data)), 1)
+    is_link = js_string(file or "")[:6].lower() == "https:" and as_dict(
+        as_dict(row).get("supported_parameters")).get("supports_remote_url") is not False
+    return Requests(*length, 1, count("", math.inf) if is_link else 1)
+
+
+def parts_note(node, row, wiring):
+    """What to say about it: {"requests" or "requests_at_most", "note"}, or nothing for a step that sends one request."""
+    if node.type == "tts":
+        texts = spoken_texts(node, row, wiring)
+        return _told(len(texts), "This text goes in %d parts, one paid request each.", lambda: check_speech_texts(texts))
+    if node.type != "transcribe":
+        return {}
+    seconds, _known, count, most = recording_parts(node, row, wiring)
+    if 1 < most <= MOST_PARTS:
+        return {"requests_at_most": most,
+                "note": "NanoGPT opens this link itself, in one request. If it can’t, the recording goes in up to %d "
+                        "parts, one paid request each." % most}
+    return _told(count, "This recording goes in %d parts, one paid request each.", lambda: check_count(count, seconds))
+
+
+def _told(count, note, check):
+    if count < 2:
+        return {}
+    try:
+        check()
+    except NanoodleError as error:      # the run refuses it before the first request
+        return {"requests": count, "note": str(error)}
+    return {"requests": count, "note": note % count}

@@ -12,12 +12,14 @@ import math
 import re
 from collections import namedtuple
 
-from .catalog import catalog_item, pricing_advertises_refs, video_input_mods
+from .catalog import catalog_item, input_mods, pricing_advertises_refs
 from .errors import NanoodleError
 from .fields import json_text, strict_json
 from .graph import REF_AUDIO_PORT_RE, REF_PORT_RE, REF_VIDEO_PORT_RE, Node, is_input_port
 from .inline_images import inline_length
 from .media import MEDIA_INLINE_MAX, as_url, request_too_large
+from .model_needs import check_port_cap
+from .sound_files import least_sound
 from .steps import as_dict, port_number
 from .unset import _JS_SPACE, js_number, js_string, js_trim, js_truthy
 
@@ -63,7 +65,8 @@ def _port_type(port):
 
 
 _PORT_NAMES = {
-    "endframe": "end frame", "refvideo": "ref video", "refaudio": "ref audio", "audio2": "right voice",
+    "image": "character", "endframe": "end frame", "refvideo": "ref video", "refaudio": "ref audio",
+    "audio2": "right voice",
     "multi_prompt": "shots (JSON)", "element_list": "elements (JSON)", "keyframes": "keyframes (JSON)",
     "presenter_image": "presenter", "presenter_audio": "presenter’s voice", "guest_image": "guest",
     "guest_audio": "guest’s voice"}
@@ -77,7 +80,7 @@ def port_name(port):
 
 # ---- the catalog entry ------------------------------------------------------------
 
-Entry = namedtuple("Entry", "id params defaults pricing mods description start_end_frames t2v")
+Entry = namedtuple("Entry", "id name params defaults pricing mods description start_end_frames t2v")
 
 
 def _text(value):
@@ -89,12 +92,12 @@ def video_entry(catalog, model):
     every wire under its usual name, because the wires were made for it on purpose."""
     row = catalog_item(catalog, "video", model)
     if row is None:
-        return Entry(model, None, {}, {}, (), "", False, False)
+        return Entry(model, None, None, {}, {}, (), "", False, False)
     listed, can = as_dict(row.get("supported_parameters")), as_dict(row.get("capabilities"))
-    mods = video_input_mods(catalog, model) or ()
+    mods = input_mods(row)
     params = as_dict(listed["parameters"]) if js_truthy(listed.get("parameters")) else listed
-    return Entry(row.get("id"), params, as_dict(listed.get("defaults")), as_dict(row.get("pricing")), mods,
-                 _text(row.get("description")), js_truthy(can.get("start_end_frames")),
+    return Entry(row.get("id"), _text(row.get("name")) or row.get("id"), params, as_dict(listed.get("defaults")),
+                 as_dict(row.get("pricing")), mods, _text(row.get("description")), js_truthy(can.get("start_end_frames")),
                  js_truthy(can.get("text_to_video")) and not ("video" in mods and "image" not in mods))
 
 
@@ -162,13 +165,6 @@ def show_when_ok(show_when, opts, entry):
     return True
 
 
-def decides_inputs(entry, key):
-    """Can the inputs of the step depend on this option? It picks the job or the number of people, or a showWhen
-    names it."""
-    return key in ("mode", "generation_mode", "people") or any(
-        key in as_dict(as_dict(param).get("showWhen")) for param in (entry.params or {}).values())
-
-
 # ---- the job ------------------------------------------------------------------------
 
 def _mode_ok(ntype, entry, key, value):
@@ -200,6 +196,22 @@ def _mode_ok(ntype, entry, key, value):
     return not ("videoUrl" in entry.params and clips and not _is_alias(entry, clips, "videoUrl"))
 
 
+# Modes that start from a sound, a clip or a look picture.
+_OTHER_START = re.compile("talking-avatar|lipsync|(?:video-)?(?:edit|extend)|motion-control|hdr|layout-to-render")
+
+
+def _lost_mode(ntype, entry, opts):
+    """A saved mode that needs an input this step has no port for, by its name in the menu, or "". It stays as it is and
+    stops the run: the model would make a plain clip instead. Other modes give way to the one that the step does."""
+    for key in ("generation_mode", "mode"):
+        saved, menu = js_string(_given(opts.get(key), "")), _param(entry, key).get("options")
+        option = _OTHER_START.fullmatch(saved) and next((as_dict(o) for o in (menu if isinstance(menu, list) else ())
+                                                         if js_string(as_dict(o).get("value")) == saved), None)
+        if option and not _mode_ok(ntype, entry, key, saved):
+            return _text(option.get("label")) or saved
+    return ""
+
+
 Job = namedtuple("Job", "key value default")
 
 
@@ -218,6 +230,8 @@ def video_job(ntype, entry, opts, refs=False):
     kept = [v for v in _option_values(entry.params[key]) if _mode_ok(ntype, entry, key, v)]
     default = js_string(_given(entry.defaults.get(key), _param(entry, key).get("default"), ""))
     saved, task = js_string(_given(opts.get(key), "")), _text(opts.get("task"))
+    if saved and _lost_mode(ntype, entry, opts):
+        return Job(key, saved, default)
     value = default
     if saved in kept:
         value = saved
@@ -341,7 +355,7 @@ def _ports(ntype, entry, opts):
                 cap -= 1
         if word == "refvideo" and edit and re.search("alongside source", _says(entry, key), _I):
             cap -= 1
-        out[word] = Port(key, max(0, cap))
+        out[word] = Port(key, max(0, cap), js_truthy(_param(entry, key).get("required")))
 
     # Not a list that has to replace the prompt: these steps always send one.
     for key in JSON_PORTS:
@@ -381,6 +395,31 @@ def _run_ports(ntype, entry, opts):
 
 # ---- what the wires make of a request --------------------------------------------------
 
+def _takes_picture(entry):
+    """Does Video edit take a picture of whoever takes over the clip? Models do that read a picture and a clip but no
+    text."""
+    return "image" in entry.mods and "video" in entry.mods and "text" not in entry.mods
+
+
+def _needs_picture(entry, opts):
+    """They cannot do without it, except when they change an object, or take their references as they come."""
+    return (_takes_picture(entry) and not re.search("reference-to-video", entry.id, _I)
+            and js_string(_given(opts.get("swap_type"), "")) != "object"
+            and not any(js_truthy(opts.get(key)) for key in ("image", "images", "imageUrl", "image_url", "imageDataUrl")))
+
+
+def _port_cap(ntype, entry, opts, port):
+    """How many ports of this kind the model takes, for those that come and go with it."""
+    if ntype == "vedit" and port == "image":
+        return int(_takes_picture(entry))
+    if ntype == "vedit" and port == "background":
+        return int(js_truthy(entry.params.get("background_image")))
+    if ntype == "vedit" and port == "keyframe":
+        return int("keyframes" in entry.params)
+    takes = _ports(ntype, entry, opts).get(port)
+    return 0 if takes is None else math.inf if takes.cap is None else takes.cap
+
+
 def video_filled(inp):
     """The wires that bring something. An optional input that was left empty brings "", and counts as
     not wired."""
@@ -389,7 +428,11 @@ def video_filled(inp):
 
 def video_job_opts(ntype, entry, opts, wired):
     """The model options to send. They name the job when the catalog's default is one this step cannot
-    feed, or when wired references need another one. Otherwise they are the saved options, untouched."""
+    feed, or when wired references need another one. A task that was saved on Video edit is left out on the other steps,
+    which make a new clip. Otherwise they are the saved options, untouched."""
+    if entry.params is not None and not _mode_ok(ntype, entry, "task", opts.get("task")):
+        opts = {key: value for key, value in opts.items() if key != "task"}
+
     def job_opts(refs):
         job = video_job(ntype, entry, opts, refs)
         if job is None or job.value == js_string(_given(opts.get(job.key), job.default)):
@@ -423,11 +466,12 @@ def video_hears(ntype, entry, opts, wired):
     return "audio" in wired and "audio" in _ports(ntype, entry, opts)
 
 
-def _is_saved(port, opts):
+def _is_saved(port, takes, opts):
     """Does a saved setting bring what this port is for? Without its wire it goes out as it is."""
     if port == "audio2":
         return _is_set(opts.get("left_audio")) and _is_set(opts.get("right_audio"))
-    return port == "audio" and any(_is_set(opts.get(key)) for key in ("audio", "audioUrl", "audio_url", "audioDataUrl"))
+    names = ("audio", "audioUrl", "audio_url", "audioDataUrl") if port == "audio" else (takes.key,)
+    return any(_is_set(opts.get(name)) for name in names)
 
 
 def check_quote(entry, opts):
@@ -439,28 +483,59 @@ def check_quote(entry, opts):
                             code="invalid-setting")
 
 
-def check_video_wires(ntype, entry, opts, wired, values):
-    """Raise when the step cannot run with these wires: an input the model cannot do without is missing,
-    two rule each other out, or a value that is known already cannot be sent. Asked before anything is
-    paid for. ``opts`` are the saved options, ``values`` what the ports bring, where that is known."""
-    ports = _ports(ntype, entry, opts)
-    for port, takes in ports.items():
-        if takes.required and port not in wired and not _is_saved(port, opts):
-            raise NanoodleError("This model needs “%s”. Connect it or pick another model." % port_name(port),
-                                code="missing-input")
+def check_video_ports(ntype, entry, opts, wired):
+    """Raise for a wire into a port that this model does not have, or past the number that it takes."""
+    if entry.params is None:
+        return
+    words = {}
+    for port in wired:
+        if _is_extra_port(ntype, port) or (ntype == "vedit" and port != "video"):
+            words.setdefault(_port_word(port), []).append(port)
+    for word, ports in words.items():
+        check_port_cap(ports, _port_cap(ntype, entry, opts, word), entry.name, port_name, _port_type(word))
+
+
+def _check_needed(ntype, entry, opts, wired):
+    """Raise when the saved mode is not for this step, an input the model cannot do without is missing, or two rule each
+    other out."""
+    if entry.params is None:
+        return
+    mode, ports = _lost_mode(ntype, entry, opts), _ports(ntype, entry, opts)
+    if mode:
+        raise NanoodleError("This step can’t do “%s”. Pick another mode or model." % mode, code="invalid-setting")
+    given = set(map(_port_word, wired))
+    missing = next((port for port, takes in ports.items()
+                    if takes.required and port not in given and not _is_saved(port, takes, opts)), None)
+    if missing and _is_list_port(missing):
+        missing += "1"
+    if not missing and ntype == "vedit" and _needs_picture(entry, opts) and "image" not in wired:
+        missing = "image"
+    if missing:
+        raise NanoodleError("This model needs “%s”. Connect it or pick another model." % port_name(missing),
+                            code="missing-input")
     if ("endframe" in ports and "endframe" in wired
             and any(_is_list_port(port) and _port_word(port) in ports for port in wired)
             and not re.search("combined with reference", _says(entry, "end_image"), _I)):
         raise NanoodleError("This model takes an end frame or references, not both. Remove one of them.",
                             code="unsupported-model-input")
+
+
+def check_video_wires(ntype, entry, opts, wired, values):
+    """Raise when the step cannot run with these wires: _check_needed says so, or a value that is known already
+    cannot be sent. Asked before anything is paid for. ``opts`` are the saved options, ``values`` what the ports
+    bring, where that is known."""
+    _check_needed(ntype, entry, opts, wired)
     # A file that is not known yet takes its place in a list, as a link. A text that is not known yet is read later.
     inp = {port: values[port] if _is_set(values.get(port)) else "" if _port_type(port) == "text" else "https:"
            for port in wired}
-    wires = video_wires(ntype, entry, video_job_opts(ntype, entry, opts, wired), inp, lambda message: None)
+    opts = video_job_opts(ntype, entry, opts, wired)
+    check_video_ports(ntype, entry, opts, wired)        # references can ask for a job that lacks another input
+    wires = video_wires(ntype, entry, opts, inp, lambda message: None)
     sizes = {"video": inline_length(inp.get("video")) if ntype == "vedit" else 0}
     for wire in wires:
         if wire.kind != "image":
-            sizes[wire.kind] = sizes.get(wire.kind, 0) + inline_length(wire.value)
+            least = least_sound if wire.kind == "audio" and ntype != "lipsync" else inline_length
+            sizes[wire.kind] = sizes.get(wire.kind, 0) + least(wire.value)
     if sum(sizes.values()) > MEDIA_INLINE_MAX:
         raise request_too_large(sizes)
 
@@ -470,18 +545,28 @@ def source_key(kind, url):
     return kind + ("Url" if re.match("https?:", url, re.I) else "DataUrl")
 
 
-def _wire_value(ntype, entry, port, key, value):
-    """A wired value as the request carries it, or an error when the model cannot take it."""
-    kind, param = _port_type(port), as_dict((entry.params or {}).get(key))
-    if kind == "text":
-        return _json_list(port, param, value)
+# The place of an avatar's own sound when it speaks with two voices.
+_LEFT_VOICE = Port("left_audio")
+
+
+def _is_link_only(entry, key):
+    """The provider opens some sounds and clips itself. Their entry asks for a public link, and mentions no data in the
+    request."""
+    param = as_dict((entry.params or {}).get(key))
     text = "%s %s" % (_text(param.get("label")), _text(param.get("description")))
-    if (kind != "image" and re.search(r"\b(?:https|public)\b", text, _I) and not re.search("data[ -]ur[il]", text, _I)
-            and not re.match("https?:", value, re.I)):
-        name = "left voice" if ntype == "lipsync" and port == "audio" else port_name(port)
-        raise NanoodleError("“%s” only takes a file with a public web link. Connect one made by another step, "
-                            "or pick another model." % name, code="invalid-input")
-    return value
+    return re.search(r"\b(?:https|public)\b", text, _I) and not re.search("data[ -]ur[il]", text, _I)
+
+
+def video_port_with_file(ntype, entry, opts, wired, is_file):
+    """The first of these ports that takes nothing but a link and gets a file, by its name on the step, or ""."""
+    ports = _run_ports(ntype, entry, opts)
+    if ntype == "lipsync" and "audio2" in ports:
+        ports["audio"] = _LEFT_VOICE
+    for port in wired:
+        takes = ports.get(_port_word(port))
+        if takes and _port_type(port) != "image" and _is_link_only(entry, takes.key) and is_file(port):
+            return "left voice" if ntype == "lipsync" and port == "audio" else port_name(port)
+    return ""
 
 
 def _json_list(port, param, value):
@@ -500,31 +585,32 @@ def _json_list(port, param, value):
                         code="invalid-input")
 
 
-Wire = namedtuple("Wire", "port key kind is_list value")
+# ``enables`` is the switch that has to be on for this sound, None when there is none.
+Wire = namedtuple("Wire", "port key kind is_list value enables")
 
 
 def video_wires(ntype, entry, opts, inp, note):
     """The extra wires a request carries, one Wire for each file, in port order. ``opts`` are the model
     options to send, from video_job_opts. ``note(message)`` is told what is left out."""
     wired = sorted((port for port in video_filled(inp) if _is_extra_port(ntype, port)), key=port_number)
-    ports, out, unused, files = _run_ports(ntype, entry, opts), [], {}, {}
+    ports, out, files = _run_ports(ntype, entry, opts), [], {}
     if ntype == "lipsync" and "audio2" in ports and wired:
         # Two people: the avatar's own sound is the left voice.
-        ports["audio"] = Port("left_audio")
+        ports["audio"] = _LEFT_VOICE
         wired.insert(0, "audio")
     for port in wired:
         word, kind, is_list = _port_word(port), _port_type(port), _is_list_port(port)
-        takes = ports.get(word)
-        if takes is None:
-            unused[word] = kind
-            continue
-        given = inp.get(port)
+        takes, given = ports[word], inp.get(port)
+        param = as_dict((entry.params or {}).get(takes.key))
+        # "Enable generate_audio": the sound counts only with that switch on.
+        switch = re.search(r"\bEnable (\w+)", _text(param.get("description")), re.A) if kind == "audio" else None
+        enables = switch[1] if switch and js_truthy(entry.params.get(switch[1])) else None
         for file in filter(None, given if isinstance(given, list) else [given]):
-            value = _wire_value(ntype, entry, port, takes.key, as_url(file))
+            value = _json_list(port, param, as_url(file)) if kind == "text" else as_url(file)
             if is_list:
                 files[word] = files.get(word, 0) + 1
             if not is_list or files[word] <= takes.cap:
-                out.append(Wire(port, takes.key or source_key("audio", value), kind, is_list, value))
+                out.append(Wire(port, takes.key or source_key("audio", value), kind, is_list, value, enables))
             if not is_list:
                 break
     for word, count in files.items():
@@ -532,10 +618,6 @@ def video_wires(ntype, entry, opts, inp, note):
         if count > cap:
             note("dropped %s reference %s over this model's limit of %s" % (
                 js_string(count - cap), "image(s)" if word == "ref" else "file(s)", js_string(cap)))
-    for word, kind in unused.items():
-        note("end frame ignored — this model can't morph" if word == "endframe"
-             else "reference image(s) ignored — this model doesn't support them" if word == "ref"
-             else "wired %s ignored — this model doesn't take one" % kind)
     return out
 
 
@@ -543,6 +625,8 @@ def wire_keys(wires):
     """The request keys of these wires, each under the name the model lists."""
     out = {}
     for wire in wires:
+        if wire.enables:
+            out[wire.enables] = True
         if wire.is_list:
             out.setdefault(wire.key, []).append(wire.value)
         else:

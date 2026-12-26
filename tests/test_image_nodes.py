@@ -41,6 +41,14 @@ class ImageNodeTest(MockedTest):
         self.assertTrue(result["Image"].url.startswith("data:image/jpeg;base64,"))
         self.assertEqual(len(result.nodes["n1"].out["images"]), 2)
 
+    def test_an_image_input_that_a_set_is_wired_to_hands_on_its_first_picture(self):
+        self.mock.script("POST", "/v1/images/generations", image_response(b64_list=["iVBORxxxx", "R0lGxxxx"]))
+        wf = self.wf_dict({"nodes": [
+            {"id": "n1", "type": "image", "fields": {"model": "m", "prompt": "p"}},
+            {"id": "n2", "type": "upload", "fields": {}}],
+            "links": [{"from": {"node": "n1", "port": "images"}, "to": {"node": "n2", "port": "image"}}]})
+        self.assertEqual(wf.run()["Image input"].url, "data:image/png;base64,iVBORxxxx")
+
     def test_b64_sniff_table(self):
         # png / gif / webp prefixes + unknown default png (play.html table)
         for b64, mime in (("iVBORxxxx", "image/png"), ("R0lGxxxx", "image/gif"),

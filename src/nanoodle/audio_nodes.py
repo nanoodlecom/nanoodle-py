@@ -1,4 +1,4 @@
-"""Music, Speech, Remix and Clean voice (POST /api/v1/audio/speech) and Transcribe
+"""Music, Speech, Remix, Clean voice, Split song and Sound for video (POST /api/v1/audio/speech) and Transcribe
 (POST /api/v1/audio/transcriptions). Both answer at once or with a job to poll."""
 
 import math
@@ -11,14 +11,18 @@ from .cleanvoice import CLEANVOICE_DEFAULT_MODEL, clean_voice_error, clean_voice
 from .errors import NanoodleError
 from .fields import is_blank, is_scalar, strict_json
 from .http_pool import origin_of
-from .media import (MAKE_SMALLER, MEDIA_INLINE_MAX, TRANSCRIBE_MAX_BYTES, MediaRef, as_url, is_data_url, is_page_type,
-                    make_data_url, media_type, parse_data_url)
+from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, split_song, video_sound
+from .long_recording import limits_matter, transcribe_in_parts
+from .media import (MAKE_SMALLER, MEDIA_INLINE_MAX, as_url, is_data_url, is_page_type, make_data_url, media_type,
+                    parse_data_url)
 from .model_settings import audio_settings, track_modes
 from .models import AUDIO_URL_MODELS, SONG_COUNT_RE, audio_dropped_keys
+from .prompt_caps import SHORTEST_SPEECH, utf16_len
+from .speech_parts import speak_in_parts, texts_to_speak
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, job_status, model_of, prompt_of, text_field
 from .transcript import output_of, transcript_fields, transcript_job, transcript_source, transcript_text
 from .transport import encode_multipart
-from .unset import js_parse_float, js_string, js_trim
+from .unset import js_parse_float, js_string, js_trim, js_truthy, well_formed
 from .voice_sample import with_voice_sample
 
 AUDIO_ENDPOINT = "/api/v1/audio/speech"
@@ -26,6 +30,8 @@ AUDIO_STATUS = "/api/tts/status"
 TRANSCRIBE_ENDPOINT = "/api/v1/audio/transcriptions"
 TRANSCRIBE_STATUS = "/api/transcribe/status"
 MAX_PAUSE_S = 60    # the longest that an answer can make us wait until the next check
+# The largest recording that is downloaded to be cut into parts: an hour and a half of WAV as a CD has it.
+_RECORDING_MAX_BYTES = 2 ** 30
 
 _FORMAT_MIME = {"mp3": "audio/mpeg", "opus": "audio/ogg", "aac": "audio/aac",
                 "flac": "audio/flac", "wav": "audio/wav", "pcm": "audio/wav"}
@@ -72,20 +78,24 @@ def audio_params(engine, node):
     return {k: v for k, v in body.items() if k not in dropped}
 
 
+def opens_track(node, row):
+    """Does the model of a Remix step open the track itself, so that only a link will do?"""
+    return js_truthy(as_dict(supported(row)).get("audio_url")) or model_of(node).lower() in AUDIO_URL_MODELS
+
+
+def typed_track(node):
+    """The link to a track in the advanced parameters, or None. It wins over the wire."""
+    typed = extra_json(node).get("audio_url")
+    return typed if is_scalar(typed) and not is_blank(typed) else None
+
+
 def remix_track(node, source, row):
-    """The source track of a Remix step under the name that its model reads. Most read ``audio``. A row that lists
-    audio_url takes only a link there. An audio_url in the advanced parameters wins over the wire."""
-    listed, hosted = bool(as_dict(supported(row)).get("audio_url")), origin_of(source) is not None
-    if listed or model_of(node).lower() in AUDIO_URL_MODELS:
-        typed = extra_json(node).get("audio_url")
-        if is_scalar(typed) and not is_blank(typed):
-            return {"audio_url": typed}
-        if hosted:
-            return {"audio_url": source}
-        if listed:
-            raise NanoodleError("this model needs a hosted track, and this one is a file — wire a track from a Music "
-                                "step or a public link, or pick another model", code="unsupported-model-input")
-    if not hosted and len(source) > MEDIA_INLINE_MAX:
+    """The source track of a Remix step under the name that its model reads: ``audio_url`` for a link, else mostly
+    ``audio``."""
+    if opens_track(node, row):
+        typed = typed_track(node)
+        return {"audio_url": source if typed is None else typed}
+    if origin_of(source) is None and len(source) > MEDIA_INLINE_MAX:
         raise NanoodleError("source audio is too large to inline (~4 MB send limit) — " + MAKE_SMALLER["audio"],
                             code="body-too-large")
     return {"audio": source}
@@ -108,30 +118,40 @@ def _audio_url(answer):
 
 
 def _poll(engine, node, model, submitted):
-    """Wait for the job. The billing details go along so that the provider can refund a failure."""
+    """Wait for the job: (its link, the sounds of a job that makes several). The billing details go along so that the
+    provider can refund a failure."""
     job = submitted.get("runId") or submitted.get("id")
-    engine.note_run_id(node, job)
-    query = {"runId": js_string(job), "model": model}
+    engine.note_run_id(node, job, submitted)
+    query = {"runId": job, "model": model}
     if submitted.get("cost") is not None:
-        query["cost"] = js_string(submitted["cost"])
+        query["cost"] = submitted["cost"]
     if submitted.get("paymentSource"):
-        query["paymentSource"] = js_string(submitted["paymentSource"])
+        query["paymentSource"] = submitted["paymentSource"]
     if submitted.get("isApiRequest") is not None:
-        query["isApiRequest"] = js_string(submitted["isApiRequest"])
-    path = AUDIO_STATUS + "?" + urllib.parse.urlencode(query)
+        query["isApiRequest"] = submitted["isApiRequest"]
+    path = AUDIO_STATUS + "?" + urllib.parse.urlencode({k: well_formed(js_string(v)) for k, v in query.items()})
     for answer, status, seconds in engine.poll_job(path, engine.poll_audio, engine.timeout_audio, job, "audio"):
         engine.note_poll(node, job, status.lower(), seconds, queue=answer.get("queuePosition"))
         if status in DONE:
-            url = _audio_url(answer)
-            if not url:
+            url, files = _audio_url(answer), answer.get("audioOutputs")
+            files = files if node.type == "splitsong" and isinstance(files, list) else []
+            if not url and not files:
                 raise NanoodleError("completed but no audio url", code="empty-result")
-            return url
+            return url, files
         if status in FAILED:
             raise NanoodleError("audio failed: " + failure_reason(answer, status.lower()), code="job-failed")
 
 
-def _generate(engine, node, on_cost, text, extra):
+def _generate(engine, node, on_cost, text, extra, job=None):
+    """The link of the sound that a request makes, or its ``job`` when it was sent before."""
+    return _generate_all(engine, node, on_cost, text, extra, job)[0]
+
+
+def _generate_all(engine, node, on_cost, text, extra, job=None):
+    """(the link of a sound, the sounds of a job that makes several)."""
     model = model_of(node)
+    if job:
+        return _poll(engine, node, model, job)
     body = _request_body(model, text, extra)
     resp = engine._post_json(AUDIO_ENDPOINT, body)
     mime = media_type(resp.header("content-type"))
@@ -139,28 +159,35 @@ def _generate(engine, node, on_cost, text, extra):
         answer = as_dict(engine._billed_json(resp, on_cost))
         url = _audio_url(answer)
         if not url and (answer.get("runId") or answer.get("id")):
-            url = _poll(engine, node, model, answer)
+            return _poll(engine, node, model, answer)
         if not url:
             raise NanoodleError("no audio url in response", code="empty-result")
-        return engine._media_ref(url)
+        return url, []
     on_cost(*cost_from_headers(resp))
     if not resp.body or is_page_type(mime):
         raise NanoodleError("no audio in response", code="empty-result")
     if mime is None:    # unnamed bytes have the format that was asked for
         asked = body.get("upload_audio_format") or body.get("output_format") or body.get("response_format")
         mime = _FORMAT_MIME.get(js_string(asked), "audio/mpeg")
-    return MediaRef(make_data_url(resp.body, mime), mime=mime, fetcher=engine.fetch_media)
+    return make_data_url(resp.body, mime), []
 
 
 def run_music(engine, node, inp, on_cost):
-    return {"audio": _generate(engine, node, on_cost, prompt_of(node, "no text"),
-                               audio_params(engine, node))}
+    return {"audio": engine._media_ref(_generate(engine, node, on_cost, prompt_of(node, "no text"),
+                                                 audio_params(engine, node)))}
 
 
 def run_tts(engine, node, inp, on_cost):
     text = prompt_of(node, "no text")
     body = with_voice_sample(engine, node, as_url(inp.get("audio")), audio_params(engine, node))
-    return {"audio": _generate(engine, node, on_cost, text, body)}
+    row = (engine.find_row(node) if utf16_len(text) > SHORTEST_SPEECH
+           else catalog_item(engine.catalog, "audio", model_of(node)))
+
+    def speak(part, job=None):
+        return _generate(engine, node, on_cost, part, body, job)
+    texts = texts_to_speak(node, text, {"audio": [row] if row else []}, engine.prompt_caps)
+    return {"audio": engine._media_ref(
+        speak(text) if len(texts) < 2 else speak_in_parts(engine, node, texts, [model_of(node), body], speak))}
 
 
 def run_remix(engine, node, inp, on_cost):
@@ -168,14 +195,14 @@ def run_remix(engine, node, inp, on_cost):
     body = audio_params(engine, node)
     body.pop("audio", None)
     body.update(remix_track(node, as_url(inp["audio"]), catalog_item(engine.catalog, "audio", model_of(node))))
-    return {"audio": _generate(engine, node, on_cost, text, body)}
+    return {"audio": engine._media_ref(_generate(engine, node, on_cost, text, body))}
 
 
 def run_cleanvoice(engine, node, inp, on_cost):
     url = clean_voice_source(inp, node.fields)["url"]
     node.fields["model"] = model_of(node) or CLEANVOICE_DEFAULT_MODEL
     try:
-        return {"audio": _generate(engine, node, on_cost, "", clean_voice_extra(url))}
+        return {"audio": engine._media_ref(_generate(engine, node, on_cost, "", clean_voice_extra(url)))}
     except NanoodleError as error:
         reworded = clean_voice_error(error)
         if reworded is error:
@@ -183,52 +210,67 @@ def run_cleanvoice(engine, node, inp, on_cost):
         raise reworded from error
 
 
-def _sound_form(engine, params, source):
-    """(content type, body) of the upload of a sound. The provider wants it as the field "file"."""
-    def too_big():
-        return NanoodleError("this clip is too big to transcribe directly (~3.5 MB max) — nanoodle sends audio "
-                             "inline; " + MAKE_SMALLER["audio"] + ", or use a public https link", code="body-too-large")
+def run_splitsong(engine, node, inp, on_cost):
+    node.fields["model"] = model_of(node) or SONG_SPLITTER
+    parts = split_song(engine, as_url(inp["audio"]), lambda extra: _generate_all(engine, node, on_cost, "", extra))
+    return {name: engine._media_ref(link) for name, link in parts.items()}
+
+
+def run_videosound(engine, node, inp, on_cost):
+    node.fields["model"] = model_of(node) or VIDEO_SOUND_MODEL
+    wish = js_trim(text_field(node, "prompt"))
+    made = video_sound(engine, node, as_url(inp["video"]), lambda extra: _generate(engine, node, on_cost, wish, extra))
+    return {name: engine._media_ref(link) for name, link in made.items()}
+
+
+def _sound_file(engine, source):
+    """(media type, bytes) of the sound to upload."""
     if is_data_url(source):
-        mime, data = parse_data_url(source)
-    else:
-        try:
-            mime, data = engine.read_media(source, most=TRANSCRIBE_MAX_BYTES)
-        except NanoodleError as error:
-            raise too_big() if error.code == "body-too-large" else error
-    if len(data) > TRANSCRIBE_MAX_BYTES:
-        raise too_big()
-    mime = mime or "audio/mpeg"
-    return encode_multipart(params, "file", "audio." + (mime.partition("/")[2] or "mp3"), data, mime)
+        return parse_data_url(source)
+    mime, data = engine.read_media(source, most=_RECORDING_MAX_BYTES)
+    return mime or "audio/mpeg", data
 
 
 def _transcription(engine, node, on_cost, params, source, as_link):
-    """The provider's answer. NanoGPT opens an https link itself, so a long recording goes out as one. A link that
-    the provider refuses is uploaded once, when the file can be read from here."""
-    def upload(form):
-        return engine._post(TRANSCRIBE_ENDPOINT, *form)
-    if as_link:
-        try:
-            resp = engine._post_json(TRANSCRIBE_ENDPOINT, {**params, "file_url": source})
-        except NanoodleError as refusal:
-            # Only a request that started nothing may be followed by another.
-            if refusal.status != 400 or refusal.payment_id or not getattr(refusal, "unbilled", False):
-                raise
-            try:
-                form = _sound_form(engine, params, source)
-            except NanoodleError:
-                engine.check_cancel()
-                raise refusal from None     # it says more than a file that cannot be read
-            resp = upload(form)
-    else:
-        resp = upload(_sound_form(engine, params, source))
-    priced = []
+    """The provider's answer, or those of the parts as transcribe_in_parts gives them. NanoGPT opens an https link itself,
+    so a long recording goes out as one. A link that the provider refuses is uploaded once, when the file can be read
+    from here. A file that the model does not take as it is goes in parts."""
+    def answer_to(resp):
+        priced = []
 
-    def count(usd, balance):
-        priced.append(usd is not None)
-        return on_cost(usd, balance)
-    answer = as_dict(engine._billed_json(resp, count, priced_later=transcript_job))
-    job = transcript_job(answer, params.get("diarize"))
-    return _poll_transcription(engine, node, None if any(priced) else on_cost, job) if job else answer
+        def count(usd, balance):
+            priced.append(usd is not None)
+            return on_cost(usd, balance)
+        answer = as_dict(engine._billed_json(resp, count, priced_later=transcript_job))
+        job = transcript_job(answer, params.get("diarize"))
+        return _poll_transcription(engine, node, on_cost, {**job, "priced": any(priced)}) if job else answer
+
+    def ask(data, mime, job=None):
+        """The provider wants the sound as the field "file"."""
+        if job:
+            return _poll_transcription(engine, node, on_cost, job)
+        return answer_to(engine._post(TRANSCRIBE_ENDPOINT, *encode_multipart(
+            params, "file", "audio." + (mime.partition("/")[2].partition("/")[0] or "mp3"), data, mime or "audio/mpeg")))
+
+    def upload(mime, data):
+        row = engine.find_row(node) if limits_matter(params["model"], len(data)) else None
+        parts = transcribe_in_parts(engine, node, data, mime, source, row, params, ask)
+        return ask(data, mime) if parts is None else parts
+    if not as_link:
+        return upload(*_sound_file(engine, source))
+    try:
+        resp = engine._post_json(TRANSCRIBE_ENDPOINT, {**params, "file_url": source})
+    except NanoodleError as refusal:
+        # Only a request that started nothing may be followed by another.
+        if refusal.status != 400 or refusal.payment_id or not getattr(refusal, "unbilled", False):
+            raise
+        try:
+            file = _sound_file(engine, source)
+        except NanoodleError:
+            engine.check_cancel()
+            raise refusal from None     # it says more than a file that cannot be read
+        return upload(*file)
+    return answer_to(resp)
 
 
 def asked_pause(resp, every):
@@ -238,9 +280,11 @@ def asked_pause(resp, every):
 
 
 def _poll_transcription(engine, node, on_cost, job):
-    """Wait for a transcription job. ``on_cost`` hears the price at the end, None when the first answer had it."""
+    """Wait for a transcription job. ``on_cost`` hears the price at the end, unless the job is ``priced``: the first
+    answer had it."""
     run_id, last = job["runId"], None
-    engine.note_run_id(node, run_id)
+    engine.note_run_id(node, run_id, job)
+    is_priced = job.get("priced", job.get("cost") is not None)
 
     def answered(resp):
         nonlocal last
@@ -254,8 +298,9 @@ def _poll_transcription(engine, node, on_cost, job):
     # Asking again is free, and the transcript is paid for: only the time limit ends it.
     for answer, status, seconds in engine.poll_job(
             TRANSCRIBE_STATUS, engine.poll_transcribe, engine.timeout_transcribe, run_id, "transcription",
-            body=job, answered=answered, status_of=status_of, max_failures=math.inf):
-        if on_cost and (status in DONE or status in FAILED):
+            body={key: value for key, value in job.items() if key != "priced"}, answered=answered, status_of=status_of,
+            max_failures=math.inf):
+        if not is_priced and (status in DONE or status in FAILED):
             usd, balance = cost_of(answer, last)
             on_cost(cost_from_json(answer.get("data"))[0] if usd is None else usd, balance)
         engine.note_poll(node, run_id, status.lower(), seconds)

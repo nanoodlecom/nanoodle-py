@@ -1,5 +1,6 @@
-"""QR code: what it holds, the code itself, and the black and white look, alone and on a picture. The other looks are
-drawn in a browser (page_drawing.py), by the website's module, which writes the same code.
+"""QR code: what it holds, the code itself, and the black and white look, alone and on a picture. The other looks, and a
+code with a texture, a color or a picture of its own, are drawn in a browser (page_drawing.py), by the website's module,
+which writes the same code.
 """
 
 import math
@@ -9,7 +10,8 @@ from typing import NamedTuple
 
 from .errors import NanoodleError
 from .fields import round_half_up
-from .unset import _JS_SPACE, js_trim, well_formed
+from .texture_recipe import texture_mix
+from .unset import _JS_SPACE, js_trim, js_truthy, well_formed
 
 _TOO_LONG = "That’s too long for a QR code. Use a shorter link."
 _TOO_SMALL = "The picture is too small for this QR code. Use a larger picture or a shorter link."
@@ -58,6 +60,26 @@ def qr_contents(text):
         return words
     _fitting_version("https://" + words)
     return "https://" + words
+
+
+# ---- sides of its own -----------------------------------------------------------------
+
+# The settings that change a side of the look: the code, or what is behind it.
+SIDE_FIELDS = ("codeTexture", "codeColor", "backTexture", "backColor")
+
+
+def own_sides(fields, ports):
+    """Does this code have more of its own than a look? ``ports`` are those that bring a picture."""
+    return "material" in ports or "background" in ports or any(js_truthy(fields.get(field)) for field in SIDE_FIELDS)
+
+
+def check_sides(fields, ports):
+    """Refuse a texture that was not made by the Texture maker, or not saved whole. A picture takes its place."""
+    for field, port in (("codeTexture", "material"), ("backTexture", "background")):
+        own = fields.get(field)
+        if isinstance(own, (dict, list)) and port not in ports and not texture_mix(own):
+            raise NanoodleError("%s does not hold a whole Texture maker recipe. Make the texture again, or choose one by "
+                                "its name." % field, code="invalid-setting")
 
 
 # ---- the code -----------------------------------------------------------------------

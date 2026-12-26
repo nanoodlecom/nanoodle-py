@@ -5,11 +5,10 @@ import re
 
 from .content import lost_file
 from .errors import NanoodleError
-from .http_pool import origin_of
 from .job_files import file_kind_of
-from .media import is_data_url, parse_data_url, sniff_mime
+from .media import is_data_url, make_data_url, parse_data_url, sniff_mime
 from .mesh_file import mesh_format
-from .web_address import is_local_link
+from .web_address import is_local_link, web_address
 
 # As many bytes of a file as its kind needs.
 START_BYTES = 1024
@@ -49,7 +48,7 @@ class ResultFiles:
         try:
             url = self._engine.resolve_content_url(link, json=json)
             # Whatever a provider calls a result, only a web link or the file itself may become an output.
-            if self._node.spec().get("network") and origin_of(url) is None and not is_data_url(url):
+            if self._node.spec().get("network") and web_address(url) is None and not is_data_url(url):
                 raise NanoodleError("the result is not an http(s) link", code="download")
             return url
         except NanoodleError as error:
@@ -76,6 +75,23 @@ class ResultFiles:
         except NanoodleError as error:
             raise self._lost(error, link) from None
         return data.decode("utf-8-sig", "replace")
+
+    def open(self, link):
+        """The file behind a link as a data: URL, None when it cannot be read here."""
+        try:
+            url = self.collect(link)
+        except NanoodleError as error:
+            if error is not self._found.get(link):
+                raise
+            return None
+        if is_data_url(url) or self._stays_closed(url):
+            return url if is_data_url(url) else None
+        try:
+            mime, data = self._engine.read_media(url)
+        except NanoodleError:
+            self._engine.check_cancel()
+            return None
+        return make_data_url(data, mime)
 
     def kind_of(self, link, json=False, open_links=True):
         """The kind of a file whose link does not tell it, "" when the file cannot be read. Without ``open_links``

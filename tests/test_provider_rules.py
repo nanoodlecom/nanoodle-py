@@ -87,16 +87,20 @@ class CatalogGateTest(StepTest):
                                    catalog=catalog)
             self.assertEqual(result["Out"], "ok")
 
-    def test_more_edit_sources_than_the_model_takes_are_left_out_with_a_notice(self):
-        self.mock.script("POST", IMAGES, image_response(urls=["https://x/1.png"]))
+    def test_more_edit_sources_than_the_model_takes_are_refused(self):
         photos = [picture((n, 1)) for n in (1, 2, 3)]
-        with self.assertWarnsRegex(RuntimeWarning, "dropped 1 image"):
-            result = self.run_step(
-                "edit", {"model": "m", "prompt": "p"},
-                [(port, "upload", url) for port, url in zip(("image", "image2", "image3"), photos)],
-                catalog={"image": [{"id": "m", "supported_parameters": {"max_input_images": 2}}]})
-        self.assertEqual(self.sent(IMAGES)["imageDataUrl"], photos[:2])
-        self.assertEqual([(n["code"], n["node_id"]) for n in result.notices], [("input-dropped", "n")])
+        with self.assertRaisesRegex(NanoodleError, "picture limit for m is 2. Remove the wire to “image 3”") as ctx:
+            self.run_step("edit", {"model": "m", "prompt": "p"},
+                          [(port, "upload", url) for port, url in zip(("image", "image2", "image3"), photos)],
+                          catalog={"image": [{"id": "m", "supported_parameters": {"max_input_images": 2}}]})
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("unsupported-model-input", "n"))
+        # Two ports with one number: the wire that came later is the one too many.
+        for ports, name in ((("image02", "image2"), "image 2"), (("image2", "image02"), "image 02")):
+            with self.subTest(ports=ports), self.assertRaisesRegex(NanoodleError, "Remove the wire to “%s”" % name):
+                self.run_step("edit", {"model": "m", "prompt": "p"},
+                              [(port, "upload", url) for port, url in zip(ports, photos)],
+                              catalog={"image": [{"id": "m"}]})
+        self.assertEqual(self.mock.requests, [])
 
 
 class CostTest(StepTest):

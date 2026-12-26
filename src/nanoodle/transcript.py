@@ -10,6 +10,8 @@ from .steps import as_dict
 from .unset import js_parse_float, js_string, js_trim, js_truthy
 
 OUTPUTS = ("text", "times", "srt", "speakers")
+# Its list says only JSON, yet its finished job has the times of each word. It needs no key for them.
+_JOB_TIMES = "Elevenlabs-STT"
 _LINK = re.compile(r"https://\S+", re.I)
 # A finished job wants these keys of the first answer with every status check.
 _JOB_KEYS = ("cost", "paymentSource", "isApiRequest", "fileName", "fileSize", "chargedDuration")
@@ -43,7 +45,7 @@ def transcript_fields(output, row):
     row = as_dict(row)
     listed, can, by_speaker = row.get("supported_parameters"), row.get("capabilities"), output == "speakers"
     timed = listed is None or "verbose_json" in (as_dict(listed).get("response_formats") or ())
-    if (can and not as_dict(can).get("diarization")) if by_speaker else not timed:
+    if (can and not as_dict(can).get("diarization")) if by_speaker else not timed and row.get("id") != _JOB_TIMES:
         raise NanoodleError("this model cannot return %s — set the output to text, or pick another model"
                             % ("who speaks" if by_speaker else "times"), code="invalid-setting")
     granularities = as_dict(listed).get("timestamp_granularities") or []
@@ -57,14 +59,14 @@ def transcript_fields(output, row):
 def transcript_job(answer, diarize=None):
     """The job that an answer names, as the status check wants it, or None when the answer is the transcript."""
     run_id = answer.get("run_id") or answer.get("runId")
-    if not run_id or plain_text(answer) is not None:
+    if not run_id or _plain_text(answer) is not None:
         return None
     job = {"runId": run_id, **{key: answer[key] for key in _JOB_KEYS if answer.get(key) is not None}}
     speakers = answer["diarize"] if answer.get("diarize") is not None else diarize
     return job if speakers is None else {**job, "diarize": speakers}
 
 
-def plain_text(answer):
+def _plain_text(answer):
     """The text of an answer, or None when it has none."""
     nested = as_dict(answer.get("data"))
     text = next((v for v in (answer.get("transcription"), answer.get("text"), nested.get("transcription"),
@@ -72,10 +74,27 @@ def plain_text(answer):
     return js_string(text) if isinstance(text, list) else None if text is None else wired_text(text)
 
 
-def transcript_text(answer, output):
+def _words_of(answer):
+    """The words of an answer, or None when it has none."""
+    if not isinstance(answer, list):
+        return _plain_text(answer)
+    texts = [_plain_text(reply) for _start, reply in answer]
+    if all(text is None for text in texts):
+        return None
+    joined = ""
+    for text in filter(None, (js_trim(text or "") for text in texts)):
+        # Japanese and Chinese are written without spaces.
+        joined += ("" if not joined or re.search("[\u3040-\u30ff\u3400-\u9fff。！？]\\Z", joined) else " ") + text
+    return joined
+
+
+def transcript_text(answer, output, none=None):
     """(an answer as the text that a step hands on, what was asked for and did not come or None). The answer is
-    paid for, so its plain text stands in."""
+    paid for, so its plain text stands in. A recording that went out in parts has a list of answers: (where the part
+    begins, in seconds, the answer). ``none`` is the text of an answer without one. Without it that is an error."""
     by_speaker = output == "speakers"
+    if by_speaker and isinstance(answer, list) and len(answer) > 1:
+        return _speakers_by_part(answer, output)
     if output != "text":
         lines = _spoken_lines(answer, by_speaker)
         if by_speaker:
@@ -83,10 +102,22 @@ def transcript_text(answer, output):
                 return _with_speakers(lines), None
         elif lines and all(math.isfinite(line["start"]) for line in lines):
             return (_subtitles if output == "srt" else _with_times)(lines), None
-    text = plain_text(answer)
+    text = _words_of(answer)
+    if text is None:
+        text = none
     if text is None:
         raise NanoodleError("no transcription in response", code="empty-result")
     return text, None if output == "text" else "speakers" if by_speaker else "times"
+
+
+def _speakers_by_part(parts, output):
+    """The model tells the speakers apart in each part on its own, so every part has a heading. A part in which nobody
+    speaks costs the others nothing."""
+    is_heard = any(_plain_text(reply) is not None or _spoken_lines(reply, True) for _start, reply in parts)
+    texts = [transcript_text(reply, output, "" if is_heard else None) for _start, reply in parts]
+    return ("\n\n".join("[Part %d, from %s]\n%s" % (i, _clock_text(math.floor(start)), text)
+                        for i, ((start, _reply), (text, _missing)) in enumerate(zip(parts, texts), 1)),
+            next((missing for _text, missing in texts if missing), None))
 
 
 def _pieces(listed):
@@ -104,9 +135,24 @@ def _pieces(listed):
     return pieces
 
 
+def _lines_of_parts(parts, by_speaker):
+    """The lines of all parts at their place in the recording. A part without times is one line."""
+    own = [_spoken_lines(reply, by_speaker) for _start, reply in parts]
+    if not any(own):
+        return []
+    lines = []
+    for (start, reply), found in zip(parts, own):
+        text = js_trim(_plain_text(reply) or "")
+        for line in found or ([{"start": 0, "end": math.nan, "text": text, "who": None}] if text else ()):
+            lines.append({**line, "start": line["start"] + start, "end": line["end"] + start})
+    return lines
+
+
 def _spoken_lines(answer, by_speaker):
     """The lines of an answer: its segments, or else its words put together. A finished job keeps both in
     ``metadata``."""
+    if isinstance(answer, list):
+        return _lines_of_parts(answer, by_speaker)
     found = next((part for part in (answer, as_dict(answer.get("data")), as_dict(answer.get("metadata")))
                   if part.get("segments") or part.get("words") or js_truthy(part.get("diarization"))), answer)
     for listed in (as_dict(found.get("diarization")).get("segments"), found.get("segments")):
@@ -146,11 +192,14 @@ def _clock(seconds):
     return ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000
 
 
+def _clock_text(at):
+    """14:32, and 1:02:07 from one hour on."""
+    hours, minutes, seconds, _ms = _clock(at)
+    return "%d:%02d:%02d" % (hours, minutes, seconds) if hours else "%d:%02d" % (minutes, seconds)
+
+
 def _with_times(lines):
-    def stamp(at):
-        hours, minutes, seconds, _ms = _clock(at)
-        return "%d:%02d:%02d" % (hours, minutes, seconds) if hours else "%d:%02d" % (minutes, seconds)
-    return "\n".join("[%s] %s" % (stamp(line["start"]), line["text"]) for line in lines)
+    return "\n".join("[%s] %s" % (_clock_text(line["start"]), line["text"]) for line in lines)
 
 
 def _subtitles(lines):
