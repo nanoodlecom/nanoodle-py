@@ -1,6 +1,7 @@
 """Public links in input steps, and where a download may lead. The kit pins the runs
 (conformance/cases/interface/public-links.json)."""
 
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +104,7 @@ class RedirectTest(unittest.TestCase):
         server = Server({"http://127.0.0.1:8787/a": {"to": "/b"}, "http://127.0.0.1:8787/b": "abc"})
         self.assertEqual(follow_download(server, "http://127.0.0.1:8787/a").body, b"abc")
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are not on PATH")
     def test_every_step_that_opens_a_linked_file_itself(self):
         for kind, field, step, ports, fields in (
                 ("upload", "image", "resize", ["image"], {"width": 10}), ("upload", "image", "composite", ["image", "image2"], {}),
