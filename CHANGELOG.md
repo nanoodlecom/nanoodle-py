@@ -28,6 +28,7 @@
 - A path that is wired into the URL of a custom endpoint keeps a `;` at its end. A URL without a host no longer changes the wired mode.
 - Odd values in a list of models, such as a default that is a number, no longer end a run with an error of the language.
 - An empty input step whose `optional` comes on a wire that only the run can tell is no longer refused before the run.
+- A step with `onError: "skip"` that notices the end of the run before the run itself does is no longer skipped. A run that was out of time could then look as if it had worked.
 
 ## 0.11.0 (2026-12-25)
 

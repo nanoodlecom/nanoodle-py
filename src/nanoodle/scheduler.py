@@ -323,6 +323,10 @@ class GraphRun(object):
             for nid in self._expired(now):
                 self._give_up(nid, _node_timeout(self.in_flight[nid]))
 
+    def _is_over(self):
+        """Was the run stopped, or is its time up? The worker of a step can notice that before this loop does."""
+        return self.engine.cancelled() or (self.cancel is not None and self.cancel.is_set())
+
     def _expired(self, now):
         return [nid for nid, step in self.in_flight.items() if step.limit_ms and now >= step.deadline]
 
@@ -496,7 +500,7 @@ class GraphRun(object):
         report = {"error": run.error, "code": run.code}
         # A route decider that failed chose nothing, so its branches cannot go on.
         decides = node.type == "decide" and node.fields.get("branch") is True
-        if node.fields.get("onError") == "skip" and not decides and self.stopped is None:
+        if node.fields.get("onError") == "skip" and not decides and not self._is_over():
             run.out = {}
             run.skip_reason = "error"
             self._settle(nid, "skipped", {"type": "node-skipped", "reason": "error", **report})
