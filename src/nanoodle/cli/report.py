@@ -117,10 +117,10 @@ def _warning_entry(warning):
             **({"url": url} if url else {})}
 
 
-def _node_entry(run):
+def _node_entry(node, run):
     entry = {"status": run.status, "ms": run.ms, "costUsd": run.cost_usd, "error": run.error, "runId": run.run_id}
     for key, value in (("skipReason", run.skip_reason), ("gate", run.gate), ("gatedBy", run.gated_by),
-                       ("thinking", (run.out or {}).get("thinking"))):
+                       ("thinking", (run.out or {}).get("thinking") if node.type == "llm" else None)):
         if value is not None:
             entry[key] = value
     return entry
@@ -157,7 +157,7 @@ def run_report(wf, result, saved, error):
         "payments": [_both_spellings(p) for p in result.payments],
         "warnings": [_warning_entry(w) for w in [*wf.warnings, *result.notices]],
         "runError": run_error(error) if error is not None else None,
-        "nodes": {node_id: _node_entry(run) for node_id, run in result.nodes.items()}})
+        "nodes": {node_id: _node_entry(wf.graph.node(node_id), run) for node_id, run in result.nodes.items()}})
     return report
 
 

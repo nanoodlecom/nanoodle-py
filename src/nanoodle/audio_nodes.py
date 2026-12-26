@@ -19,6 +19,7 @@ from .steps import DONE, FAILED, as_dict, failure_reason, first_text, job_status
 from .transcript import output_of, transcript_fields, transcript_job, transcript_source, transcript_text
 from .transport import encode_multipart
 from .unset import js_parse_float, js_string, js_trim
+from .voice_sample import with_voice_sample
 
 AUDIO_ENDPOINT = "/api/v1/audio/speech"
 AUDIO_STATUS = "/api/tts/status"
@@ -156,7 +157,10 @@ def run_music(engine, node, inp, on_cost):
                                audio_params(engine, node))}
 
 
-run_tts = run_music     # the same request; audio_settings knows which fields each has
+def run_tts(engine, node, inp, on_cost):
+    text = prompt_of(node, "no text")
+    body = with_voice_sample(engine, node, as_url(inp.get("audio")), audio_params(engine, node))
+    return {"audio": _generate(engine, node, on_cost, text, body)}
 
 
 def run_remix(engine, node, inp, on_cost):

@@ -232,12 +232,13 @@ class EndpointTest(unittest.TestCase):
         def kind(port):
             return "audio" if "audio" in port else "video" if re.search("vid|clip", port) else "image"
         files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
-        texts = ("a", "b", "text", "multi_prompt", "keyframes", "element_list")
+        texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list")
         fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
         catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}]}
         for ntype, step in NODES.items():
             if ntype == "endpoint":     # it opens no file
                 continue
+            fields["model"] = "f5-tts" if ntype == "tts" else "m"      # it takes a voice sample
             fixed = [port for port in step["inputPorts"] if port not in texts]
             many = [re.search("[a-z]+", family)[0] for family in step["inputPortFamilies"]]
             for port in (*fixed, *(name + number for name in many for number in ("2", "3", "12"))):

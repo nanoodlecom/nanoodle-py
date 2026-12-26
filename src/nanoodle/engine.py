@@ -20,6 +20,7 @@ from functools import partial
 from . import audio_nodes, billing, chat_nodes, content, image_nodes, video_nodes
 from .audio_nodes import AUDIO_ENDPOINT, TRANSCRIBE_ENDPOINT, is_json_type
 from .chat_stream import ChatStream, is_chat_stream
+from .documents import document_text
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of, yes_no
 from .graph import CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, VID_PORT_RE, display_name
@@ -29,6 +30,7 @@ from .model_settings import not_sent_message
 from .public_link import input_media
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait, mesh_source   # noqa: F401 - roles public
 from .result_files import ResultFiles
+from .split_text import split_text
 from .steps import (WAITING, api_message, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
                     text_field)
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, ask_once, default_http,
@@ -281,8 +283,7 @@ class Engine(object):
         self.foreign = ()       # the ids of the steps whose output a custom endpoint wrote, see WiredMedia
         # Which node the calling thread is executing, and that step's own time limit.
         self._tls = threading.local()
-        # opt-in raw model catalogs (Workflow(catalog=...)) — data only, never fetched.
-        # decide reads chat[].decision_input for a decision model's image limits.
+        # The model lists of Workflow(catalog=...), and those that this run had to ask for (model_lists.py).
         self.catalog = None
 
     def set_run_deadline(self, deadline, timeout_secs=None):
@@ -1211,7 +1212,8 @@ class Engine(object):
             raise NanoodleError("node type %r cannot be executed" % node.type, code="unknown-node-type")
         filled = [port for port, value in inp.items() if value]
         check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
-                   lists={port: len(value) for port, value in inp.items() if isinstance(value, list)})
+                   lists={port: len(value) for port, value in inp.items() if isinstance(value, list)},
+                   text_wired=any(port == "text" for port, _into, _type in self.takers(node.id)))
 
         def on_reply(usd, balance):
             # The amount first: a run that is over does not take it, and must then still know
@@ -1264,8 +1266,18 @@ def _run_upload(field):
     return run
 
 
+def _run_dupload(engine, node, inp, on_cost):
+    url = js_trim(text_field(node, "document"))
+    out, text = {"document": engine._media_ref(url) if url else ""}, document_text(url)
+    return out if text is None else {**out, "text": text}      # a PDF has none
+
+
 def _run_choice(engine, node, inp, on_cost):
     return {"text": chosen_option(choice_options(node.fields.get("options")), node.fields.get("selected"))}
+
+
+def _run_split(engine, node, inp, on_cost):
+    return split_text(node.fields, inp.get("text"))
 
 
 def _run_join(engine, node, inp, on_cost):
@@ -1449,8 +1461,10 @@ _EXECUTORS = {
     "aupload": _run_upload("audio"),
     "vupload": _run_upload("video"),
     "mupload": _run_mupload,
+    "dupload": _run_dupload,
     "choice": _run_choice,
     "join": _run_join,
+    "split": _run_split,
     "slice-3d": _run_sprite,
     "sprite-stack-render": _run_sprite,
     "render3d": _run_render3d,

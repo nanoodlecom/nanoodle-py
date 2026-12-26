@@ -10,6 +10,7 @@ import threading
 
 from .. import MediaRef, NanoodleError
 from ..fields import wired_text
+from ..graph import outputs_of
 from ..media import is_data_url
 from ..requirements import UPLOAD_FIELDS
 from ..result import main_port
@@ -46,7 +47,7 @@ def select_steps(graph, ids):
     steps = []
     for key in dict.fromkeys(ids or []):
         node = graph.nodes.get(key)
-        if not node or not node.spec().get("outputs"):
+        if not node or not outputs_of(node):
             raise NanoodleError("--save-step: no step with output for ID %r. Check Nodes in inspect." % key,
                                 code="invalid-input")
         steps.append(node)
@@ -61,6 +62,9 @@ def results_of(node, run):
     if not out or out.get(main) is None:
         return
     yield main, out[main]
+    if node.type == "split":
+        yield from ((port, out[port]) for port, _kind in outputs_of(node)[1:])
+        return
     # Except for pick, the picture of a Decide step is only the one that it was asked about.
     asked = node.type == "decide" and out["decision"]["mode"] != "pick"
     for port, value in out.items():
@@ -112,6 +116,17 @@ def _safe(name):
     """A name as a file name: no sign a system refuses, not a Windows device, not too long."""
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
     return ("_" + stem if _WINDOWS_DEVICE.match(stem) else stem)[:_MAX_STEM]
+
+
+def _suffix(port):
+    """What the file of another output has after the name of its step. The author of a Split text step chose the name
+    of the port."""
+    return "_" + re.sub(r"[^A-Za-z0-9._-]+", "_", port)[:_MAX_STEM]
+
+
+def _text_ending(node, port, position):
+    """json for what a port holds as data, else txt."""
+    return "json" if position and node.type != "split" and port not in ("text", "report") else "txt"
 
 
 def _in_time(work, seconds_left):
@@ -170,7 +185,7 @@ class ResultSaver(object):
                 if position and output.type != "vframes":
                     self.extras.setdefault(output.node_id, {})[port] = (value, None)
                 if isinstance(value, MediaRef):
-                    self.files.append((output, port, "_" + port if position else "", value))
+                    self.files.append((output, port, _suffix(port) if position else "", value))
         # The main results come first, so that the others cannot take the file name of one.
         self.files.sort(key=lambda file: file[2] != "")
 
@@ -201,11 +216,13 @@ class ResultSaver(object):
                     self._paths[node.id, port] = ""     # an optional file that was left out
                 if (node.id, port) not in self._paths:
                     self._paths[node.id, port] = self._save(node.id, node.id, "step-" + node.id,
-                                                            "_" + port if position else "", value)
+                                                            _suffix(port) if position else "", value,
+                                                            ending=_text_ending(node, port, position))
                 self.step_files.setdefault(node.id, {})[port] = self._paths[node.id, port]
 
-    def _save(self, node_id, name, label, suffix, value, avoid=()):
-        """Fetch first, then name the file: hosted media may reveal its type only in the response."""
+    def _save(self, node_id, name, label, suffix, value, avoid=(), ending="txt"):
+        """Fetch first, then name the file: hosted media may reveal its type only in the response. ``ending`` is that
+        of a text."""
         media = isinstance(value, MediaRef)
         try:
             os.makedirs(self.out_dir, exist_ok=True)
@@ -219,8 +236,7 @@ class ResultSaver(object):
                 else:
                     with open(part, "wb") as text:
                         text.write(_file_text(value))
-                # A text beside the main result is JSON, except for a transcript and what a step says about its program.
-                ext = value.suggested_extension() if media else "txt" if suffix in ("", "_text", "_report") else "json"
+                ext = value.suggested_extension() if media else ending
                 return place_file(part, self.out_dir, _safe(label) + suffix, ext, self._used, avoid)
         except (NanoodleError, OSError, ValueError) as error:
             # The link can be signed, so it goes into the report and not into the message, which ends up in logs.

@@ -131,6 +131,13 @@ AUDIO_LANGUAGE_RE = re.compile(r"qwen[^/]*tts|seed-(?:speech-)?tts|^async/tts-pr
 # Of those -> the language that the editor used to fill in by itself. The others have a default, which is
 # "Auto" or blank.
 FILLED_IN_LANGUAGES = ((re.compile(r"heygen/heygen-voice", re.I | re.ASCII), "ar"),)
+# Speech models that copy the voice of a recording although the catalog does not say so -> the key it goes out
+# under. "link": only as a public link. "only": they have no voices of their own. The catalog also calls Zonos 2
+# and Chatterbox voice cloners, but the provider refuses them.
+VOICE_SAMPLES = {
+    "voxtral-mini-tts-3-0": {"key": "ref_audio", "link": False, "only": False},
+    "f5-tts": {"key": "ref_audio_url", "link": True, "only": True},
+}
 # Keys that order more than one track. The steps keep one, so none is ever sent.
 SONG_COUNT_RE = re.compile(
     r"n|number_of_songs|.*(?:generation_count|num_?songs|song_?count).*", re.I | re.ASCII | re.S)

@@ -311,9 +311,12 @@ class ExamplesTest(DocsTest):
         server = self.provider()
         server.script("POST", "/api/v1/chat/completions", chat_response("A harbor", cost_usd=0.001))
         server.script("POST", "/v1/images/generations", image_response(b64_list=[PNG], cost=0.02))
-        pictures = Workflow.from_dict({"nodes": [{"id": "p", "type": "upload", "name": "Image", "fields": {}}]})
+        pictures = Workflow.from_dict({"nodes": [
+            {"id": "p", "type": "upload", "name": "Image", "fields": {"optional": True}},
+            {"id": "d", "type": "dupload", "name": "Document", "fields": {"optional": True}}]})
         starter = Workflow.load(str(STARTER), api_key="test-key", base_url=server.base_url)
         (self.cwd / "photo.jpg").write_bytes(nanoodle.MediaRef("data:image/png;base64," + PNG).bytes())
+        (self.cwd / "report.pdf").write_bytes(b"%PDF-1.7")
         link = json.loads((ROOT / "tests/fixtures/share/g-starter.json").read_text(encoding="utf-8"))
         link = next(v for v in link.values() if isinstance(v, str) and "#g=" in v)
         readme = read("README.md")

@@ -360,7 +360,7 @@ class IndexedVframesTest(unittest.TestCase):
             ({"start_sec": -1}, "startSec must be a non-negative"),
             ({"end_sec": "Infinity"}, "endSec must be a non-negative"),
             ({"start_sec": 0.8, "end_sec": 0.2}, "endSec must be at or after startSec"),
-            ({"start_sec": 0.02, "end_sec": 0.03}, "no video frames"),
+            ({"start_sec": 0.02, "end_sec": 0.03}, "No video frames"),
             ({"stride": 0}, "stride must be a positive integer"),
             ({"stride": 1.5}, "stride must be a positive integer"),
             ({"stride": 2**53}, "stride must be a positive integer"),

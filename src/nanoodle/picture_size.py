@@ -4,7 +4,7 @@ of a file, so nothing is decoded."""
 import math
 import struct
 
-from .catalog import catalog_item
+from .catalog import MODEL_KINDS, catalog_item
 from .fields import number_of, round_half_up
 from .media import sniff_mime
 from .models import PICTURE_SIDES
@@ -64,11 +64,6 @@ def header_size(data):
 
 # ---- the largest picture that a model takes -------------------------------------
 
-# The catalog list that has a step's model, "video" for the others.
-_LISTS = {"llm": "chat", "vision": "chat", "game": "chat", "draw2d": "chat", "build3d": "chat",
-          "image": "image", "edit": "image", "inpaint": "image", "model3d": "model3d"}
-
-
 def upscale_factor(params, fields):
     """How many times longer the sides of an upscaler's result are. 1 when its size is no factor."""
     if fields.get("size") != "scale":
@@ -80,7 +75,7 @@ def upscale_factor(params, fields):
 def picture_limit(catalog, node):
     """What the catalog says about the largest picture for a step, as size_limit."""
     model = model_of(node)
-    return size_limit(catalog_item(catalog, _LISTS.get(node.type, "video"), model) or {"id": model}, node.fields)
+    return size_limit(catalog_item(catalog, MODEL_KINDS.get(node.type), model) or {"id": model}, node.fields)
 
 
 def size_limit(row, fields):

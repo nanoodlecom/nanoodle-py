@@ -9,17 +9,18 @@ import binascii
 import os
 import re
 
+from .documents import check_document, store_document
 from .errors import NanoodleError
 from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
                      strict_json, text_of, timeout_ms, wired_text)
-from .graph import is_field_wire
 from .iodef import INPUT_SPECS, SETTING_SPECS
-from .media import MEDIA_INLINE_MAX, MediaRef, kind_of_file, make_data_url, media_from_file, request_too_large
+from .media import (MEDIA_INLINE_MAX, MediaRef, as_url, is_data_url, kind_of_file, make_data_url, media_from_file,
+                    request_too_large)
 from .models import current_model
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
 
-MEDIA_KINDS = ("image", "audio", "video", "model3d")
+MEDIA_KINDS = ("image", "audio", "video", "model3d", "document")
 
 
 def _field_kinds():
@@ -27,6 +28,7 @@ def _field_kinds():
     kinds = {("inpaint", "prompt"): "textarea", ("model3d", "prompt"): "textarea",
              ("choice", "options"): "textarea", ("choice", "selected"): "textarea", ("endpoint", "system"): "textarea",
              ("upload", "url"): "textarea", ("aupload", "url"): "textarea", ("vupload", "url"): "textarea",
+             ("split", "names"): "textarea",
              ("edit", "negativePrompt"): "textarea", ("inpaint", "negativePrompt"): "textarea",
              ("inpaint", "image"): "image", ("inpaint", "mask"): "image", ("model3d", "image"): "image"}
     for specs in (INPUT_SPECS, SETTING_SPECS):
@@ -54,8 +56,8 @@ _TEXT_KINDS = ("text", "textarea", "model")
 # How each kind that not every text can be is read (None: it can't), and what messages call it.
 _READERS = {"number": (number_of, "a number"), "color": (color_of, "a color such as #efe6d2")}
 # Text arrives here, at every port called "text" and where a video step takes a list as JSON; every
-# other input port takes media.
-_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode")}
+# other input port takes media. A document is always the file itself.
+_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode"), "llm": ("document",)}
 
 
 def _json_of(kind):
@@ -74,25 +76,53 @@ _WIRED_JSON = {"modelOpts": (_json_of(dict), "a JSON object"), "loras": (_json_o
 
 # ---- run inputs ------------------------------------------------------------------
 
+def _opened(value, key):
+    """The file behind a path as a MediaRef. Any other value as it is."""
+    if not isinstance(value, os.PathLike):
+        return value
+    try:
+        return media_from_file(value)
+    except OSError as error:
+        raise NanoodleError("input %s: could not read %s (%s)" % (key, value, error.strerror),
+                            code="invalid-input") from error
+
+
+def _held_bytes(value, key):
+    """The ``data`` of a dict, which can be base64 text."""
+    data = value["data"]
+    try:
+        return base64.b64decode(data, validate=True) if isinstance(data, str) else bytes(memoryview(data))
+    except (binascii.Error, ValueError, TypeError):
+        raise NanoodleError("input %s: 'data' must be bytes or base64 text" % key, code="invalid-input") from None
+
+
+def _document_url(value, key):
+    """A document as a graph keeps it. Its name says what kind it is, so bytes alone will not do."""
+    value, held = _opened(value, key), None
+    url = as_url(value)
+    if isinstance(value, MediaRef) and value.name and is_data_url(url):
+        held = {"data": value.bytes(), "name": value.name, "mime": value.mime}
+    elif isinstance(value, dict) and value.get("data") is not None:
+        held = {**value, "data": _held_bytes(value, key)}
+    try:
+        if held:
+            return store_document(held["data"], js_string(held.get("name") or ""), held.get("mime"))
+        if not is_data_url(url):
+            raise NanoodleError('expected a file with its name, as media_from_file("report.pdf") or {"data": bytes, '
+                                '"name": "report.pdf"} gives it, or --input KEY=@report.pdf does', code="invalid-input")
+        check_document(url)
+        return url
+    except NanoodleError as error:
+        raise NanoodleError("input %s: %s" % (key, error), code=error.code) from error
+
+
 def _media_url(value, key):
     """The URL of a media input, whatever form the caller gave it in."""
+    value, mime = _opened(value, key), None
     if isinstance(value, MediaRef):
         return value.url
-    if isinstance(value, os.PathLike):
-        try:
-            return media_from_file(value).url
-        except OSError as error:
-            raise NanoodleError("input %s: could not read %s (%s)" % (key, value, error.strerror),
-                                code="invalid-input") from error
-    mime = None
     if isinstance(value, dict) and "data" in value:
-        value, mime = value["data"], value.get("mime")
-        if isinstance(value, str):
-            try:
-                value = base64.b64decode(value, validate=True)
-            except (binascii.Error, ValueError):
-                raise NanoodleError("input %s: 'data' must be bytes or base64 text" % key,
-                                    code="invalid-input") from None
+        value, mime = _held_bytes(value, key), value.get("mime")
     if isinstance(value, (bytes, bytearray, memoryview)):
         return make_data_url(bytes(value), mime)
     if not isinstance(value, str):
@@ -117,6 +147,8 @@ def input_value(spec, value, sent_inline=False):
         return choice
     if spec.kind not in MEDIA_KINDS:
         return text_of(value, "input %s" % spec.key)
+    if spec.kind == "document":
+        return "" if is_blank(value) else _document_url(value, spec.key)
     url = _media_url(value, spec.key)
     if not url:
         return url
@@ -186,39 +218,44 @@ def setting_value(spec, value, stored):
 
 # ---- stored and wired fields -----------------------------------------------------
 
-def tidy_fields(node, wires):
-    """Read the stored fields the way every runner should see them.
+def _read_field(node, field):
+    """A stored value the way every runner should see it.
 
     Text is text in JavaScript's spelling, a model id and a link are trimmed, and a number
     or color is one; one that cannot be read counts as not set, so the step's default
     applies. A yes/no value and a choice get the spelling the steps compare. A list or
-    object where text belongs is refused, or counts as not set under a wire. The stored
-    value is what is left when such a wire brings nothing.
+    object where text belongs is refused.
     """
-    node.typed = frozenset(field for field, value in node.fields.items() if isinstance(value, str) and not is_blank(value))
-    wired = {link.to_port for link in wires.inbound(node.id) if is_field_wire(node, link)}
-    for field, value in list(node.fields.items()):
-        kind, words = _FIELD_KINDS.get((node.type, field)), _FIELD_WORDS.get((node.type, field))
-        if value is None or kind is None:
-            continue
-        if words:
-            node.fields[field] = known_word(words, value)
-        elif kind in _TEXT_KINDS:
-            if not is_scalar(value) and field in wired:
-                node.fields[field] = None
-                continue
-            text = text_of(value, "node %s: %s" % (node.id, field))
-            node.fields[field] = current_model(node.type, text) if kind == "model" else text
-        elif kind in _READERS:
-            node.fields[field] = _READERS[kind][0](value)
-        elif kind in MEDIA_KINDS and isinstance(value, str):
-            node.fields[field] = js_trim(value)
+    value = node.fields.get(field)
+    kind, words = _FIELD_KINDS.get((node.type, field)), _FIELD_WORDS.get((node.type, field))
+    if value is None or kind is None:
+        return value
+    if words:
+        return known_word(words, value)
+    if kind in _TEXT_KINDS:
+        text = text_of(value, "node %s: %s" % (node.id, field))
+        return current_model(node.type, text) if kind == "model" else text
+    if kind in _READERS:
+        return _READERS[kind][0](value)
+    return js_trim(value) if kind in MEDIA_KINDS and isinstance(value, str) else value
 
 
-def defaults_of(node, fields):
-    """The defaults of those ``fields`` whose wire brings nothing and that hold nothing either."""
-    return {row[0]: row[4] for row in INPUT_SPECS.get(node.type, ())
-            if row[0] in fields and node.fields.get(row[0]) in (None, "") and not is_blank(row[4])}
+def tidy_fields(node, wired):
+    """Read the stored fields, but none of the ``wired`` ones: see ``stored_field``."""
+    for field in node.fields:
+        if field not in wired:
+            node.fields[field] = _read_field(node, field)
+
+
+def stored_field(node, field):
+    """What is stored below a wire that brought nothing, read as it is without the wire: with the default of an input
+    when it is unset. What cannot be read counts as unset too, because the run may be under way."""
+    try:
+        value = _read_field(node, field) if field != "timeoutMs" else timeout_ms(node.fields.get(field), field)
+    except NanoodleError:
+        value = None
+    default = next((row[4] for row in INPUT_SPECS.get(node.type, ()) if row[0] == field), None)
+    return default if value in (None, "") and not is_blank(default) else value
 
 
 def wired_field(node, field, value):

@@ -20,17 +20,21 @@ from .errors import NanoodleError, RunError
 from .fields import number_of, wired_text
 from .graph import (MAKER_TYPES, NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire,
                     wired_frames_floor)
-from .inputs import defaults_of, takes_text, wired_field
+from .inputs import stored_field, takes_text, wired_field
 from .iodef import derive_outputs
 from .missing_outputs import check_missing_files, check_still_render
 from .model3d_request import move_views
+from .planned_settings import stored_settings
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
 from .quiet_wires import without_quiet_wires
 from .result import NodeRun, RunResult, main_port
+from .setting_kit import setting_kit
+from .setting_ports import is_setting_port
 from .steps import model_of
 from .unset import folded
 from .wired_media import WiredMedia
 from .wired_model import fit_wired_model
+from .wired_settings import fill_wired_settings
 
 # Steps in flight at once, the same in the three executors. They mostly wait for
 # the provider, so this bounds open requests and local ffmpeg work, not CPU use.
@@ -450,7 +454,7 @@ class GraphRun(object):
         reported by _ready."""
         wired = next((link for link in links if link.to_port == "timeoutMs"), None)
         if wired is None:
-            return node.fields.get("timeoutMs")
+            return stored_field(node, "timeoutMs")
         try:
             return wired_field(node, "timeoutMs", self._value(wired))
         except NanoodleError:
@@ -530,34 +534,46 @@ class GraphRun(object):
     def _ready(self, node, links):
         """(the step with the values its wires carry, the settings that a wired model does not take). A wire
         that brought nothing leaves its field as if unwired."""
-        brought = {link.to_port for link in links}
-        unwired = [link.to_port for link in self.wires.inbound(node.id)
-                   if is_field_wire(node, link) and link.to_port not in brought]
-        fields, wired = {**node.fields, **defaults_of(node, unwired)}, {}
+        brought, texts = {link.to_port for link in links}, {}
+        # The text for a setting of the model is fitted to the model that runs, so it waits, and what is stored can say
+        # how large a "portrait" is.
+        ready = Node(node.id, node.type, stored_settings(node, [
+            link for link in self.wires.inbound(node.id) if self._fills_field(node, link)
+            and (link.to_port not in brought or is_setting_port(node.type, link.to_port))]), node.name)
         # The first wire that brings something unusable names the reason; a time limit is read last.
-        for link in sorted(links, key=lambda link: link.to_port == "timeoutMs"):
-            if is_field_wire(node, link):
-                port = link.to_port
-                wired[port] = wired_field(node, port, self._value(link))
-                if port == "language":
-                    wired["languagePicked"] = wired[port]     # a choice (audio_settings)
-        ready, not_sent = Node(node.id, node.type, {**fields, **wired}, node.name), []
-        if "model" in wired:
+        limit = None
+        for link in links:
+            port = link.to_port
+            if port == "timeoutMs":
+                limit = link
+            elif is_setting_port(node.type, port):
+                texts[port] = wired_text(self._value(link))
+            elif self._fills_field(node, link):
+                ready.fields[port] = wired_field(node, port, self._value(link))
+        not_sent = []
+        if "model" in brought:
             ready.fields, not_sent = fit_wired_model(ready, node, self.catalog, brought)
+        if texts:
+            ready.fields = fill_wired_settings(node.type, ready.fields, texts, setting_kit(ready, self.catalog))
         if node.type == "vframes":
             # The count can come from a wire; every wired frame must stay reachable. Nothing else
             # changes it: one outside its limits is refused, not moved into them.
             floor = wired_frames_floor(self.wires, node.id)
             if floor > max(1, number_of(ready.fields.get("frames")) or 1):
                 ready.fields["frames"] = floor
+        if limit:
+            ready.fields["timeoutMs"] = wired_field(node, "timeoutMs", self._value(limit))
         return ready, not_sent
+
+    def _fills_field(self, node, link):
+        return is_field_wire(node, link, self.graph.node(link.from_node))
 
     def _inputs(self, ready, node, links):
         """What the wires bring to the ports of ``ready``, which is ``node`` with the values of its wires."""
         brought, inputs = {link.to_port: link.from_node for link in links}, {}
         for link in links:
             port, value = link.to_port, self._value(link)
-            if not is_field_wire(node, link):
+            if not self._fills_field(node, link):
                 inputs[port] = (wired_text(value) if takes_text(node, port)
                                 else self.media.bring(node, port, link.from_node, value))
         if node.type == "model3d" and "model" in brought:

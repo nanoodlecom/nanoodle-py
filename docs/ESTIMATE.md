@@ -44,7 +44,7 @@ An upload step that is still empty counts as filled, also when it is optional: t
 
 | Topic | What is priced | A guess when |
 | --- | --- | --- |
-| Text steps | 1000 tokens in, 500 or `maxTokens` out | a sound or clip is wired in: it is billed by its length. Never exact. `maxTokens` below 1 has no price |
+| Text steps | 1000 tokens in, 500 or `maxTokens` out | a sound, a clip or a document is wired in: it is billed by its length. Never exact. `maxTokens` below 1 has no price |
 | Game | what a finished game took in our tests: 2000 tokens in and 35,000 out for the build, and 25,000 in and 10,000 out for repairs. Only one of the two when a game is given, or when `rounds` is 0 | always |
 | Draw 2D, Build 3D | 1500 tokens in and 7000 out for the build, and 12,000 in and 2500 out for a look at it. Six times the tokens out at another effort than `low` | always |
 | Decide | the tokens in, twice for `pick`. The price comes from the list `decision`, else from `chat` | never exact |
@@ -81,7 +81,7 @@ Its `duration` is taken as the length of the sound or clip that it hands on, in 
 - an `aupload`, a `vupload` or a `render3d`
 - a step that sends the length to a model whose entry in the list takes one
 
-It is a guess when a wire sets the `duration`, `model`, `modelOpts` or `extraJson` of that step, or when its `modelOpts` or `extraJson` can change the length. It is always a guess behind an avatar, which can last as long as its voice instead.
+It is a guess when a wire sets the `duration`, `model`, `modelOpts`, one of its options, or `extraJson` of that step, or when its `modelOpts` or `extraJson` can change the length. It is always a guess behind an avatar, which can last as long as its voice instead.
 
 ### Lengths of video
 
@@ -107,6 +107,6 @@ It is a guess when a wire sets the `duration`, `model`, `modelOpts` or `extraJso
 
 ### Always a guess
 
-- A wire sets the model, length, size, frame rate, number or free settings. The saved value is priced.
+- A wire sets the model, length, size, shape, frame rate, number, free settings or an option of the model. A model or a text that is [known before the run](SPEC-engine.md#checks-before-a-run) counts as in the run, and that is priced. It is still a guess, because a run can be given another text. Otherwise the saved value is priced.
 - The list has the same model id twice with different prices. The dearest counts.
 - The list bills in a way that the estimate does not know.

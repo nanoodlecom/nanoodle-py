@@ -7,28 +7,32 @@ everything.
 
 import re
 
-from .catalog import catalog_item
-from .model_settings import chat_settings, shape_field
+from .catalog import MODEL_KINDS, catalog_item
+from .model_settings import chat_settings, choices_of, from_list, shape_field
 from .source_shape import is_automatic
 from .steps import as_dict, model_of
 from .unset import is_unset, js_number, js_string, js_truthy
-
-# Step type -> the catalog list with its models.
-_LISTS = {"llm": "chat", "image": "image", "edit": "image", "inpaint": "image"}
+from .video_reference import show_when_ok, video_entry
 
 
 def fit_wired_model(node, saved, catalog, wired):
     """(fields, not_sent) of ``node`` for the model that a wire named; not_sent is as in model_settings.
     ``saved`` is the step before any wire replaced a field, ``wired`` the ports that a wire brought
     something to."""
+    kind = MODEL_KINDS.get(node.type)
+
     def row_of(step):
-        return catalog_item(catalog, _LISTS.get(node.type), model_of(step))
+        return catalog_item(catalog, kind, model_of(step))
     row = row_of(node)
     if not row or model_of(node) == model_of(saved):
         return node.fields, []
     if node.type == "llm":
         return _for_chat(node, row)
-    return _for_pictures(node, row, row_of(saved), wired), []
+    if kind == "image":
+        return _for_pictures(node, row, row_of(saved), wired), []
+    if kind == "video" and "modelOpts" not in wired:
+        return _for_clips(node, video_entry(catalog, model_of(node))), []
+    return node.fields, []
 
 
 def _for_chat(node, row):
@@ -51,14 +55,33 @@ def _for_pictures(node, row, saved_row, wired):
     if "modelOpts" not in wired:
         fields["modelOpts"] = fit_options(opts, declared_options(as_dict(row.get("supported_parameters"))),
                                           fields.get("size"))
-    # A shape that is left to the saved model is a wish: the next model may name it differently. One that came
-    # by wire was chosen for the next model.
-    chosen = shape_field(node, row)
-    if chosen not in wired:
-        chosen = shape_field(node, saved_row) if saved_row else None
+    # A shape that is left to the saved model is a wish: the next model may name it differently.
+    chosen = shape_field(node, saved_row) if saved_row else None
     if node.type != "image" and fields.get("matchSource") is not False and is_automatic(node.fields.get(chosen)):
         fields["matchSource"] = True
     return fields
+
+
+def _for_clips(node, entry):
+    """The options that the new model describes too, each with one of its values. One that needs another choice goes
+    with that choice."""
+    opts = {}
+    for key, value in as_dict(node.fields.get("modelOpts")).items():
+        param = entry.params.get(key)
+        if not isinstance(param, (dict, list)) or value is None or value == "":
+            continue
+        param = as_dict(param)
+        listed = param.get("type") in ("select", "string", "text")
+        values = [choice for choice, _label in choices_of(param)] if listed else []
+        if not values or js_string(value) in values:
+            opts[key] = value
+        elif len(values) > 1:       # one value alone is no choice, so it is left to the model
+            default = next((d for d in (entry.defaults.get(key), param.get("default")) if d is not None), values[0])
+            opts[key] = from_list(value, values, js_string(default))
+    for key in list(opts):
+        if not show_when_ok(as_dict(entry.params[key]).get("showWhen"), opts, entry):
+            del opts[key]
+    return {**node.fields, "modelOpts": opts}
 
 
 # ---- the settings that a model declares -----------------------------------------
@@ -82,13 +105,14 @@ def _range(entry):
     low, high = limit("min", "minimum"), limit("max", "maximum")
     if low is None or high is None or high <= low:
         return None
-    return {"min": low, "max": high, "default": entry.get("default")}
+    return {"min": low, "max": high, "int": entry.get("type") == "integer", "default": entry.get("default")}
 
 
 def declared_options(parameters):
     """The settings that an image model declares in its supported_parameters: name -> {"values"} (texts),
     {"min", "max"} or {} (anything goes), with the default. "only" is the other choice that one needs: its
-    name ("size" is the step's own) and the values that will do."""
+    name ("size" is the step's own) and the values that will do. "hidden": the editor does not offer it, because each
+    of its values comes with inputs and prices of its own."""
     listed = [(name, d, as_dict(d)) for name, d in parameters.items() if isinstance(d, (dict, list))]
     out = {}
     for name, d, entry in listed:
@@ -97,7 +121,8 @@ def declared_options(parameters):
         values = next(filter(None, map(_texts, (d, entry.get("values"), entry.get("options")))), None)
         default = entry.get("default")
         if values:      # Without a default there is one more choice: a blank leaves it to the model.
-            out[name] = {"values": ["", *values] if len(values) > 1 and default is None else values, "default": default}
+            out[name] = {"values": ["", *values] if len(values) > 1 and default is None else values, "default": default,
+                         "hidden": js_truthy(entry.get("settings"))}
         elif entry.get("type") in ("boolean", "string"):
             out[name] = {"default": default}
         elif _range(entry):

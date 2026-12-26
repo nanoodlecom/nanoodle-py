@@ -4,6 +4,7 @@ from typing import Any, Optional
 
 from .endpoint import endpoint_out_port
 from .errors import GatedOutputError
+from .graph import outputs_of
 from .unset import folded
 
 
@@ -12,7 +13,7 @@ def main_port(node, out):
     type declares, except where a wire or a setting decides what the step makes."""
     if node.type == "endpoint":
         return endpoint_out_port(node, emitted=out)[0]
-    ports = [port for port, _type in node.spec()["outputs"]]
+    ports = [port for port, _type in outputs_of(node)]
     # A render is a picture or a video, and a 3D job that makes no mesh returns something else.
     made = [port for port in ports if port in out] if node.type in ("render3d", "model3d") else ()
     return (made or ports)[0]

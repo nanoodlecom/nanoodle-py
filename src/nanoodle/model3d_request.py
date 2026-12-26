@@ -8,7 +8,7 @@ from .catalog import catalog_item, model3d_input_mods
 from .errors import NanoodleError
 from .graph import EDIT_IMG_RE
 from .steps import as_dict, port_number
-from .unset import js_string
+from .unset import js_string, js_truthy
 
 _VIEW_KEYS = ("images", "image_urls", "view_images", "multiview_image_urls")
 _REFERENCE_KEYS = ("texture_image", "texture_image_url", "style_image", "ref_image")
@@ -84,7 +84,7 @@ def plan_pictures(catalog, model, wired, mesh, reference):
         raise _unsupported("this 3D model takes no pictures — remove the image wires, or pick a model that does")
     ports, reference_key = wired if takes["image"] else [], None
     if reference:
-        reference_key = next((key for key in _REFERENCE_KEYS if params.get(key)), None)
+        reference_key = next((key for key in _REFERENCE_KEYS if js_truthy(params.get(key))), None)
         if not reference_key:
             raise _unsupported(
                 "this 3D model takes no reference picture — remove that wire, or pick a model that does" if row else
@@ -109,7 +109,7 @@ def plan_pictures(catalog, model, wired, mesh, reference):
     if (ports[-1] if spec.named else len(ports)) > spec.max:
         raise _unsupported("this 3D model takes at most %d pictures — remove the others, or pick a model that takes "
                            "more" % spec.max)
-    if reference_key == "texture_image_url" and params.get("texture_image_urls"):
+    if reference_key == "texture_image_url" and js_truthy(params.get("texture_image_urls")):
         plan = plan._replace(reference="texture_image_urls")
     if spec.named:
         return plan._replace(key=spec.key, views=[(port, spec.sides[port - 1]) for port in ports[1:]])
