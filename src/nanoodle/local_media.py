@@ -400,7 +400,7 @@ def fit_image_jpeg(url, max_dim, budget, fetcher=None, cancel_check=None, deadli
                 _ffmpeg([
                     "-i", in_path, "-filter_complex",
                     # Colours are scaled by their opacity, or the edge of a cut-out gets a dark line.
-                    "color=c=white:s=%dx%d[bg];[0:v]format=gbrap,premultiply=inplace=1,scale=%d:%d,format=rgba[fg];"
+                    "color=c=white:s=%dx%d[bg];[0:v]format=gbrap16le,premultiply=inplace=1,scale=%d:%d,format=rgba[fg];"
                     "[bg][fg]overlay=shortest=1:format=rgb:alpha=premultiplied,format=yuvj420p" % (w, h, w, h),
                     "-frames:v", "1", "-q:v", str(q), out_path], **ra)
                 result = _data_url_from_file(out_path, "image/jpeg")
