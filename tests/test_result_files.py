@@ -57,6 +57,13 @@ class KindTest(unittest.TestCase):
 
 
 class ReadTest(unittest.TestCase):
+    def test_a_link_that_only_a_browser_can_read_is_a_result_too(self):
+        files = self.files(None)
+        self.assertEqual(files.collect("https:/files.example\\a.png"), "https:/files.example\\a.png")
+        for link in ("https://", "ftp://files.example/a.png"):
+            with self.assertRaises(NanoodleError):
+                files.collect(link)
+
     def files(self, answer):
         engine = Engine("k", "https://nano-gpt.com", lambda *a, **k: answer)
         self.addCleanup(engine.cancel)

@@ -106,6 +106,13 @@ class MusicPollTest(MockedTest):
         self.assertAlmostEqual(result.cost_usd, 0.05)   # charged at submit
         self.assertGreaterEqual(len(polls), 1)
 
+    def test_half_an_emoji_does_not_lose_a_job_that_is_paid(self):
+        self.mock.script("POST", "/api/v1/audio/speech", {"status": 200, "json": {"runId": "job-9", "cost": 0.05}})
+        self.mock.script("GET", "/api/tts/status", {"status": 200, "json": {"status": "completed", "audioUrl": "https://cdn/s.mp3"}})
+        wf = self.wf_dict({"nodes": [{"id": "n", "type": "music", "fields": {"model": "m\ud83d", "prompt": "lofi"}}]}, **FAST)
+        self.assertEqual(wf.run()["Music"].url, "https://cdn/s.mp3")
+        self.assertEqual(self.mock.requests_to("/api/tts/status")[0].query, "runId=job-9&model=m%EF%BF%BD&cost=0.05")
+
     def test_poll_completed_url_variant(self):
         self.mock.script("POST", "/api/v1/audio/speech", {"status": 200, "json": {"id": "j2"}})
         self.mock.script("GET", "/api/tts/status",

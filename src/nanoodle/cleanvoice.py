@@ -15,6 +15,7 @@ the run does not download it to find out.
 import re
 
 from .errors import NanoodleError
+from .unset import js_trim
 
 CLEANVOICE_DEFAULT_MODEL = "elevenlabs/audio-isolation"
 CLEANVOICE_QUOTED_SECS = 60
@@ -30,9 +31,9 @@ def _text(v):
         return ""
     url = getattr(v, "url", None)
     if isinstance(url, str):
-        return url.strip()
+        return js_trim(url)
     if isinstance(v, str):
-        return v.strip()
+        return js_trim(v)
     return ""
 
 

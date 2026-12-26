@@ -10,6 +10,7 @@ from nanoodle.missing_outputs import is_still_render
 from nanoodle.model3d_request import glb_setting
 from nanoodle.model_needs import check_needs, check_port_cap
 from nanoodle.open_options import check_each_option
+from tests._util import MockedTest
 
 FILE, LINK, OWN = "data:video/mp4;base64,AAAA", "https://cdn.example/v.mp4", "http://192.168.1.2/v.mp4"
 
@@ -26,7 +27,7 @@ def link_at(steps, links, pending=(), port="video"):
     """What kind of link comes to this port of the step "n"."""
     graph, wires = graph_of({**steps, "n": ("cleanvoice",)}, links)
     return sure_links(graph, list(graph.nodes), wires.inbound, lambda nid, field: (nid, field) in pending,
-                      lambda link: link == OWN)("n", port)
+                      lambda link: link == OWN, lambda node: node.type == "tts")("n", port)
 
 
 class SureLinksTest(unittest.TestCase):
@@ -46,6 +47,9 @@ class SureLinksTest(unittest.TestCase):
         self.assertIsNone(link_at({"a": held}, ["a>n.video"], {("a", "video")}))
         self.assertIsNone(link_at({"a": held, "b": linked}, ["a>n.video", "b>n.video"]))
         self.assertEqual(link_at({"a": held, "b": ("combine",)}, ["a>n.video", "b>n.video"]), "file")
+        # A Speech step joins the parts of a long text into a file.
+        self.assertEqual(link_at({"a": ("tts",)}, ["a>n.video"]), "file")
+        self.assertIsNone(link_at({"a": ("music",)}, ["a>n.video"]))
         # A paid step gets the file behind it.
         self.assertEqual(link_at({"a": ("vupload", {"video": OWN})}, ["a>n.video"]), "file")
 
@@ -162,6 +166,28 @@ class ModelNeedsTest(unittest.TestCase):
                 self.assertEqual(named, expected)
                 # Never the step that was refused itself.
                 self.assertTrue({NODE_TYPES[ntype]["title"] for ntype in named}.isdisjoint(named.values()))
+
+
+class WholeRunTest(MockedTest):
+    """Workflows that broke when the checks met each other."""
+
+    def refusal(self, nodes, links, **opts):
+        """How a run is refused, having asked for nothing."""
+        with self.assertRaises(NanoodleError) as caught:
+            self.wf_dict({"nodes": nodes, "links": [
+                {"id": "w%d" % i, "from": dict(zip(("node", "port"), source.split("."))),
+                 "to": dict(zip(("node", "port"), target.split(".")))}
+                for i, (source, target) in enumerate(link.split(" > ") for link in links)]}, **opts).run()
+        self.assertEqual(self.mock.requests, [])
+        return caught.exception.code, str(caught.exception)
+
+    def test_a_file_that_the_model_does_not_take_is_named_before_its_size_is_asked_for(self):
+        code, message = self.refusal(
+            [{"id": "u", "type": "aupload", "fields": {"audio": "data:audio/mpeg;base64,SUQz"}},
+             {"id": "n", "type": "tvideo", "fields": {"model": "m", "prompt": "waves"}}], ["u.audio > n.refaudio"],
+            catalog={"video": [{"id": "m", "name": "M", "capabilities": {"text_to_video": True}}]})
+        self.assertEqual(code, "unsupported-model-input")
+        self.assertIn("nanoodle can’t send “ref audio” to M", message)
 
 
 if __name__ == "__main__":

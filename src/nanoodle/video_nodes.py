@@ -24,7 +24,7 @@ from .model_settings import video_settings
 from .models import MESH_MODE_MODELS
 from .requirements import lipsync_needs_portrait, portrait_room, sound_too_long
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, model_of, port_number, prompt_of, text_field
-from .unset import js_string, js_trim, js_truthy
+from .unset import js_string, js_trim, js_truthy, well_formed
 from .video_reference import (port_name, source_key, video_entry, video_filled, video_job_opts, video_wires,
                               wire_keys)
 
@@ -65,7 +65,7 @@ def _finished(engine, node, run_id):
         what, interval, limit = "3D", engine.poll_model3d, engine.timeout_model3d
     else:
         what, interval, limit = "video", engine.poll_video, engine.timeout_video
-    path = VIDEO_STATUS + "?requestId=" + urllib.parse.quote(str(run_id), safe="")
+    path = VIDEO_STATUS + "?requestId=" + urllib.parse.quote(well_formed(js_string(run_id)), safe="")
     for answer, status, seconds in engine.poll_job(path, interval, limit, run_id, what):
         engine.note_poll(node, run_id, status, seconds)
         if status in FAILED:

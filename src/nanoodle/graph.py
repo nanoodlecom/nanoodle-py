@@ -494,10 +494,21 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
             "media-placeholder", nid))
 
 
+# Lists and objects inside each other. No workflow needs as many, and what reads them calls itself for each.
+_DEEPEST = 100
+
+
 def parse_graph_json(data):
     """Parse a saved graph. Strict JSON, except that a leading byte-order mark is skipped."""
     try:
-        return strict_json(data[1:] if data[:1] == "\ufeff" else data)
+        graph = strict_json(data[1:] if data[:1] == "\ufeff" else data)
+        inside = [[graph]]
+        for _ in range(_DEEPEST):
+            inside = [item for each in inside for item in (each.values() if isinstance(each, dict) else each)
+                      if isinstance(item, (dict, list))]
+            if not inside:
+                return graph
+        raise RecursionError
     except RecursionError:
         raise NanoodleError("invalid workflow JSON — nested too deeply", code="invalid-json") from None
     except ValueError as error:

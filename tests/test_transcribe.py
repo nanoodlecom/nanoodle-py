@@ -42,6 +42,20 @@ class TranscribeTest(MockedTest):
         self.assertEqual(result["Transcribe"], "hi there")
         self.assertAlmostEqual(result.cost_usd, 0.002)   # metadata.cost path
 
+    def test_the_type_of_a_file_adds_no_header_and_no_field_to_the_form(self):
+        for stated, name, sent in (
+                ('audio/x"\r\nX-More: 1\r\n\r\nz', "audio.x%22%0D%0AX-More: 1%0D%0A%0D%0Az", "application/octet-stream"),
+                ("audio/\ud83d", "audio.\ufffd", "application/octet-stream"),
+                ("audio/../../a", "audio...", "audio/../../a"), ("audio/wav", "audio.wav", "audio/wav")):
+            self.mock.script("POST", "/api/v1/audio/transcriptions", {"status": 200, "json": {"text": "hi"}})
+            self.wf_dict({
+                "nodes": [{"id": "u", "type": "aupload", "fields": {"audio": "data:%s;base64,AAAA" % stated}},
+                          {"id": "n", "type": "transcribe", "fields": {"model": "whisper-1"}}],
+                "links": [{"id": "w", "from": {"node": "u", "port": "audio"}, "to": {"node": "n", "port": "audio"}}]}).run()
+            body = self.mock.requests_to("/api/v1/audio/transcriptions")[-1].body.decode("utf-8")
+            with self.subTest(stated):
+                self.assertIn('name="file"; filename="%s"\r\nContent-Type: %s\r\n\r\n' % (name, sent), body)
+
     def test_transcription_key_priority(self):
         self.mock.script("POST", "/api/v1/audio/transcriptions",
                          {"status": 200, "json": {"transcription": "primary", "text": "secondary"}})

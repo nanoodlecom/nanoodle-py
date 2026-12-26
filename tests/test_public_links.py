@@ -94,6 +94,15 @@ class RedirectTest(unittest.TestCase):
                 self.assertIn("files.example leads to your own computer or network", self.refused(server))
                 self.assertEqual(server.asked, [LINK, "https://cdn.example/c"])
 
+    def test_the_address_that_was_checked_is_the_one_that_is_opened(self):
+        for link, opened in (("http://cdn.example\\@192.168.1.2/a", "http://cdn.example/@192.168.1.2/a"),
+                             ("http://192.168.1.2\\@cdn.example/a", "http://192.168.1.2/@cdn.example/a"),
+                             ("http://１０.0.0.1/a", "http://10.0.0.1/a"), ("HTTP:/CDN.example/x/../é", "http://cdn.example/%C3%A9"),
+                             ("https://cdn.example/a%2Fb?sig=a%2Fb+c", "https://cdn.example/a%2Fb?sig=a%2Fb+c")):
+            server = Server({"*": "abc"})
+            with self.subTest(link):
+                self.assertEqual((follow_download(server, link).body, server.asked), (b"abc", [opened]))
+
     def test_a_server_that_keeps_redirecting_or_does_not_say_where_to(self):
         server = Server({"*": {"to": "https://files.example/again"}})
         self.assertIn("more than 20 times", self.refused(server))

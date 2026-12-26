@@ -417,10 +417,8 @@ class _Planner(object):
             filled = move_views(filled, model_of(node), model_of(ready), self.catalog)
         ports = [port for port, is_filled in filled.items() if is_filled]
         self._check_written_links(node, ports, links)
-        return PlannedStep(
-            ready, ports, filled.keys() - ports, later, media, svg, self._lists(links), self._spoken(node),
-            {link.from_port for link in wires.outbound(node.id)},
-            None if later & {"model", "extraJson"} else held_too_large(ready, media, self.catalog))
+        return PlannedStep(ready, ports, filled.keys() - ports, later, media, svg, self._lists(links), self._spoken(node),
+                           {link.from_port for link in wires.outbound(node.id)}, None)
 
 
 def check_steps(planner, steps):
@@ -442,7 +440,8 @@ def check_steps(planner, steps):
                        "text" in step.taken, step.spoken, planner.link_to(node))
             check_still_render(wires.inbound(node.id), planner.still_of, lambda link: True)
             _check_locked_inputs(step.node, {*step.ports, *step.blank, *step.later})
-        planned.append(step)
+        held = None if step.later & {"model", "extraJson"} else held_too_large(step.node, step.media, planner.catalog)
+        planned.append(step._replace(held=held))
     # A "run only if" that waits for a picture nobody makes would never let its step run.
     certain = {node.id for node in steps}
     for node in graph.nodes.values():

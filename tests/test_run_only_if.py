@@ -75,7 +75,7 @@ class PlanTest(unittest.TestCase):
     def test_a_list_opens_a_step_when_one_of_its_items_is_there(self):
         def opened(images):
             plan = branches_of({"i": "image", "a": "llm"}, ["i.images > a.runIf"])
-            return plan.active_links("a", {"i": {"images": images}}.get) is not None
+            return plan.active_links("a", {"i": {}}.get, lambda link: images) is not None
         self.assertTrue(opened(["", "data:,x"]))
         self.assertFalse(opened(["", " "]))
         self.assertFalse(opened([]))

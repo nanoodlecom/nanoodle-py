@@ -22,7 +22,7 @@ from .speech_parts import speak_in_parts, texts_to_speak
 from .steps import DONE, FAILED, as_dict, failure_reason, first_text, job_status, model_of, prompt_of, text_field
 from .transcript import output_of, transcript_fields, transcript_job, transcript_source, transcript_text
 from .transport import encode_multipart
-from .unset import js_parse_float, js_string, js_trim, js_truthy
+from .unset import js_parse_float, js_string, js_trim, js_truthy, well_formed
 from .voice_sample import with_voice_sample
 
 AUDIO_ENDPOINT = "/api/v1/audio/speech"
@@ -122,14 +122,14 @@ def _poll(engine, node, model, submitted):
     provider can refund a failure."""
     job = submitted.get("runId") or submitted.get("id")
     engine.note_run_id(node, job, submitted)
-    query = {"runId": js_string(job), "model": model}
+    query = {"runId": job, "model": model}
     if submitted.get("cost") is not None:
-        query["cost"] = js_string(submitted["cost"])
+        query["cost"] = submitted["cost"]
     if submitted.get("paymentSource"):
-        query["paymentSource"] = js_string(submitted["paymentSource"])
+        query["paymentSource"] = submitted["paymentSource"]
     if submitted.get("isApiRequest") is not None:
-        query["isApiRequest"] = js_string(submitted["isApiRequest"])
-    path = AUDIO_STATUS + "?" + urllib.parse.urlencode(query)
+        query["isApiRequest"] = submitted["isApiRequest"]
+    path = AUDIO_STATUS + "?" + urllib.parse.urlencode({k: well_formed(js_string(v)) for k, v in query.items()})
     for answer, status, seconds in engine.poll_job(path, engine.poll_audio, engine.timeout_audio, job, "audio"):
         engine.note_poll(node, job, status.lower(), seconds, queue=answer.get("queuePosition"))
         if status in DONE:
@@ -250,7 +250,7 @@ def _transcription(engine, node, on_cost, params, source, as_link):
         if job:
             return _poll_transcription(engine, node, on_cost, job)
         return answer_to(engine._post(TRANSCRIBE_ENDPOINT, *encode_multipart(
-            params, "file", "audio." + (mime.partition("/")[2] or "mp3"), data, mime or "audio/mpeg")))
+            params, "file", "audio." + (mime.partition("/")[2].partition("/")[0] or "mp3"), data, mime or "audio/mpeg")))
 
     def upload(mime, data):
         row = engine.find_row(node) if limits_matter(params["model"], len(data)) else None

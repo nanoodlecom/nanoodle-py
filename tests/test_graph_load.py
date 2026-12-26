@@ -130,6 +130,21 @@ class LoaderSemanticsTest(unittest.TestCase):
                     NanoodleError, r"invalid workflow JSON .*line 2 column 13"):
                 load(data)
 
+    def test_a_file_with_lists_in_lists_is_loaded_or_refused(self):
+        for text in ('%s"x"%s' % ("[" * 90, "]" * 90), '%s"x"%s' % ('{"a":' * 90, "}" * 90)):
+            graph = Workflow.from_dict('{"nodes":[{"id":"n","type":"text","fields":{"text":%s}}]}' % text)
+            self.assertEqual([row.field for row in graph.inputs], ["text"])
+        for text in ("5", '"x"', "null", "[]"):
+            with self.subTest(text), self.assertRaises(NanoodleError) as ctx:
+                Workflow.from_dict(text)
+            self.assertIn(ctx.exception.code, ("invalid-graph", "invalid-json"))
+        for depth in (100, 300, 200_000):
+            with self.subTest(depth), self.assertRaises(NanoodleError) as ctx:
+                Workflow.from_dict('{"nodes":[{"id":"n","type":"text","fields":{"text":%s"x"%s}}]}'
+                                   % ("[" * depth, "]" * depth))
+            self.assertEqual((ctx.exception.code, str(ctx.exception)),
+                             ("invalid-json", "invalid workflow JSON — nested too deeply"))
+
     def test_display_name_resolution(self):
         wf = Workflow.from_dict({"nodes": [
             {"id": "n1", "type": "llm", "fields": {}, "name": "  Poet  "},

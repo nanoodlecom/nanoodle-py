@@ -13,8 +13,10 @@ from pathlib import Path
 
 from nanoodle import NanoodleError, PaidParts, PartsFolder, RunError, Workflow, wav
 from nanoodle.engine import Engine
+from nanoodle.graph import Node
 from nanoodle.media import media_bytes
 from nanoodle.paid_parts import in_parts
+from nanoodle.speech_parts import texts_to_speak
 from nanoodle.transport import HttpResponse
 
 THREE = "One two three four. Five six seven. Eight nine ten."
@@ -214,6 +216,12 @@ class PaidPartsTest(unittest.TestCase):
         workflow(provider, {"nodes": [{**SPEECH["nodes"][0], "fields": {**SPEECH["nodes"][0]["fields"], "prompt": text}}]}).run()
         self.assertGreater(len(provider.sent), 1)
         self.assertEqual(" ".join(provider.sent), text)
+
+    def test_the_time_to_cut_a_text_grows_with_its_length_only(self):
+        since = time.process_time()
+        texts = texts_to_speak(Node("s", "tts", {"model": "m1"}), "слово " * 400_000, CATALOG)
+        self.assertEqual((len(texts), texts[-1]), (133_334, "слово"))
+        self.assertLess(time.process_time() - since, 8)
 
     def engine(self):
         return Engine("test-key", "https://api.example", http=None)

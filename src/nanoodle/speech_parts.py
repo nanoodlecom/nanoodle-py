@@ -14,21 +14,23 @@ from .unset import _JS_SPACE, js_trim
 # Where a text can be cut, best first: after a sentence or a line, after a comma or a dash, and between words.
 _ENDS = [re.compile(source.replace("SPACE", "[%s]" % _JS_SPACE)) for source in (
     r"""[.!?…]["'”’»)\]]*(?=SPACE)|[。！？]["'”’」』）]*|\n""", "[,;:](?=SPACE)|SPACE[—–](?=SPACE)|[、，；：]", "SPACE")]
+_SPACES = re.compile("[%s]*" % _JS_SPACE)
 # A part is not shorter than this share of the limit because of a better place for the cut.
 _LEAST = 0.4
 
 
 def _speech_texts(text, cap):
     """The texts to speak one after another, each with at most ``cap`` UTF-16 units. Without a cap it is one."""
-    parts, rest = [], _to_units(js_trim(text))
-    while cap and 0 < cap < len(rest):
-        head = rest[:cap + 1]
+    parts, units, start = [], _to_units(js_trim(text)), 0
+    while cap and 0 < cap < len(units) - start:
+        head = units[start:start + cap + 1]
         ends = (max((m.end() for m in pattern.finditer(head) if m.end() <= cap), default=0) for pattern in _ENDS)
         at = next((end for end in ends if end and end >= cap * _LEAST), None)
         if at is None:      # not between the two halves of an emoji
-            at = max(1, cap - ("\ud800" <= rest[cap - 1] <= "\udbff"))
-        parts.append(js_trim(rest[:at]))
-        rest = js_trim(rest[at:])
+            at = max(1, cap - ("\ud800" <= head[cap - 1] <= "\udbff"))
+        parts.append(js_trim(head[:at]))
+        start = _SPACES.match(units, start + at).end()
+    rest = units[start:]
     # The halves of an emoji come together again. One that was alone in the text stays as it is.
     return [part.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
             for part in ([*parts, rest] if rest else parts)]

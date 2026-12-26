@@ -292,6 +292,17 @@ class EndpointRunTest(MockedTest):
         self.assertIn('"ok": true', text)
         self.assertEqual(self.mock.requests_to("/j")[0].json, {"text": "wired"})
 
+    def test_a_key_with_a_character_that_a_header_cannot_hold_is_not_sent(self):
+        proxy = {"http_proxy": self.mock.base_url, "no_proxy": ""}
+        for key in ("a\x0bb", "a\x00b", "a\x7fb", "a\r\nX-More: 1", "a€"):
+            for env in ({"no_proxy": "127.0.0.1"}, proxy):
+                with self.subTest(key=key, env=env), mock.patch.dict(os.environ, env), \
+                        self.assertRaises(RunError) as ctx:
+                    self.reply("json", {"status": 200, "json": {"a": 1}}, auth=key)
+                self.assertEqual(ctx.exception.result.nodes["n"].code, "network")
+                self.assertNotIn("X-More", str(ctx.exception))
+        self.assertEqual(self.mock.requests, [])
+
     def test_public_http_is_refused_before_a_request(self):
         wf = self.wf_dict({"nodes": [
             {"id": "e", "type": "endpoint", "fields": {
