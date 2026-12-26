@@ -3,6 +3,7 @@ song-count purge, and all three response branches (JSON url / runId poll /
 binary body with header cost)."""
 
 import json
+import shutil
 import unittest
 from unittest import mock
 
@@ -365,6 +366,7 @@ class RemixTest(MockedTest):
         self.assertIn("no audio", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_oversized_local_source_is_clear_error(self):
         big = "data:audio/mpeg;base64," + "A" * 4_700_000
         wf = self.wf_dict({"nodes": [

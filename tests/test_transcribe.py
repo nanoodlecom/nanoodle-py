@@ -6,6 +6,7 @@ tests/transcription-jobs.test.mjs)."""
 import base64
 import json
 import re
+import shutil
 import unittest
 
 from tests._util import FAST, MockedTest
@@ -77,6 +78,7 @@ class TranscribeTest(MockedTest):
             wf.run()
         self.assertIn("no transcription in response", str(ctx.exception))
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_a_large_clip_that_nobody_can_cut_into_parts_is_not_sent(self):
         from nanoodle.media import TRANSCRIBE_MAX_BYTES, make_data_url
         big = make_data_url(b"\x00" * (TRANSCRIBE_MAX_BYTES + 1), "audio/wav")
@@ -184,6 +186,9 @@ class LinkTest(unittest.TestCase):
                 error = self.run_step({SUBMIT: [reply(REFUSAL, 400)], LINK: [answer]})
                 self.assertEqual((error.code, error.status, len(self.bodies())), ("http", 400, 1))
                 self.assertIn("cannot open the link", str(error))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_a_large_file_without_a_sound_behind_a_refused_link_is_not_uploaded(self):
         large = HttpResponse(200, {"content-type": "audio/mpeg"}, bytes(4 << 20))
         error = self.run_step({SUBMIT: [reply(REFUSAL, 400)], LINK: [large]})
         self.assertEqual((error.code, len(self.bodies())), ("media-failed", 1))
