@@ -334,16 +334,17 @@ class _Wiring(object):
         """Ports of ``node`` that a wire feeds and ``rx`` matches."""
         return [port for (_id, port) in map(_to, self.into(node)) if port is not None and rx.match(str(port))]
 
+    def wires(self, node):
+        """The same as the run's own rules read them."""
+        return [_as_link(link) for link in self.into(node)]
+
     def node(self, node_id):
         return self._by_id.get(node_id) if isinstance(node_id, Hashable) else None
 
-    def wires(self, node, port):
-        """(the step, its port) behind every wire into this port. None stands for a step that is not there."""
-        for link in self.into(node):
-            if _to(link)[1] == port:
-                source = link.get("from") or {}
-                found = self.node(source.get("node"))
-                yield found and _as_step(found), js_string(source.get("port"))
+    def step(self, node_id):
+        """The step with this id as the run's own rules read it, or None."""
+        found = self.node(node_id)
+        return found and _as_step(found)
 
     def before(self, node, *ports):
         """The step behind the first of these ports that has a wire, or None."""

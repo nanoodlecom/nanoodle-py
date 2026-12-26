@@ -48,7 +48,7 @@ class PlanTest(unittest.TestCase):
                     "links": [{"id": port, "from": {"node": "v", "port": "video"}, "to": {"node": "x", "port": port}}
                               for port in ports]}
         estimate = estimate_graph_cost(step("video", "top"), {})
-        self.assertEqual((estimate.total_usd or 0, estimate.items), (0, []))
+        self.assertEqual((estimate.usd or 0, estimate.items), (0, []))
         for port, message in (("top", "^Connect the video below\\."), ("video", "^Connect the video on top\\.")):
             with self.assertRaisesRegex(NanoodleError, message):
                 Workflow.from_dict(step(port), api_key="test-key").run()

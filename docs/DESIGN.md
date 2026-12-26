@@ -162,9 +162,8 @@ Every file in `src/nanoodle/`, by task:
 | `estimate.py`, `parts_forecast.py`, `video_price.py`, `area_price.py`, `price_tables.py` | [Price forecast](ESTIMATE.md). The second one says how many requests a long text or recording takes, the third has the rates of edits, longer clips and references, the fourth the prices by megapixel |
 | `media.py`, `pictures.py`, `mask.py`, `picture_size.py`, `source_shape.py`, `wav.py`, `mp4cat.py`, `local_media.py`, `audio_mix.py`, `video_trim.py`, `video_overlay.py` | Files, and local media steps with and without ffmpeg |
 | `render3d.py`, `mesh_file.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D. The second one tells the kinds of 3D files apart |
-| `chromium.py` | Finds Chromium, and opens one of our pages in it, for Render 3D, `page_drawing.py` and `vlettering.py` |
-| `drawing_turns.py` | Lets the pictures of `page_drawing.py` be drawn [one at a time](SPEC-engine.md#local-media) |
-| `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
+| `chromium.py` | Finds Chromium, and opens one of our pages in it, for Render 3D and the two rows below |
+| `page_drawing.py`, `drawing_turns.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules [one at a time](SPEC-engine.md#local-media), and SVG as pixels |
 | `vlettering.py` | Video lettering: passes pictures between the page and ffmpeg |
 | `makers.py`, `saved_drawing.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the script inside a picture of Draw 2D, the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
 | `qr_code.py` | What the code of a `qr` step holds, and its black and white look |

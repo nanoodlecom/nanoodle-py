@@ -90,7 +90,7 @@ A long text for `tts` and a long recording for `transcribe` go out [in parts](SP
 
 ### The length of the step before
 
-A sound or a clip that the graph holds is as long as its bytes say, when they are WAV, MP3, MP4, FLAC or OGG. A cut by `trim` or `extractaudio` is as long as it is set to, but not longer than what is left of its source. Both are certain.
+A sound or a clip that the graph holds is as long as its bytes say, when they are WAV, MP3, MP4, FLAC or OGG. A cut by `trim` or `extractaudio` is as long as it is set to, but not longer than what is left of its source. A text that is [known before the run](SPEC-engine.md#checks-before-a-run) can set it. Both are certain.
 
 Otherwise the `duration` of the step is taken as the length of the sound or clip that it hands on, in the form in which it is sent. That is certain only for these:
 

@@ -10,7 +10,7 @@ from .errors import NanoodleError
 from .long_recording import check_count, goes_in_parts, parts_of, sound_type
 from .media import is_data_url, parse_data_url
 from .paid_parts import MOST_PARTS
-from .planned_settings import UNKNOWN, one_text, sure_text
+from .planned_settings import UNKNOWN, brought_to, sure_text
 from .sound_length import held_seconds
 from .speech_parts import check_speech_texts, texts_to_speak
 from .steps import as_dict, model_of
@@ -30,15 +30,17 @@ class Requests(NamedTuple):
     most: int                   # when the provider cannot open the link
 
 
-def _known_text(node, port, wiring):
+def _known_text(node, wiring, port):
     """The text that wires are sure to bring to this port, as brought_to says it."""
-    return one_text(UNKNOWN if source is None else sure_text(source, out, source.fields, bool(wiring.into(source)))
-                    for source, out in wiring.wires(node, port))
+    def text_of(link):
+        source = wiring.step(link.from_node)
+        return UNKNOWN if source is None else sure_text(source, link.from_port, source.fields, bool(wiring.into(source)))
+    return brought_to(port, wiring.wires(node), text_of)
 
 
 def spoken_texts(node, row, wiring):
     """The texts that a Speech step sends, each of them a request. [] when nobody knows the text yet."""
-    held = _known_text(node, "prompt", wiring)
+    held = _known_text(node, wiring, "prompt")
     # An empty optional input leaves the step's own text.
     text = node.fields.get("prompt") if held is None else "" if held is UNKNOWN else held
     return texts_to_speak(node, "" if text is None else js_string(text), {"audio": [row]})
@@ -62,7 +64,7 @@ def length_of(source, wiring):
         seconds = cut_length(cut.type, cut.fields.get("start"), cut.fields.get("length"),
                              math.inf if seconds is None else seconds)
         seconds = seconds if 0 < seconds < math.inf else None
-        known = known and all(_known_text(cut, port, wiring) is not UNKNOWN for port in ("start", "length"))
+        known = known and all(_known_text(cut, wiring, port) is not UNKNOWN for port in ("start", "length"))
     return Length(seconds, known)
 
 
