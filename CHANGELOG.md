@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.0 (unreleased)
+## 0.12.0 (2026-12-26)
 
 ### New
 - **The Document input runs.** `dupload` takes a PDF, or a `.txt`, `.md` or `.csv` file, from the graph, from `--input Document=@report.pdf` or from `media_from_file("report.pdf")`. Its output `document` goes into the new port `document` of an LLM step: a PDF as a file, the words of a text file under the prompt. Its output `text` goes anywhere that takes text. A file that cannot be read or is too large, a PDF whose text is wired, a model that cannot read documents, and a request that would be over the limit are refused before anything is paid.
