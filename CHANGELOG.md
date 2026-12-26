@@ -27,6 +27,7 @@
 - **The answer of a branching Decide that has no text to pass on leaves a saved number and a saved `timeoutMs` alone**, as it leaves a saved text. The step used to fail, because `yes` is no number.
 - A path that is wired into the URL of a custom endpoint keeps a `;` at its end. A URL without a host no longer changes the wired mode.
 - Odd values in a list of models, such as a default that is a number, no longer end a run with an error of the language.
+- An empty input step whose `optional` comes on a wire that only the run can tell is no longer refused before the run.
 
 ## 0.11.0 (2026-12-25)
 

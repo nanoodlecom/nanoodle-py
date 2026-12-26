@@ -119,6 +119,18 @@ class StoredDocumentsTest(unittest.TestCase):
         self.assertEqual(name_of("!~*'();,#.txt"), "name=!~*'()%3B%2C%23.txt")
         self.assertEqual(name_of("folder/"), "name=")
 
+    def test_a_wire_into_optional_decides_in_the_run_whether_an_empty_step_may_stay_empty(self):
+        nodes = [{"id": "blank", "type": "text", "fields": {"text": " "}},
+                 {"id": "answer", "type": "text", "fields": {"text": '{"optional": true}'}},
+                 {"id": "split", "type": "split", "fields": {"names": "optional"}}]
+        links = [{"from": {"node": a, "port": p}, "to": {"node": b, "port": q}} for a, p, b, q in (
+            ("blank", "text", "d", "document"), ("answer", "text", "split", "text"), ("split", "optional", "d", "optional"))]
+        for step in ({"type": "dupload", "fields": {}}, {"type": "dupload", "fields": {"locked": True}},
+                     {"type": "upload", "fields": {"locked": True}}):
+            graph = {"nodes": [*nodes, {"id": "d", **step}], "links": links[step["type"] == "upload":]}
+            with self.subTest(step):
+                self.assertEqual(Workflow.from_dict(graph, api_key="").run().outputs["d"], "")
+
     def test_a_damaged_document_is_never_paid_for(self):
         for url in ("", "https://files.example/a.txt", "data:text/plain", "data:text/plain,hi", "data:text/plain;base64,",
                     "data:text/plain;base64,a", "data:text/plain;base64,aGk*", "data:text/plain;base64,aG=k",

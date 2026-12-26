@@ -170,7 +170,7 @@ def apply_defaults(graph, specs, supplied):
 
 def _check_locked_inputs(node, wired):
     """A locked step lists no inputs, so an empty stored prompt has nobody left to fill it."""
-    if not locked_node(node) or optional_node(node) or node.type == "text":
+    if not locked_node(node) or optional_node(node) or "optional" in wired or node.type == "text":
         return
     for field, label, _kind, optional, _default in INPUT_SPECS.get(node.type, ()):
         if not optional and field not in wired and is_blank(node.fields.get(field)) and not (

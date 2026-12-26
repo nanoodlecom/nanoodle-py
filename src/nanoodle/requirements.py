@@ -244,7 +244,7 @@ def _missing_media(node, ports, wired_fields, catalog, blank):
     model_known = "model" not in wired_fields
     if ntype in _UPLOADS:
         field, message = _UPLOADS[ntype]
-        held = field in wired_fields or (mesh_source(fields) if ntype == "mupload" else fields.get(field))
+        held = wired_fields & {field, "optional"} or (mesh_source(fields) if ntype == "mupload" else fields.get(field))
         return None if held or optional_node(node) else message
     if ntype == "edit":
         roles = _missing_roles(fields.get("model"), ports) if model_known else None
