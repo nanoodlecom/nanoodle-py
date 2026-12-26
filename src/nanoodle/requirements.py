@@ -534,7 +534,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     if node.type == "image" and "model" not in wired_fields and (row := catalog_item(catalog, "image", model_of(node))):
         check_needs("image", row)
     if node.type == "edit":
-        _check_edit(node, ports, wired_fields, lists, catalog)
+        _check_edit(node, in_order, wired_fields, lists, catalog)
     if node.type in VIDEO_STEPS and not wired_fields & {"model", "modelOpts"}:
         _check_video(node, in_order, wired_fields, media, link, catalog)
     check_links(node, ports, wired_fields, link, catalog)

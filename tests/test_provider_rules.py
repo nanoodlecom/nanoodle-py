@@ -94,6 +94,12 @@ class CatalogGateTest(StepTest):
                           [(port, "upload", url) for port, url in zip(("image", "image2", "image3"), photos)],
                           catalog={"image": [{"id": "m", "supported_parameters": {"max_input_images": 2}}]})
         self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("unsupported-model-input", "n"))
+        # Two ports with one number: the wire that came later is the one too many.
+        for ports, name in ((("image02", "image2"), "image 2"), (("image2", "image02"), "image 02")):
+            with self.subTest(ports=ports), self.assertRaisesRegex(NanoodleError, "Remove the wire to “%s”" % name):
+                self.run_step("edit", {"model": "m", "prompt": "p"},
+                              [(port, "upload", url) for port, url in zip(ports, photos)],
+                              catalog={"image": [{"id": "m"}]})
         self.assertEqual(self.mock.requests, [])
 
 
