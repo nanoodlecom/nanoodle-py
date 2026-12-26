@@ -547,6 +547,9 @@ This is the only list. Anything else that differs is a bug.
 | A Slice 3D step with two problems, such as a bad model and a bad palette | either problem may be named first | either problem may be named first | either problem may be named first |
 | `competing-input-wires` warnings on a graph that is refused anyway | one | sometimes more than one | one |
 | A picture count that is far too large to be real, such as 1e300 | sent as it is | sent as it is | sent as the largest whole number it can hold |
+| A number too large to be one, such as 1e400, in the JSON that Split text reads | `Infinity` | `Infinity` | `null`, so the name counts as missing |
+| Half of an emoji in an answer | stays half | stays half | becomes U+FFFD |
+| White space around a saved link in `inspect` | shown | shown | left out |
 | An object that a step hands on as JSON text | keys that are whole numbers come first. Numbers beyond 2^53 are rounded | its own order. Numbers beyond 2^53 are rounded | its own order. Whole numbers up to 2^64 stay exact |
 | Longest wait for a video job | none | none | 60 minutes |
 | Extra commands | `init` writes a starter workflow | none | `load` counts steps and lists problems |

@@ -14,7 +14,7 @@ from .model_settings import (catalog_format, choices_of, image_lists, image_sett
 from .price_tables import video_lora_on
 from .source_shape import source_shape
 from .steps import as_dict, model_of
-from .unset import _JS_SPACE, js_number, js_truthy
+from .unset import _JS_SPACE, js_number, js_string, js_truthy
 from .video_reference import Entry, show_when_ok, video_entry, video_job
 from .wired_model import declared_options
 
@@ -35,11 +35,11 @@ Setting = namedtuple("Setting", "port label options low high time whole saved ma
 
 
 def _list(values):
-    return [(value, value) for value in values]
+    return [(value, value) for value in map(js_string, values)]
 
 
 def _up_to(low, high):
-    return _list(str(int(low) + i) for i in range(int(high - low) + 1))
+    return _list(int(low) + i for i in range(int(high - low) + 1))
 
 
 def _is_one_word(text):
@@ -70,7 +70,7 @@ def _picture_settings(node, row, _entry):
     if shapes:
         out.append(Setting("aspect", "aspect", _list(shapes), saved=send.get("aspect_ratio")))
     if node.type != "image":
-        value, left_open = source_shape(shapes or sizes, None)
+        value, left_open = source_shape(shapes or sizes, None) if sizes else (None, None)
         if value or left_open:
             out[-1] = out[-1]._replace(match=value or "")
     else:
@@ -130,8 +130,7 @@ def _clip_settings(node, row, entry):
 def _languages(spoken):
     """The languages of a speech model as (value, label), its default among them."""
     values, default = word_list(spoken.get("values")), spoken.get("default")
-    if default is None:
-        default = next((value for value in values if value.lower() == "auto"), "")
+    default = js_string(default) if default is not None else next((v for v in values if v.lower() == "auto"), "")
     return [(value, value or "Auto") for value in (values if default in values else [default, *values])]
 
 

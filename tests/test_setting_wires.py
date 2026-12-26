@@ -67,6 +67,23 @@ class WiredTextsTest(unittest.TestCase):
                 self.assertEqual(fill("image", "pixels", {"size": name}), "invalid-setting")
                 self.assertEqual(fill("image", name, {"size": "1:1"}), "invalid-setting")
 
+    def test_a_list_with_odd_values_in_it_is_read_and_a_text_that_does_not_fit_gets_a_readable_answer(self):
+        def odd(ntype, parameters, wires):
+            fields = {"model": "odd"}
+            catalog = {kind: [row("odd", parameters)] for kind in ("image", "video", "audio")}
+            try:
+                return fill_wired_settings(ntype, fields, wires, setting_kit(Node("n", ntype, fields), catalog))
+            except NanoodleError as error:
+                return str(error)
+        spoken = {"language": {"values": ["Auto", "German"], "default": 5}}
+        self.assertEqual(odd("tts", spoken, {"language": "german"})["language"], "German")
+        self.assertIn("Use one of these: 5, Auto, German.", odd("tts", spoken, {"language": "x"}))
+        style = {"parameters": {"style": {"type": "select", "options": ["a", "b"], "label": []}}}
+        self.assertEqual(odd("tvideo", style, {"modelOpts.style": "x"}), " got “x” from its wire. Use one of these: a, b.")
+        self.assertIn("Use one number.", odd("remix", {"strength": {"min": 0, "max": {}}}, {"strength": "x"}))
+        shapes = {"aspect_ratio": ["auto", "1:1", "9:16"]}
+        self.assertNotIn("matchSource", odd("edit", shapes, {"aspect": "portrait"}))
+
     def test_the_saved_fields_stay_as_they_are(self):
         saved = {"model": "pixels", "size": "1024x1024", "modelOpts": {"quality": "low"}}
         before = copy.deepcopy(saved)

@@ -243,14 +243,14 @@ def _misfit(setting, text):
 
     def says(what):
         return _refusal("%s got “%s” from its wire. Use %s." % (
-            setting.label[0].upper() + setting.label[1:], text, what))
+            setting.label[:1].upper() + setting.label[1:], text, what))
     values = [value for value, _label in setting.options or () if value]
     numbers = list(map(js_number, values))
     is_row = len(values) > 8 and all(map(math.isfinite, numbers)) and len(
         {b - a for a, b in zip(numbers, numbers[1:])}) == 1
     if values and not is_row:
         return says("one of these: %s%s" % (", ".join(values[:24]), " …" if len(values) > 24 else ""))
-    low, high = (numbers[0], numbers[-1]) if is_row else (setting.low, setting.high)
+    low, high = (numbers[0], numbers[-1]) if is_row else (number_of(setting.low), number_of(setting.high))
     known = low is not None and high is not None
     return says("one number from %s to %s" % (js_string(low), js_string(high)) if known else "one number")
 

@@ -361,5 +361,6 @@
     "apiKey": null,
     "graph": {"nodes": [{"id": "x", "type": "resize", "name": "Out", "fields": {"width": 4}}], "links": []},
     "expect": {"exit": 1, "runError": "missing-input", "refused": "x"}
-  }
+  },
+  {"name": "white-space-around-a-file", "note": "a file or link in a text may have white space around it", "requires": ["ffmpeg"], "apiKey": null, "assets": {"pic": {"png": [8, 6, "#ff0000"]}}, "graph": {"nodes": [{"id": "t", "type": "text", "fields": {"text": "\n {{data:pic}} \n"}}, {"id": "r", "type": "resize", "name": "Out", "fields": {"width": 4, "height": 3, "mode": "exact"}}], "links": [{"id": "1", "from": {"node": "t", "port": "text"}, "to": {"node": "r", "port": "image"}}]}, "expect": {"outputs": {"Out": {"$media": "image/*", "width": 4, "height": 3}}, "requests": []}}
 ]
