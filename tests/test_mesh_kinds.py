@@ -4,8 +4,10 @@ import struct
 import tracemalloc
 import unittest
 
+from nanoodle.graph import Node
 from nanoodle.media import make_data_url
 from nanoodle.mesh_file import held_mesh
+from nanoodle.requirements import check_step
 
 
 def data(content):
@@ -37,6 +39,10 @@ class HeldMeshTest(unittest.TestCase):
         self.addCleanup(tracemalloc.stop)
         self.assertEqual(held_mesh({"model": model}), "stl")
         self.assertLess(tracemalloc.get_traced_memory()[1], 1e6)
+
+    def test_the_saved_model_of_a_step_without_3d_files_is_not_read_for_them(self):
+        node = Node("i", "image", {"model": [], "prompt": "a fox"})
+        check_step(node, [], {"model"})
 
 
 if __name__ == "__main__":

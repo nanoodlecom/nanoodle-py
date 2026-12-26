@@ -30,10 +30,9 @@ _MOST_SAMPLES = 16
 
 # One setting. ``options`` are the choices as (value, label), None for a number from ``low`` to ``high``, where
 # ``whole`` is one without decimals, ``time`` a length, and with ``percent`` "30%" is the number 30. ``numeric``: the
-# choices are numbers. ``onoff`` is a switch. ``saved`` is what goes out for the
-# value in the fields.
-# ``match``: an edit can take the shape of its picture, "" or the choice that says so. ``free``: any text will do,
-# ``own(text)``: this one will. ``locked``: the model leaves no choice.
+# choices are numbers. ``onoff`` is a switch. ``saved`` is what goes out for the value in the fields. ``match``: an edit
+# can take the shape of its picture, "" or the choice that says so. ``free``: any text will do, ``own(text)``: this one
+# will. ``locked``: the model leaves no choice.
 Setting = namedtuple("Setting", "port label options low high time whole onoff saved match free own locked percent numeric",
                      defaults=(None, None, None, False, False, False, None, None, False, None, False, False, False))
 
