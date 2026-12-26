@@ -34,7 +34,7 @@ from .split_text import split_text
 from .steps import (WAITING, api_message, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
                     text_field)
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, ask_once, default_http,
-                        download_to_file, follow_download, may_pass, origin_of, send, shown_url, within_origin)
+                        download_to_file, follow_download, may_pass, send, shown_url, within_origin)
 from .video_nodes import VIDEO_SUBMIT
 from .wav import sound_for
 from .x402 import assert_payment_option, looks_like_result, parse_json, parse_nano_invoice
@@ -49,6 +49,7 @@ from .media import TRANSCRIBE_MAX_BYTES, b64_image_mime, make_data_url, parse_da
 from .transport import encode_multipart   # noqa: F401
 from .unset import is_unset, js_number, js_trim   # noqa: F401 - the first two are public here
 from .video_nodes import VIDEO_STATUS   # noqa: F401
+from .web_address import web_address
 
 # Image→3D usually lands in a couple of minutes.
 MODEL3D_TIMEOUT_S = MODEL3D_DEADLINE_S = 25 * 60.0     # the second name is that of 0.9
@@ -1042,7 +1043,7 @@ class Engine(object):
         def announced(resp):
             length = resp.header("content-length") or ""
             refuse(int(length) if length.isdecimal() else 0)
-        if origin_of(url) is None:
+        if web_address(url) is None:
             raise NanoodleError("media must be a data: or http(s) URL", code="invalid-input")
         try:
             mime, data = content.media_of(self._read_public(

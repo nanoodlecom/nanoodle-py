@@ -325,7 +325,7 @@ def media_bytes(url, fetcher=None):
     url = as_url(url)
     if is_data_url(url):
         return parse_data_url(url)[1]
-    if isinstance(url, str) and re.match("https?://", url, re.I):
+    if isinstance(url, str) and re.match("https?:", url, re.I):
         if fetcher is None:
             raise NanoodleError("can't download media: no fetcher available")
         return fetcher(url)
