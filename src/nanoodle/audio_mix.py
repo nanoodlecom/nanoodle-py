@@ -9,11 +9,12 @@ import os
 import struct
 from typing import NamedTuple
 
-from . import mp4cat
 from .errors import NanoodleError
 from .fields import number_of, round_half_up
 from .local_media import _data_url_from_file, _failed, _ffmpeg, _run_args, _write_bytes, work_folder
 from .media import media_bytes
+from .sound_length import heard_seconds
+from .unset import js_string
 
 LONGEST_MIX = 20 * 60       # seconds
 NO_SOUND = "Connect at least one sound."
@@ -21,6 +22,8 @@ MIX_TOO_LONG = "The result would be longer than 20 minutes. Use shorter sounds."
 _NO_SOUND = "the audio input has no sound in it"
 _SILENT = "matches no streams"      # what ffmpeg says of a file without a sound track
 _MIX_RATE, _VIDEO_RATE = 44100, 48000
+# A video's sound may start late or have holes. Silence fills them, so that it stays with the pictures.
+_WITH_PICTURES = "aresample=async=1:first_pts=0"
 _BLOCK = 1 << 22    # bytes read in one go
 _WAV = ("-c:a", "pcm_f32le", "-fflags", "+bitexact")
 
@@ -41,16 +44,6 @@ class _Sound(NamedTuple):
     channels: int   # 1 or 2
     first: int      # the byte where its samples start
     frames: int     # samples of each channel
-
-
-def _stated_length(data):
-    """How many seconds an MP4 says that its sound lasts. ffmpeg also decodes the silence that fills the last packet."""
-    track = mp4cat.first_track(data, b"soun") if mp4cat.is_mp4(data) else None
-    if not track or track.odd_edit:
-        return math.inf
-    ticks = sum(sample[2] for sample in track.samples)
-    seconds = ((ticks if track.end is None else min(ticks, track.end)) - track.start) / track.scale
-    return seconds if seconds > 0 else math.inf
 
 
 def _decode(path, rate, seconds, ra, clock="asetpts=N/SR/TB"):
@@ -142,7 +135,7 @@ def mix_sounds(sounds, sequence, fetcher=None, cancel_check=lambda: None, deadli
             data = media_bytes(url, fetcher)
             path = _write_bytes(folder, "sound%d" % i, data, url)
             try:
-                sound = _decode(path, _MIX_RATE, min(LONGEST_MIX + 1, _stated_length(data)), ra)
+                sound = _decode(path, _MIX_RATE, min(LONGEST_MIX + 1, heard_seconds(data)), ra)
                 if not sound.frames:
                     raise _failed("the file is empty")
             except NanoodleError as error:
@@ -164,8 +157,7 @@ def mix_soundtrack(video, audio, seconds, loop, volumes, folder, ra):
         raise _failed("This video is longer than 20 minutes. Use a shorter one to keep its own sound.")
     parts, frames = [], max(1, round_half_up(seconds * _VIDEO_RATE))
     try:
-        # The own sound may start late or have holes. Silence fills them, so that it stays with the pictures.
-        own = _decode(video, _VIDEO_RATE, seconds, ra, clock="aresample=async=1:first_pts=0")
+        own = _decode(video, _VIDEO_RATE, seconds, ra, clock=_WITH_PICTURES)
         if not own.frames:
             raise _failed("the sound track is empty")
         parts.append((own, 0, volumes[0]))
@@ -176,7 +168,7 @@ def mix_soundtrack(video, audio, seconds, loop, volumes, folder, ra):
             raise _failed("Couldn’t read the video’s own sound. Turn off “keep the video’s own sound”, "
                           "or use an MP4 file.") from None
     with open(audio, "rb") as f:
-        length = min(seconds, _stated_length(f.read()))
+        length = min(seconds, heard_seconds(f.read()))
     try:
         added = _decode(audio, _VIDEO_RATE, length, ra)
     except NanoodleError as error:
@@ -185,3 +177,18 @@ def mix_soundtrack(video, audio, seconds, loop, volumes, folder, ra):
         raise _failed(_NO_SOUND)
     parts.append((_repeated(added, frames) if loop else added, 0, volumes[1]))
     return _mix(parts, 2, frames, folder, ra)
+
+
+def mix_video_sounds(videos, seconds, folder, ra):
+    """The sounds of videos added up, ``seconds`` long: the path of a WAV. A video is (its file, how many seconds of it
+    are heard each time, how long after its start its sound begins, [when it plays, ...])."""
+    parts = []
+    for path, most, late, starts in videos:
+        try:
+            sound = _decode(path, _VIDEO_RATE, most, ra, "asetpts=PTS-STARTPTS+%s/TB,%s" % (js_string(late), _WITH_PICTURES))
+        except NanoodleError as error:
+            raise _failed("Couldn’t read this video’s sound. Save it as an MP4 file and try again.") \
+                if error.code == "media-failed" else error
+        parts += [(sound, round_half_up(start * _VIDEO_RATE), 1) for start in starts]
+    channels = max(sound.channels for sound, _begin, _volume in parts)
+    return _mix(parts, channels, max(1, round_half_up(seconds * _VIDEO_RATE)), folder, ra)

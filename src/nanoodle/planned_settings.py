@@ -57,8 +57,13 @@ def known_texts(graph, wires):
 
 def brought_to(port, links, text_of):
     """What all these wires bring to a port, as sure_text says it. Which of two texts comes, only the run can tell."""
-    texts = [text for link in links if link.to_port == port and (text := text_of(link)) is not None]
-    return None if not texts else texts[0] if len(texts) == 1 else UNKNOWN
+    return one_text(text_of(link) for link in links if link.to_port == port)
+
+
+def one_text(texts):
+    """The same for the texts of all wires into one port. Two wires can bring the same one."""
+    texts = {text for text in texts if text is not None}
+    return None if not texts else texts.pop() if len(texts) == 1 else UNKNOWN
 
 
 def _setting_wires(ntype, links):

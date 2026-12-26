@@ -20,9 +20,9 @@ from .unset import js_string, js_trim
 # A request holds about 4.4 MB of text, and a file grows by a third in it. This leaves room for pictures and a prompt.
 _SEND_BYTES = 3_000_000
 _SIDES = (1920, 1280, 1024, 854, 640, 480, 360)
-_LONGEST = 10 * 60
+LONGEST = 10 * 60
 _TOO_LONG = "This part is too long to fit in 3 MB. Choose a shorter length, or another size."
-_TICKS = 90000      # a second in the result
+TICKS = 90000      # a second in the result
 _ENCODE_S = 15 * 60
 # Nothing in the file may say when or with what it was made.
 _NO_NAMES = ("-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact")
@@ -85,7 +85,7 @@ def _weight(sound):
     return sum(sample[1] + 16 for sample in sound[2]) if sound else 0
 
 
-def _kept_sound(data, start, end):
+def kept_sound(data, start, end):
     """The AAC packets that are heard between two times, unchanged, as mp4cat.write takes them. The track says
     how far into the first one it begins. There are none when the sound ends before the part. None when they
     have to be encoded."""
@@ -108,8 +108,8 @@ def _kept_sound(data, start, end):
     return track, round_half_up(first - begins), samples, mp4cat.packets_of(data, samples)
 
 
-def _encoded_sound(path, start, seconds, rate, folder, ra):
-    """The sound of the part as AAC, None when there is none left."""
+def encoded_sound(path, start, seconds, rate, folder, ra):
+    """The sound of the part as AAC, None when there is none left. One that begins late has silence in front."""
     out = os.path.join(folder, "sound.m4a")
     layouts = "mono" if rate < 48000 else "mono|stereo"
     _ffmpeg([*seek_to(start), "-t", "%.6f" % seconds, "-i", path, "-map", "0:a:0",
@@ -125,12 +125,12 @@ def _part_of_sound(data, path, clip, start, end, most, folder, ra):
     """The packets of the part as they are, or encoded again when they would take more than ``most`` bytes."""
     if not clip["audio"]:
         return None
-    kept = _kept_sound(data, start, end)
+    kept = kept_sound(data, start, end)
     if kept and _weight(kept) <= most:
         return kept if kept[2] else None
     rate = round_half_up(min(128000, max(24000, most * 8 / (end - start))))
     try:
-        return _encoded_sound(path, start, end - start, rate, folder, ra)
+        return encoded_sound(path, start, end - start, rate, folder, ra)
     except NanoodleError as error:
         if error.code != "media-failed":
             raise
@@ -141,10 +141,40 @@ def _part_of_sound(data, path, clip, start, end, most, folder, ra):
 
 # ---- pictures -------------------------------------------------------------------------
 
+def kept_colors(colors):
+    """What the scale filter needs to keep the colors of a clip, and the filter that names them all in the result: at another
+    height a browser would take it for something else. The scale filter also drops the name of the matrix when it changes a
+    full range."""
+    usual = colors["usual"]
+    scale = "out_range=tv" + ("" if colors["matrix"] else ":in_color_matrix=%s:out_color_matrix=%s" % (usual, usual))
+    label = "setparams=colorspace=" + (colors["matrix"] or usual)
+    label += "".join(":%s=%s" % (name, usual) for name, stated in (
+        ("color_primaries", colors["primaries"]), ("color_trc", colors["transfer"])) if not stated)
+    return scale, label
+
+
+def encoded_film(given, encoder, threads, folder, ra, timeout=_ENCODE_S):
+    """Pictures as H.264, as mp4cat.write takes them, at most 60 from one that can be shown by itself to the next.
+    ``given``: the inputs, filters and maps for ffmpeg. ``encoder``: what h264_args says."""
+    out = os.path.join(folder, "pictures.mp4")
+    _ffmpeg([*given, "-fps_mode", "passthrough", "-enc_time_base", "1/%d" % TICKS, *encoder, "-g", "60",
+             "-threads", threads,
+             # The messages (SEI) in the stream hold the name and the settings of libx264.
+             "-bsf:v", "filter_units=remove_types=6", *_NO_NAMES, "-flags:v", "+bitexact",
+             "-video_track_timescale", str(TICKS), out], timeout=timeout, **ra)
+    with open(out, "rb") as f:
+        data = f.read()
+    track = mp4cat.first_track(data, b"vide")
+    if not track:
+        raise _failed("Couldn’t read this video.")
+    track.entry = track.entry[:66] + bytes(32) + track.entry[98:]       # the name of the encoder
+    return track, track.start, track.samples, mp4cat.packets_of(data, track.samples)
+
+
 def _encoded_pictures(path, clip, start, end, plan, send, folder, ra):
     """The pictures of the part as H.264, as mp4cat.write takes them."""
     width, height, most, rate = plan
-    out, seconds, starts = os.path.join(folder, "pictures.mp4"), end - start, clip["starts"]
+    seconds, starts = end - start, clip["starts"]
     # The picture that is on screen at the start is the first one, also when it began earlier.
     shown = starts[max(0, bisect.bisect_right(starts, start + 0.001) - 1)] if starts else start
     if max(shown, start) >= end - 0.001:
@@ -152,37 +182,21 @@ def _encoded_pictures(path, clip, start, end, plan, send, folder, ra):
     seek = max(0, shown - _SLACK)
     # At 60 pictures a second, times in whole milliseconds are 16 or 17 ms apart.
     apart = 0.97 / most - _SLACK
-    # The colours stay what they are, and the result names them all: at another height a browser would take it for
-    # something else. The scale filter also drops the name of the matrix when it changes a full range.
-    colors, usual = clip["colors"], clip["colors"]["usual"]
-    label = "setparams=colorspace=" + (colors["matrix"] or usual)
-    label += "".join(":%s=%s" % (name, usual) for name, stated in (
-        ("color_primaries", colors["primaries"]), ("color_trc", colors["transfer"])) if not stated)
-    matrix = "" if colors["matrix"] else ":in_color_matrix=%s:out_color_matrix=%s" % (usual, usual)
     # Under a limit, libx264 with several threads gives other bytes every time. What fits in a request is soon
     # done with one.
     preset, threads = ("medium", "1") if send else ("veryfast", "4")
     encoder = h264_args((width, height), min(most, clip["fps"]), preset=preset, bitrate=rate,
                         seconds=seconds if send else None, **ra)
-    _ffmpeg(["-ss", "%.6f" % seek, "-t", "%.6f" % (end - 0.001 - seek), "-i", path, "-map", "0:V:0",
-             "-vf", "select=isnan(prev_selected_t)+gte(t-max(prev_selected_t\\,%.6f)\\,%.6f),"
-             "scale=%d:%d:out_range=tv%s,setsar=1,format=yuv420p,%s" % (
-                 max(0, start - seek), apart, width, height, matrix, label),
-             "-fps_mode", "passthrough", "-enc_time_base", "1/%d" % _TICKS, *encoder, "-g", "60", "-threads", threads,
-             # The messages (SEI) in the stream hold the name and the settings of libx264.
-             "-bsf:v", "filter_units=remove_types=6", *_NO_NAMES, "-flags:v", "+bitexact",
-             "-video_track_timescale", str(_TICKS), out], timeout=_ENCODE_S, **ra)
-    with open(out, "rb") as f:
-        data = f.read()
-    track = mp4cat.first_track(data, b"vide")
-    if not track:
-        raise _failed("Couldn’t read this video.")
-    track.entry = track.entry[:66] + bytes(32) + track.entry[98:]       # the name of the encoder
+    film = encoded_film(
+        ["-ss", "%.6f" % seek, "-t", "%.6f" % (end - 0.001 - seek), "-i", path, "-map", "0:V:0",
+         "-vf", "select=isnan(prev_selected_t)+gte(t-max(prev_selected_t\\,%.6f)\\,%.6f),"
+         "scale=%d:%d:%s,setsar=1,format=yuv420p,%s" % (
+             max(0, start - seek), apart, width, height, *kept_colors(clip["colors"]))], encoder, threads, folder, ra)
     # The first picture counts from the start of the part, and the last one stays until its end.
-    samples = track.samples
-    samples[0][2] = max(1, samples[0][2] - round_half_up((start - shown) * _TICKS))
-    samples[-1][2] = max(_TICKS // 1000, round_half_up(seconds * _TICKS) - sum(sample[2] for sample in samples[:-1]))
-    return track, track.start, samples, mp4cat.packets_of(data, samples)
+    samples = film[2]
+    samples[0][2] = max(1, samples[0][2] - round_half_up((start - shown) * TICKS))
+    samples[-1][2] = max(TICKS // 1000, round_half_up(seconds * TICKS) - sum(sample[2] for sample in samples[:-1]))
+    return film
 
 
 # ---- the step -------------------------------------------------------------------------
@@ -206,7 +220,7 @@ def trim_video(url, start=None, length=None, size=None, fetcher=None, cancel_che
         fits = size == "keep" or (len(data) <= _SEND_BYTES if send else max(clip["width"], clip["height"]) <= size)
         if uncut and fits and mp4cat.is_mp4(data):
             return url
-        if end - start > _LONGEST:
+        if end - start > LONGEST:
             raise _failed("The result would be longer than 10 minutes. Choose a shorter length.")
         sound = _part_of_sound(data, path, clip, start, end, _SEND_BYTES / 4 if send else math.inf, folder, ra)
         room = _SEND_BYTES

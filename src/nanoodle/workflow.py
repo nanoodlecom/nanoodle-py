@@ -212,14 +212,14 @@ class Workflow(object):
                   "inputs": self._normalize_inputs(inputs), "settings": settings, "base_url": engine.base_url}
         plan = plan_run(self._copy_graph(), catalog=catalog, **values)
         check_access(plan.graph, bool(self._api_key) or self._payment is not None, self._api_key, engine.base_url)
-        check_programs(plan.steps, catalog)
+        check_programs(plan.steps, catalog, deadline, cancel)
         check_films(plan.steps, deadline, cancel)
         if plan.missing:
             engine.set_run_deadline(deadline, limit)
             catalog = with_model_lists(engine, catalog, plan.missing, cancel)
             if not engine.cancelled():      # else the run ends before its first step
                 plan = plan_run(self._copy_graph(), catalog=catalog, is_last=True, **values)
-                check_programs(plan.steps, catalog)
+                check_programs(plan.steps, catalog, deadline, cancel)
         check_sounds(plan.steps, catalog, deadline, cancel)
         return GraphRun(plan.graph, plan.order, plan.wires, self._make_engine, catalog=catalog,
                         prompt_caps=self._prompt_caps, parts=self._parts, asked_lists=plan.missing,

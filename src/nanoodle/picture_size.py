@@ -7,6 +7,7 @@ import struct
 from .catalog import MODEL_KINDS, catalog_item
 from .fields import number_of, round_half_up
 from .media import sniff_mime
+from .model_settings import image_settings
 from .models import PICTURE_SIDES
 from .sprite_orientation import image_orientation
 from .steps import as_dict, model_of
@@ -64,18 +65,24 @@ def header_size(data):
 
 # ---- the largest picture that a model takes -------------------------------------
 
-def upscale_factor(params, fields):
+def upscale_factor(row, fields):
     """How many times longer the sides of an upscaler's result are. 1 when its size is no factor."""
     if fields.get("size") != "scale":
         return 1
+    from .wired_model import row_options    # it needs this module
+    params = as_dict(row.get("supported_parameters"))
+    chosen = params.get("upscale_factor")
     return (number_of(as_dict(fields.get("modelOpts")).get("upscale_factor")) or params.get("fixed_upscale_factor")
-            or as_dict(params.get("upscale_factor")).get("default") or 1)
+            or as_dict(row_options(row).get("upscale_factor") if chosen is None else chosen).get("default") or 1)
 
 
 def picture_limit(catalog, node):
     """What the catalog says about the largest picture for a step, as size_limit."""
-    model = model_of(node)
-    return size_limit(catalog_item(catalog, MODEL_KINDS.get(node.type), model) or {"id": model}, node.fields)
+    model, kind, fields = model_of(node), MODEL_KINDS.get(node.type), node.fields
+    row = catalog_item(catalog, kind, model) or {"id": model}
+    if kind == "image":     # an upscaler that lists only "scale" gets that, whatever is saved
+        fields = {**fields, "size": image_settings(node, row)[0].get("size")}
+    return size_limit(row, fields)
 
 
 def size_limit(row, fields):
@@ -90,8 +97,8 @@ def size_limit(row, fields):
     max_width = most(own.get("max_width"), price.get("max_input_width"))
     max_height = most(own.get("max_height"), price.get("max_input_height"))
     # What an upscaler makes has a limit too, so its factor counts twice: once for each side.
-    pixels = min(most(own.get("max_total_pixels")),
-                 most(params.get("max_output_pixels")) / upscale_factor(params, fields) ** 2)
+    made = most(params.get("max_output_pixels"), (number_of(price.get("max_output_megapixels")) or 0) * 1e6)
+    pixels = min(most(own.get("max_total_pixels")), made / upscale_factor(row, fields) ** 2)
     if min(long, short, max_width, max_height, pixels) == math.inf:
         return None
 

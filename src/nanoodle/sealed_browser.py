@@ -16,8 +16,9 @@ import tempfile
 from pathlib import Path
 
 from .chromium import (_INSTALL, PageServer, _browser, did_not_start, disconnected, end_at_once, has_ended, main_process,
-                       temp_in)
+                       on_own_thread, temp_in)
 from .errors import NanoodleError
+from .local_media import browser_in_use, work_folder
 
 START_S = 60.0
 # Chromium looks up no name with the first flag, which also stops popups and WebSockets. The others stop WebRTC: full
@@ -33,6 +34,22 @@ _SECRET = re.compile("key|token|secret|passw|credential", re.I)
 
 class PageError(Exception):
     """A page threw something, or its browser gave it up."""
+
+
+def check_start(step, stopped):
+    """Raise when Chromium does not start with its sandbox on: only a start can tell. ``step`` is what messages call the
+    step. Nothing is known when ``stopped()`` came first."""
+    async def start(folder):
+        browser = SealedBrowser(step, folder)
+        try:
+            await asyncio.shield(browser.started)
+        finally:
+            await browser.close()
+
+    def work():
+        with browser_in_use(), work_folder() as folder:
+            asyncio.run(start(folder))
+    on_own_thread(work, stopped)
 
 
 class SealedBrowser(object):

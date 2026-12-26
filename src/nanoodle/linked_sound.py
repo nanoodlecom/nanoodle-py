@@ -8,7 +8,6 @@ from . import mp4cat
 from .cleanvoice import clean_voice_error
 from .errors import NanoodleError
 from .media import make_data_url, media_bytes
-from .sound_files import stated_seconds
 from .steps import as_dict
 
 # The other model that takes a song apart gives a ZIP.
@@ -39,7 +38,7 @@ def linked_seconds(engine, url, message):
     lost = None
     try:
         data = engine.local_fetcher()(url)
-        seconds = stated_seconds(data) or sound_seconds(data, url, engine.program_limits())
+        seconds = sound_seconds(data, url, engine.program_limits())
     except NanoodleError as error:
         seconds, lost = None, error
     engine.check_cancel()

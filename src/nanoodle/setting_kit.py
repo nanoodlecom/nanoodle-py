@@ -28,12 +28,12 @@ _SOUND_TYPES = ("mp3", "opus", "aac", "flac", "wav", "pcm")
 _MOST_SAMPLES = 16
 
 # One setting. ``options`` are the choices as (value, label), None for a number from ``low`` to ``high``, where
-# ``whole`` is one without decimals and ``time`` a length. ``onoff`` is a switch. ``saved`` is what goes out for the
-# value in the fields.
+# ``whole`` is one without decimals and ``time`` a length. ``percent``: "30%" is the number 30. ``onoff`` is a switch.
+# ``saved`` is what goes out for the value in the fields.
 # ``match``: an edit can take the shape of its picture, "" or the choice that says so. ``free``: any text will do,
 # ``own(text)``: this one will. ``locked``: the model leaves no choice.
-Setting = namedtuple("Setting", "port label options low high time whole onoff saved match free own locked",
-                     defaults=(None, None, None, False, False, False, None, None, False, None, False))
+Setting = namedtuple("Setting", "port label options low high time whole percent onoff saved match free own locked",
+                     defaults=(None, None, None, False, False, False, False, None, None, False, None, False))
 
 
 def _list(values):
@@ -205,6 +205,11 @@ def _chat_settings(model, row):
 
 _PIECE = [Setting("start", "start (sec)", low=0, time=True), Setting("length", "length (sec)", low=0, time=True)]
 _SIDES = [Setting("width", "width (px)", low=1, whole=True), Setting("height", "height (px)", low=1, whole=True)]
+_SPOT = [Setting("x", "Left to right (%)", low=0, high=100, percent=True),
+         Setting("y", "Top to bottom (%)", low=0, high=100, percent=True)]
+_PLACED = [Setting("scale", "Size (%)", low=1, high=400, percent=True), *_SPOT, Setting("start", "Start (s)", low=0, time=True)]
+# Of the steps without a model. The others cut a piece.
+_LOCAL = {"resize": _SIDES, "overlayvideo": _PLACED, "lettering": _SPOT, "vlettering": _SPOT}
 
 
 class SettingKit(object):
@@ -227,7 +232,7 @@ class SettingKit(object):
     def settings(self, fields):
         """The plain ones that the model has beside these ``fields``. One can change which choices another has."""
         if not self._kind:
-            return _SIDES if self._node.type == "resize" else _PIECE
+            return _LOCAL.get(self._node.type, _PIECE)
         if self._kind == "chat":
             return _chat_settings(model_of(self._node), self._row)
         if self._kind == "audio":

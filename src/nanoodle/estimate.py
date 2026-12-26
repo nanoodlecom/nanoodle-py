@@ -337,14 +337,13 @@ class _Wiring(object):
     def node(self, node_id):
         return self._by_id.get(node_id) if isinstance(node_id, Hashable) else None
 
-    def wire(self, node, port):
-        """(the step, its port) behind the first wire into this port, or None without a wire. Without the step, None
-        stands in its place."""
+    def wires(self, node, port):
+        """(the step, its port) behind every wire into this port. None stands for a step that is not there."""
         for link in self.into(node):
             if _to(link)[1] == port:
-                found, source = self.source(node, port), link.get("from") or {}
-                return found and _as_step(found), js_string(source.get("port"))
-        return None
+                source = link.get("from") or {}
+                found = self.node(source.get("node"))
+                yield found and _as_step(found), js_string(source.get("port"))
 
     def before(self, node, *ports):
         """The step behind the first of these ports that has a wire, or None."""

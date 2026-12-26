@@ -36,9 +36,10 @@ _CLOCK = re.compile(r" ?([0-9]{1,2})(?::([0-5][0-9])| ?m(?:in[a-z]*)?\.? ?([0-9]
 _NUMBER = re.compile(r"[0-9]+(?:[.,][0-9]+)*")
 
 
-def number_in(text, time=False):
+def number_in(text, time=False, percent=False):
     """The one number in a text: "8", "8 seconds", "about 8s", ".5". With ``time``, minutes count too ("1:30", "2 min").
-    None when there is none, more than one, or one of something else: "3 shots" is no length."""
+    None when there is none, more than one, or one of something else: "3 shots" is no length. "30%" counts with
+    ``percent`` only."""
     text = text.lower()
     clock = _CLOCK.fullmatch(text) if time else None
     if clock:
@@ -53,10 +54,12 @@ def number_in(text, time=False):
     head = re.sub(r"(^|[^\w.,])[.,]\Z", r"\1", before, flags=re.A)
     whole = re.fullmatch("[0-9]{1,3}(?:,[0-9]{3})+", digits)
     x = js_number("." + digits if head != before else digits.replace(",", "") if whole else digits.replace(",", ".", 1))
-    if not math.isfinite(x) or re.match(" ?%", rest):
+    if not math.isfinite(x):
         return None
     if re.search(r"(?:^|[^\w.])[-−–]\Z", head, re.A):
         x = -x
+    if re.match(" ?%", rest):
+        return x if percent else None
     unit = re.match(" ?-?([a-zà-ÿ秒分]+)", rest) if time else None
     unit = unit[1] if unit else "s"
     if re.fullmatch("s|se[ckg].*|秒.*", unit):
@@ -365,7 +368,7 @@ def fill_wired_settings(ntype, saved, texts, kit):
             if value is None and (setting.free or (setting.own and setting.own(text))):
                 value = text
         elif text:
-            value = number_in(text, setting.time)
+            value = number_in(text, setting.time, setting.percent)
             if value is not None:
                 value = _within_limits(value, setting)
         if value is None:

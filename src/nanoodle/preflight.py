@@ -38,6 +38,7 @@ from .qr_code import or_plain, own_sides
 from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
                            portrait_room, sound_too_long)
 from .run_only_if import opens_run_if
+from .setting_ports import is_setting_port
 from .speech_parts import texts_to_speak
 from .steps import model_of, text_field, until
 from .transport import check_api_key, check_base_url
@@ -96,7 +97,8 @@ _CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsy
                                         "vedit"),
                               "refaudio": ("tvideo", "ivideo", "vedit"),
                               "presenter_audio": ("tvideo", "vedit"), "guest_audio": ("tvideo", "vedit")},
-                  "vupload": {"video": ("trimvideo", "extractaudio", "vframes", "vlettering"), "vid": ("game",)},
+                  "vupload": {"video": ("trimvideo", "overlayvideo", "extractaudio", "vframes", "vlettering"),
+                              "top": ("overlayvideo",), "vid": ("game",)},
                   "mupload": {"mesh": ("game", "build3d")}}
 
 
@@ -239,10 +241,11 @@ class Plan(NamedTuple):
 
 
 def _brought_fields(node, links, text_of):
-    """What these wires are sure to put into the fields of a step."""
+    """What these wires are sure to put into the fields of a step. The settings that planned_settings reads are not among
+    them."""
     brought = {}
     for port in dict.fromkeys(link.to_port for link in links):
-        text = brought_to(port, links, text_of)
+        text = UNKNOWN if is_setting_port(node.type, port) else brought_to(port, links, text_of)
         if text is not UNKNOWN:
             brought[port] = stored_field(node, port) if text is None else wired_field(node, port, text)
     return brought
@@ -431,7 +434,7 @@ def check_steps(planner, steps):
         with blamed(node):
             planner.settle(node)
     for node in steps:
-        picture = (known_picture(node.id, planner.settled, wires, partial(_held_media, graph, wires))
+        picture = (known_picture(node.id, planner.settled, wires, partial(_held_media, graph, wires), planner.catalog)
                    if node.type in ("mask", "qr") else None)
         with blamed(node):
             step = planner.step(node)
@@ -482,9 +485,9 @@ def _svg_from(graph, wires, source):
     return "result" if makes else None
 
 
-def check_programs(steps, catalog):
-    """Refuse the run when a step that will run lacks a program."""
-    checked = set()
+def check_programs(steps, catalog, deadline, cancel):
+    """Refuse the run when a step that will run lacks a program. ``deadline`` and ``cancel`` as for check_films."""
+    checked, stopped = set(), until(deadline, cancel)[0]
     for step in steps:
         node = step.node
         shrinks = ("ffmpeg",) if step.held else ()
@@ -494,7 +497,7 @@ def check_programs(steps, catalog):
                 continue
             checked.add(tool)
             try:
-                check_tool(tool)
+                check_tool(tool, display_name(node), stopped)
             except NanoodleError as error:
                 error = or_plain(error) if node.type == "qr" and not own_sides(node.fields, step.ports) else error
                 raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)), code=error.code,

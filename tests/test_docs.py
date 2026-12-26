@@ -267,8 +267,10 @@ class StepTypesTest(DocsTest):
                     self.assertEqual([(i["field"], i["kind"], bool(i.get("optional"))) for i in node["inputs"]],
                                      [(field, what, optional) for field, _, what, optional, _ in iodef.INPUT_SPECS[kind]])
                 self.assertEqual([(s["field"], s["kind"], s.get("default"), s.get("options"), s.get("min"), s.get("max"),
-                                   tuple(s["when"]) if "when" in s else None) for s in node["settings"]],
-                                 [(field, what, default, options, *map((more[0] if more else {}).get, ("min", "max", "when")))
+                                   tuple(s["when"]) if "when" in s else None, s.get("always"), s.get("onlySet"),
+                                   tuple(s["unlessSet"]) if "unlessSet" in s else None) for s in node["settings"]],
+                                 [(field, what, default, options, *map((more[0] if more else {}).get, (
+                                     "min", "max", "when", "always", "only_set", "unless_set")))
                                   for field, _, what, default, options, *more in iodef.SETTING_SPECS.get(kind, ())])
 
     def test_the_example_of_a_new_step_type_is_complete(self):

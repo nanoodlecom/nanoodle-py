@@ -93,10 +93,13 @@ INPUT_SPECS = {
 }
 
 # SETTING_SPECS (play.html 3234-3310) — per-node knobs that are not IO shape:
-# field, label, kind, default, options, and where needed {"min", "max", "open", "when"}.
+# field, label, kind, default, options, and where needed {"min", "max", "open", "when"}. ``always``: with a wire into this
+# port it counts whatever ``when`` says. ``only_set``: listed only when the workflow holds a value. ``unless_set``: not
+# listed when each of those fields holds one or is wired.
 _OPEN = {"open": True}
 _LAYER = {"when": ("layout", "layer")}
 _KEEP_SOUND = {"when": ("keepSound", True)}
+_BACKING = {"when": ("backing", "color")}
 _ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4"]
 _SIZES = ["1024x1024", "1024x1536", "1536x1024", "auto"]   # play.html SIZES verbatim
 _FONTS = ["rounded", "varsity", "slab", "serif", "script", "western", "blackletter", "retro"]
@@ -262,10 +265,13 @@ SETTING_SPECS = {
             ["bottom right", "bottom left", "top right", "top left", "center"])],
     "lettering": [("font", "Font", "select", "rounded", _FONTS),
                   ("finish", "Finish", "select", "patch", ["patch", "thread", "inlay"]),
+                  # The middle of the words. Out of range is moved into it, so there are no limits to refuse by. A
+                  # see-through picture is cut to its words.
+                  ("x", "Left to right (%)", "number", "50", None, {**_BACKING, "always": "background"}),
+                  ("y", "Top to bottom (%)", "number", "50", None, {**_BACKING, "always": "background"}),
                   ("color", "Letter color (when no material is wired)", "color", "#efe6d2", None),
                   ("backing", "Background (when none is wired)", "select", "color", ["color", "transparent"]),
-                  ("backgroundColor", "Background color (when no background is wired)", "color", "#27456b", None,
-                   {"when": ("backing", "color")}),
+                  ("backgroundColor", "Background color (when no background is wired)", "color", "#27456b", None, _BACKING),
                   ("shape", "Shape (when a background is wired)", "select", "square", ["background", "square"])],
     # People may write a finish as they read it, such as "Candy cane". Others are refused before the run (vlettering.py).
     "vlettering": [("finish", "Finish", "select", "patch",
@@ -273,10 +279,12 @@ SETTING_SPECS = {
                      "stardust", "aurora", "cloud", "snow", "koi", "petals", "train", "candycane", "swings", "tiles",
                      "chrome", "gold", "glitch"], _OPEN),
                    ("font", "Font", "select", "", _FONTS),
-                   ("place", "Place", "select", "middle", ["top", "middle", "bottom"]),
+                   ("place", "Place", "select", "middle", ["top", "middle", "bottom"], {"unless_set": ("y",)}),
                    ("ending", "At the end", "select", "leave", ["leave", "stay", "loop"]),
                    ("size", "Letter size", "select", "medium", ["large", "medium", "small"]),
                    ("start", "Start", "select", "arrive", ["arrive", "there"]),
+                   ("x", "Left to right (%)", "number", "50", None),
+                   ("y", "Top to bottom (%)", "number", None, None),     # takes over from the place
                    ("aspect", "Shape", "select", "", ["16:9", "9:16", "1:1", "4:5"]),
                    ("duration", "Length (s, when no video is wired)", "number", None, None),
                    ("color", "Letter color (cloth finishes, when no material is wired)", "color", "#efe6d2", None),
@@ -303,6 +311,16 @@ SETTING_SPECS = {
     "trimvideo": [("start", "Start (s)", "number", "0", None),
                   ("length", "Length (s)", "number", None, None),
                   ("size", "Size", "select", "send", ["send", "keep", "1920", "1280", "854", "640"])],
+    # An exact position takes over from the place. Out of range is moved into it, so there are no limits to refuse by.
+    "overlayvideo": [("place", "Place", "select", "bottom right",
+                      ["top left", "top", "top right", "left", "middle", "right", "bottom left", "bottom", "bottom right"],
+                      {"unless_set": ("x", "y")}),
+                     ("x", "Left to right (%)", "number", None, None, {"only_set": True}),
+                     ("y", "Top to bottom (%)", "number", None, None, {"only_set": True}),
+                     ("scale", "Size (%)", "number", "30", None),
+                     ("start", "Start (s)", "number", "0", None),
+                     ("ending", "When it ends", "select", "stay", ["stay", "loop", "leave"]),
+                     ("sound", "Sound", "select", "below", ["below", "top", "both"])],
     "trim": [("start", "Start (s)", "number", "0", None),
              ("length", "Length (s)", "number", "30", None)],
     "extractaudio": [("start", "Start (s)", "number", "0", None),
@@ -317,9 +335,13 @@ def _mix_settings(port):
             ("start" + n, "Start %s (s)" % (n or 1), "number", "0", None, {"when": ("mode", "together")})]
 
 
-def _field_default(node, field, spec_default):
+def _is_set(node, field):
     v = node.fields.get(field)
-    return spec_default if v is None or js_string(v) == "" else v
+    return v is not None and js_string(v) != ""
+
+
+def _field_default(node, field, spec_default):
+    return node.fields[field] if _is_set(node, field) else spec_default
 
 
 # A renamed label that callers may still use as an input key.
@@ -567,7 +589,13 @@ def derive_settings(graph):
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream
             limits = extra[0] if extra else {}
-            smin = limits.get("min")
+            others = limits.get("unless_set")
+            if (limits.get("only_set") and not _is_set(node, field)) or (
+                    others and all(_is_set(node, other) or wires.fed(node.id, other) for other in others)):
+                continue
+            smin, when = limits.get("min"), limits.get("when")
+            if when and "always" in limits and wires.fed(node.id, limits["always"]):
+                when = None
             if node.type == "vframes" and field == "frames":
                 # Shape-affecting: never offer a count below the highest wired frame.
                 smin = wired_frames_floor(wires, node.id)
@@ -578,7 +606,7 @@ def derive_settings(graph):
             out.append(SettingSpec("%s.%s" % (node.id, field), node.id, field, kind, label,
                                    default=_field_default(node, field, default),
                                    options=options, node_name=name, min=smin, max=limits.get("max"),
-                                   open=limits.get("open", False), locked=locked, when=limits.get("when")))
+                                   open=limits.get("open", False), locked=locked, when=when))
         if node.type == "image" and node.fields.get("model") == "custom-civitai":
             out.append(SettingSpec("%s.customCivitaiAir" % node.id, node.id, "customCivitaiAir",
                                    "text", "CivitAI model", default=node.fields.get("customCivitaiAir") or "",

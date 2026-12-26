@@ -12,7 +12,7 @@ from .errors import NanoodleError
 from .fields import is_blank, is_scalar, strict_json
 from .http_pool import origin_of
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, split_song, video_sound
-from .long_recording import limits_matter, transcribe_in_parts
+from .long_recording import limits_matter, sound_type, transcribe_in_parts
 from .media import (MAKE_SMALLER, MEDIA_INLINE_MAX, as_url, is_data_url, is_page_type, make_data_url, media_type,
                     parse_data_url)
 from .model_settings import audio_settings, track_modes
@@ -225,10 +225,8 @@ def run_videosound(engine, node, inp, on_cost):
 
 def _sound_file(engine, source):
     """(media type, bytes) of the sound to upload."""
-    if is_data_url(source):
-        return parse_data_url(source)
-    mime, data = engine.read_media(source, most=_RECORDING_MAX_BYTES)
-    return mime or "audio/mpeg", data
+    mime, data = parse_data_url(source) if is_data_url(source) else engine.read_media(source, most=_RECORDING_MAX_BYTES)
+    return sound_type(data, mime), data
 
 
 def _transcription(engine, node, on_cost, params, source, as_link):

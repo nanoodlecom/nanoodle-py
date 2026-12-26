@@ -6,7 +6,8 @@ import unittest
 
 from nanoodle import wav
 from nanoodle.fitted_sound import Sound, share_room
-from nanoodle.sound_files import _mp3_of, join_sounds, stated_seconds
+from nanoodle.sound_files import join_sounds, mp3_frames
+from nanoodle.sound_length import stated_seconds
 
 
 def mp3(count, tag=None):
@@ -57,7 +58,7 @@ class SoundFilesTest(unittest.TestCase):
         parts = mp3(30, ENCODER), mp3(20), mp3(50, b"Xing\0\0\0\0")
         data, mime = join_sounds([(part, "audio/mpeg") for part in parts], {})
         self.assertEqual(mime, "audio/mpeg")
-        self.assertEqual(len(_mp3_of(data).frames), 100)
+        self.assertEqual(len(mp3_frames(data)[1]), 100)
         self.assertAlmostEqual(stated_seconds(data), 100 * FRAME)
         self.assertEqual(struct.unpack_from(">4sIII", data, 21), (b"Info", 7, 100, len(data)))
         places = data[37:137]

@@ -96,8 +96,8 @@ def _find_samples(data):
         elif name == b"data":
             if kind is None or not channels or not rate:
                 return None
-            # A header may claim more than the file holds.
-            return (*kind, channels, rate, memoryview(data)[body:body + size])
+            # A header may claim more than the file holds, and one that was streamed says 0.
+            return (*kind, channels, rate, memoryview(data)[body:body + size if size else None])
         at = body + size + size % 2
     return None
 

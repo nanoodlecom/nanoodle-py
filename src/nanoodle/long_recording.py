@@ -17,7 +17,7 @@ from .fields import number_of, round_half_up
 from .local_media import _ffmpeg, _write_bytes, sound_seconds, work_folder
 from .media import TRANSCRIBE_MAX_BYTES, is_data_url, media_bytes, sniff_mime
 from .paid_parts import MOST_PARTS
-from .sound_files import stated_seconds
+from .sound_length import heard_seconds, stated_seconds
 from .steps import as_dict
 from .wav import SPEECH_RATE
 
@@ -41,6 +41,13 @@ def kind_of(mime):
     """What kind of sound file a media type names, as the catalog spells it, or ""."""
     found = re.search("wav|mpeg|mp3|ogg|opus|flac|webm|aac|m4a|mp4", mime or "")
     return _KINDS.get(found[0], found[0].upper()) if found else ""
+
+
+def sound_type(data, mime=""):
+    """The media type of a sound to send: the one it comes with, or else what its first bytes show. "" when neither
+    tells."""
+    both = (mime, sniff_mime(data))
+    return next(filter(kind_of, both), None) or next((one for one in both if re.match("(?:audio|video)/.", one or "")), "")
 
 
 def _longest(row):
@@ -122,7 +129,8 @@ class _Decoded:
             raise error if error.code != "media-failed" else NanoodleError(
                 "Couldn’t read this sound. Use an MP3 or WAV file.", code="media-failed") from None
         self._path = path + ".raw"
-        self.seconds = os.path.getsize(self._path) / 2 / SPEECH_RATE
+        # Without the silence that fills the last packet.
+        self.seconds = min(os.path.getsize(self._path) / 2 / SPEECH_RATE, heard_seconds(data))
 
     def read(self, first, count):
         with open(self._path, "rb") as f:
@@ -179,7 +187,7 @@ def transcribe_in_parts(engine, node, data, mime, url, row, fields, ask):
     model, ra = fields["model"], engine.program_limits()
     measured = len(data) > TRANSCRIBE_MAX_BYTES or (len(data) > _MEASURED_BYTES and _longest(row) < math.inf)
     seconds = sound_seconds(data, url, ra) if measured else None
-    if not goes_in_parts(model, row, mime if kind_of(mime) else sniff_mime(data), len(data), seconds):
+    if not goes_in_parts(model, row, mime, len(data), seconds):
         return None
     with work_folder() as folder:
         sound = _open_recording(data, url, folder, ra)

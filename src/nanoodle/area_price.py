@@ -69,7 +69,7 @@ def block_price(model, rows, fields, size):
         if target is None:
             own, area = _key(row, chosen), pixels
             if area is not None and own is row.get("scale"):
-                area *= upscale_factor(_dict(model.get("supported_parameters")), fields) ** 2
+                area *= upscale_factor(model, fields) ** 2
             return usd(_first(own, row.get("source")), area)
         full, scaled = usd(row.get("target"), target * unit), usd(row.get("scale"), target * unit)
         # A target of exactly 1, 2, 3 or 4 times the picture bills as that scale.

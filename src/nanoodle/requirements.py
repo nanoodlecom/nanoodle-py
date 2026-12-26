@@ -36,6 +36,7 @@ from .models import AUDIO_LYRICS_MODEL_RE, IMG_INPUT_ROLES, MESH_MODE_MODELS, PR
 from .open_options import check_each_option
 from .public_link import input_media
 from .qr_code import check_qr_picture, check_sides, own_sides, qr_contents
+from .saved_drawing import check_drawing
 from .sound_files import least_sound
 from .sound_limit import check_held_length
 from .speech_parts import check_speech_texts, texts_to_speak
@@ -62,6 +63,7 @@ _MEDIA = {
     "vedit": (("video", "no video input"),),
     "vframes": (("video", "no video input"),),
     "trimvideo": (("video", "no video input"),),
+    "overlayvideo": (("video", "Connect the video below."), ("top", "Connect the video on top.")),
     "extractaudio": (("video", "no video input"),),
     "soundtrack": (("video", "no video input"), ("audio", "no audio input")),
     "trim": (("audio", "no audio input"),),
@@ -257,7 +259,7 @@ def _missing_media(node, ports, wired_fields, catalog, blank):
         return None if clips >= 2 else "wire at least two clips to combine"
     if ntype == "composite":
         pictures = sum(1 for p in ports if EDIT_IMG_RE.match(p))
-        return None if pictures >= 2 else "composite: wire at least two images"
+        return None if pictures >= 2 else "Connect at least two pictures."
     if ntype == "mixaudio":
         from .audio_mix import NO_SOUND
         return None if any(SOUND_PORT_RE.match(p) for p in ports) else NO_SOUND
@@ -474,6 +476,9 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
                           for field in ("prompt", "system"))
         check_known_request(held("document"), prompt,
                             [system, *(held(port).partition(",")[2] for port in ("audio", "video"))])
+    if node.type == "overlayvideo" and "start" not in wired_fields:
+        from .video_overlay import check_overlay_start
+        check_overlay_start(node.fields.get("start"), held("video"))
     if "model" not in wired_fields:
         check_held_length(node, media, catalog)
         if node.type == "transcribe":
@@ -521,6 +526,8 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
             and not re.match(r"\s*(?:<|data:|https?:)", js_string(saved), re.I)):
         raise NanoodleError("the saved game is neither a page nor a link to one — choose the .html file again",
                             code="invalid-input")
+    if node.type == "draw2d" and is_data_url(media.get("drawing")):
+        check_drawing(media["drawing"])
     if node.type == "model3d" and "model" not in wired_fields:
         _check_model3d(node, ports, wired_fields, catalog, blank)
     if node.type == "transcribe":
@@ -571,10 +578,11 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
             raise NanoodleError("nothing to judge — wire text or an image into Decide", code="missing-input")
 
 
-H264, CHROMIUM = "h264", "chromium"
+H264, CHROMIUM, SANDBOX = "h264", "chromium", "chromium with its sandbox"
 _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("ffmpeg",),
           "vframes": ("ffmpeg", "ffprobe"), "trimvideo": ("ffmpeg", "ffprobe", H264),
-          "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,), "draw2d": (CHROMIUM,), "build3d": (CHROMIUM,)}
+          "overlayvideo": ("ffmpeg", "ffprobe", H264), "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,),
+          "draw2d": (SANDBOX,), "build3d": (SANDBOX,)}
 # type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.
 _ONE_PICTURE = re.compile(r"^image$")
 _DRAWS = {"resize": _ONE_PICTURE, "mask": _ONE_PICTURE, "qr": _ONE_PICTURE,
@@ -582,7 +590,7 @@ _DRAWS = {"resize": _ONE_PICTURE, "mask": _ONE_PICTURE, "qr": _ONE_PICTURE,
           "depthshift": re.compile(r"^(?:image|depth)$"), "decide": IMG_PORT_RE}
 # The picture ports of the other steps at the provider. They draw an SVG that they have as a file, and send a
 # link on.
-_SENDS = re.compile(r"^(?:image|img|ref)[0-9]*\Z|^(?:endframe|keyframe|reference|(?:presenter|guest)_image)\Z")
+_SENDS = re.compile(r"^(?:image|img|ref|keyframe|middle)[0-9]*\Z|^(?:endframe|look|reference|(?:presenter|guest)_image)\Z")
 # type -> the fields that can hold a picture instead of the port.
 _PICTURE_FIELDS = {"inpaint": ("image", "mask"), "model3d": ("image",)}
 
@@ -622,7 +630,7 @@ def _own_tools(node, ports, wired_fields, sound, catalog):
         drawn = ("look" not in wired_fields and fields.get("look") != "plain") or own_sides(fields, ports)
         return (CHROMIUM,) if drawn else ()
     if node.type == "game":
-        return (CHROMIUM, *(("ffmpeg", "ffprobe") if any(VID_PORT_RE.match(port) for port in ports) else ()))
+        return (SANDBOX, *(("ffmpeg", "ffprobe") if any(VID_PORT_RE.match(port) for port in ports) else ()))
     if node.type == "upload":       # a Texture maker recipe has to be drawn
         return (CHROMIUM,) if "image" not in wired_fields and isinstance(fields.get("image"), dict) else ()
     if node.type == "decide":       # pictures are made smaller for the decision model
@@ -630,18 +638,24 @@ def _own_tools(node, ports, wired_fields, sound, catalog):
     return _TOOLS.get(node.type, ())
 
 
-def check_tool(tool):
-    """Raise when a program is not installed, or cannot do what is asked of it."""
-    if tool == CHROMIUM:
+def check_tool(tool, step, stopped):
+    """Raise when a program is not installed, or cannot do what is asked of it. ``step`` is the name of the step that needs
+    it. Nothing is said when ``stopped()`` came first."""
+    if tool in (CHROMIUM, SANDBOX):
         from .chromium import require_browser   # inspection never imports Playwright
         require_browser()
-        return
+        if tool == CHROMIUM:
+            return
     from .local_media import h264_args, require_tool    # only local steps load the ffmpeg code
-    if tool != H264:
+    if tool not in (H264, SANDBOX):
         require_tool(tool)
         return
     try:
-        h264_args()
+        if tool == H264:
+            h264_args()
+        else:
+            from .sealed_browser import check_start
+            check_start(step, stopped)
     except NanoodleError as error:
         if error.code == "missing-tool":
             raise

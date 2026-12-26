@@ -103,11 +103,11 @@ def transcript_text(answer, output, none=None):
         elif lines and all(math.isfinite(line["start"]) for line in lines):
             return (_subtitles if output == "srt" else _with_times)(lines), None
     text = _words_of(answer)
-    if text is None:
-        text = none
-    if text is None:
+    if text is None and none is None:
         raise NanoodleError("no transcription in response", code="empty-result")
-    return text, None if output == "text" else "speakers" if by_speaker else "times"
+    if text is None or output == "text":
+        return none if text is None else text, None
+    return text, "speakers" if by_speaker else "times"
 
 
 def _speakers_by_part(parts, output):

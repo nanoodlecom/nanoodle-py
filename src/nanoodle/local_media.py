@@ -27,6 +27,7 @@ from .fields import is_blank, number_of, round_half_up
 from .graph import MAX_FRAMES
 from .media import as_url, ext_for_mime, make_data_url, media_bytes, sniff_mime
 from .pictures import DepthShift, resize_crop_image, resize_plan   # noqa: F401 - resizing kept its old address
+from .sound_length import stated_seconds
 from .unset import js_parse_float, js_string
 
 
@@ -451,23 +452,27 @@ def trim_audio_to_wav(url, start, length, sound=wav.SPEECH_RATE, fetcher=None, w
     return make_data_url(cut, "audio/wav")
 
 
-def _seconds_of(path, run_args):
-    """How long a file says it is. None without ffprobe, and for one that does not say."""
+def _probed(path, run_args):
+    """What ffprobe says about a file: (its seconds, how long after the picture its sound begins). (None, 0) without
+    ffprobe, and for a file that does not say."""
     try:
-        said = _ffprobe(["-show_entries", "format=duration"], path, **run_args)
+        said = _ffprobe(["-select_streams", "a:0", "-show_entries", "format=duration,start_time:stream=start_time"], path,
+                        **run_args)
     except NanoodleError as error:
         if error.code not in ("missing-tool", "media-failed"):
             raise
-        return None
-    return number_of(said.get("format", {}).get("duration"))
+        return None, 0
+    file, sound = said.get("format", {}), next(iter(said.get("streams") or ()), {})
+    begins, file_begins = number_of(sound.get("start_time")), number_of(file.get("start_time"))
+    return number_of(file.get("duration")), 0 if None in (begins, file_begins) else max(0, begins - file_begins)
 
 
 def sound_seconds(data, url, run_args):
     """The length of a sound, None when nothing here can tell."""
-    seconds = wav.seconds_of(data)
+    seconds = stated_seconds(data)
     if seconds is None:
         with work_folder() as folder:
-            seconds = _seconds_of(_write_bytes(folder, "sound", data, url), run_args)
+            seconds, _late = _probed(_write_bytes(folder, "sound", data, url), run_args)
     return seconds
 
 
@@ -475,11 +480,14 @@ def _cut_with_ffmpeg(data, url, start, length, sound, default, ra, on_reduced):
     with work_folder() as folder:
         path = _write_bytes(folder, "sound", data, url)
         # When nothing says how long it is, ffmpeg still cuts what there is.
-        start, seconds = wav.piece(start, length, _seconds_of(path, ra), default)
-        out, early = os.path.join(folder, "piece.wav"), min(start, _RUN_UP)
+        whole, late = _probed(path, ra)
+        stated = stated_seconds(data, only_sound=True)
+        start, seconds = wav.piece(start, length, whole if stated is None else stated, default)
+        # A place in the sound, which can begin later than the picture.
+        out, place, early = os.path.join(folder, "piece.wav"), start + late, min(start, _RUN_UP)
 
         def write(*quality):
-            _ffmpeg([*seek_to(start - early), "-i", path, "-ss", "%.6f" % early,
+            _ffmpeg([*seek_to(place - early), "-i", path, "-ss", "%.6f" % early,
                      *(["-t", str(seconds)] if seconds is not None else []),
                      "-vn", *quality, "-c:a", "pcm_s16le", "-f", "wav", out], timeout=_CUT_S, **ra)
 
@@ -564,8 +572,9 @@ def _probe_clip(path, ra):
     does not say) and how far apart the pictures are. ``even``: they are all that far apart, for sure.
     ``begins``: seconds from the start of the file to the first picture. ``colors``: how they are stored, None
     for what the file does not name. A browser then takes it as ``usual``, which goes by the height it is
-    stored with. ``mono``: has its first sound one channel? ``clear``: None when no part of a picture can be
-    see-through, else what ffmpeg needs before the file to read those parts."""
+    stored with, but not for VP9. ``sound_begins``: the same as ``begins`` for its first sound, None without one.
+    ``mono``: has that one channel? ``clear``: None when no part of a picture can be see-through, else what ffmpeg
+    needs before the file to read those parts."""
     result = _ffprobe([
         # Before 5.1 "stream_side_data=rotation" is an error.
         "-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height,sample_aspect_ratio,color_space,"
@@ -588,20 +597,24 @@ def _probe_clip(path, ra):
         width, height = height, width
     n, d = pair(v.get("avg_frame_rate"), "/") or (30, 1)
     stated, file = number_of(v.get("duration")) or 0, result.get("format", {})
-    begins, file_begins = number_of(v.get("start_time")), number_of(file.get("start_time"))
+    sound = next((s for s in streams if s.get("codec_type") == "audio"), None)
+
+    def begins(stream):
+        first, file_first = number_of(stream.get("start_time")), number_of(file.get("start_time"))
+        return None if None in (first, file_first) else first - file_first
 
     def named(key):
         return None if v.get(key) in (None, "", "unknown", "reserved", "gbr") else v[key]
-    sound = next((s for s in streams if s.get("codec_type") == "audio"), None)
     # The readers that ffmpeg takes for VP8 and VP9 leave the see-through parts out.
     says = any(name.lower() == "alpha_mode" and value == "1" for name, value in v.get("tags", {}).items())
     reader = _CLEAR_READERS.get(v.get("codec_name")) if says else None
 
     return dict(width=width, height=height, frame=d / n,
                 duration=stated or number_of(file.get("duration")) or 0,
-                begins=0 if None in (begins, file_begins) else begins - file_begins,
-                colors=dict(usual="smpte170m" if v["height"] < 720 else "bt709", matrix=named("color_space"),
-                            primaries=named("color_primaries"), transfer=named("color_transfer")),
+                begins=begins(v) or 0, sound_begins=begins(sound or {}),
+                colors=dict(usual="smpte170m" if v["height"] < 720 or v.get("codec_name") == "vp9" else "bt709",
+                            matrix=named("color_space"), primaries=named("color_primaries"),
+                            transfer=named("color_transfer")),
                 # Matroska can state one rate for uneven pictures. It never states the length of a stream.
                 even=stated > 0 and v.get("avg_frame_rate") == v.get("r_frame_rate"),
                 audio=sound is not None, mono=sound is not None and sound.get("channels") == 1,
@@ -719,6 +732,14 @@ def _is_webm(path):
         return f.read(4) == b"\x1a\x45\xdf\xa3"
 
 
+def no_clear_reader(error):
+    """The error to give when ffmpeg failed because it lacks the reader for see-through parts that _probe_clip names,
+    else ``error`` itself."""
+    found = re.search("unknown decoder '([^']+)'", str(error), re.I)
+    return NanoodleError("this ffmpeg cannot read the see-through parts of the clip. Install an ffmpeg build with %s."
+                         % found[1], code="missing-tool") if found else error
+
+
 def _frames_in_range(ticks, tick, count, stride, gap, start, end, from_end):
     """Picture numbers in port order: every ``stride``th, or at least ``gap`` seconds apart."""
     times = [(at - ticks[0]) * tick for at in ticks]
@@ -767,10 +788,7 @@ def _save_frames(path, folder, clip, count, numbers, ra):
         try:
             paths = save(".png", square, ["-pix_fmt", "rgba"])
         except NanoodleError as error:
-            if not re.search("unknown decoder", str(error), re.I):
-                raise
-            raise NanoodleError("this ffmpeg cannot read the see-through parts of the clip. Install an ffmpeg build "
-                                "with %s." % clear[1], code="missing-tool") from error
+            raise no_clear_reader(error) from None
         frames = _clear_stills(paths, _MOST_CLEAR / count, ra)
     saved = dict(zip(wanted, frames))
     return [saved[number] for number in numbers]
@@ -973,7 +991,7 @@ def _join_graph(clips, size, dedup, closing=""):
                 raise _failed("clip has no readable duration")
             if c["audio"]:
                 trim = f"atrim=start={skip:.6f}," if skip else ""
-                # ffmpeg takes 3 dB off one channel that becomes two. A browser does not.
+                # One channel goes to both sides as loud as it is. By itself ffmpeg takes 3 dB off.
                 stereo = "pan=stereo|c0=c0|c1=c0" if c["mono"] else "aformat=channel_layouts=stereo"
                 src = f"[{i}:a:0]{trim}asetpts=PTS-STARTPTS,aresample=48000,{stereo},apad"
             else:

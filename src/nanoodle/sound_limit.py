@@ -10,7 +10,7 @@ from .fitted_sound import sent_sounds
 from .linked_sound import linked_seconds
 from .local_media import sound_seconds
 from .media import as_url, is_data_url, media_bytes
-from .sound_files import held_seconds, stated_seconds
+from .sound_length import held_seconds
 from .steps import as_dict, model_of
 from .unset import js_string, js_truthy
 
@@ -80,8 +80,7 @@ def check_sound_length(engine, node, inp):
     for url in sounds:
         try:
             if is_data_url(url):
-                data = media_bytes(url)
-                seconds = stated_seconds(data) or sound_seconds(data, url, engine.program_limits())
+                seconds = sound_seconds(media_bytes(url), url, engine.program_limits())
             else:
                 seconds = linked_seconds(engine, url, "")
         except NanoodleError:

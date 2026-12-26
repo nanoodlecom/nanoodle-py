@@ -336,7 +336,7 @@ def composite_images(urls, layout="over", gap=0, background="transparent", place
     """Several pictures in one PNG, in order. ``place``: scale, x and y in percent for ``layer``."""
     from PIL import Image
     if len(urls) < 2:
-        raise NanoodleError("composite: wire at least two images", code="missing-input")
+        raise NanoodleError("Connect at least two pictures.", code="missing-input")
     if layout == "layer":
         return _png_url(_layered(urls, background, place, fetcher, cancel_check=cancel_check, deadline=deadline))
     images, pixels, limit = [], 0, MAX_SIDE * MAX_SIDE
