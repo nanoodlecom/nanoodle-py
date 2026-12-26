@@ -763,8 +763,9 @@ class Engine(object):
             raise NanoodleError("API key rejected (HTTP %d) — check your NanoGPT key / NANOGPT_API_KEY" % status,
                                 code="auth", status=status)
         # Some models report an empty balance with another status. A server error
-        # must say so in full: "load balancer" is not a balance.
-        if status == 402 or (_FUNDS_RE if status < 500 else _FUNDS_ON_5XX_RE).search(body):
+        # must say so in full: "load balancer" is not a balance. Nor does the field that states the balance say so.
+        if status == 402 or (_FUNDS_RE if status < 500 else _FUNDS_ON_5XX_RE).search(
+                body.replace('"remainingBalance"', "")):
             raise NanoodleError("out of balance — this run needs more credit. "
                                 "Top up at nano-gpt.com, then run again.", code="funds", status=status)
         # The reason in full: how to go on can stand at its end. Anything else may be a whole page.

@@ -103,6 +103,8 @@
 - A wired number of pictures outside 1 to 48 is refused by `vframes` with `invalid-setting`, like a saved one. It used to be moved into those limits.
 
 ### Fixed
+- A file whose base64 text cannot be read is an error. An input step used to save it as an empty file.
+- An error answer that states your balance and says something else is no longer reported as "out of balance".
 - **A link to a file of your NanoGPT account that a custom endpoint returns is never opened with your key**, also when it goes through an Image, Audio, Video or 3D input. 0.10.1 opened it there.
 - **A playlist (HLS, DASH or ffconcat) in place of a video, sound or picture is refused with `media-failed`** before ffmpeg sees it, in every local media step. ffmpeg opens the files and addresses that such a list names, also on the local network. A file that calls itself AviSynth is no longer handed to ffmpeg under that name, because it is a script.
 - `trim` and `extractaudio` leave the samples of a 16-bit WAV as they are. Each pass used to make them a trace quieter.
@@ -229,7 +231,7 @@ Running
 - Clean voice no longer measures its source. Without a stated length its estimate is for 60 seconds.
 - A wired number that cannot be read is an error with the code `invalid-setting`. It used to be left out.
 - A wire that brings nothing leaves the setting stored under it, read as if there were no wire. An empty system message then has its usual default.
-- Text that is neither a link nor a file is refused with the code `invalid-input` when it arrives at an input for media.
+- Text that is neither a link nor a file is refused with the code `invalid-input` when it arrives at an input for media. So is text that only starts like a link, such as `http://`.
 - A list of pictures can be wired to any picture input. Edit sends them all, other steps use the first.
 - Only the main output decides whether a paid step worked. A companion file or one of several pictures that cannot be fetched is left out, with an entry in `result.notices` that has the code `download` and the link in `url`. When the chosen picture is lost, the first that arrived takes its place. The link of a lost main output is in `url` of its entry in `result.errors`. These links may be signed, so no message shows them.
 - The time limit of a paid request covers its whole answer, not each part of it.
