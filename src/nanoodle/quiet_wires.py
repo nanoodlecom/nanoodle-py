@@ -42,5 +42,5 @@ def without_quiet_wires(node, supplied, source_of):
         if node.type == "decide" and link.to_port == "text":
             return False
         typed = None if field is None else node.fields.get(field)
-        return field is None or not isinstance(typed, str) or is_blank(typed)
+        return field is None or not (field in node.typed or (isinstance(typed, str) and not is_blank(typed)))
     return [link for link in supplied if speaks(link)]

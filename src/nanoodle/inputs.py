@@ -195,6 +195,7 @@ def tidy_fields(node, wires):
     object where text belongs is refused, or counts as not set under a wire. The stored
     value is what is left when such a wire brings nothing.
     """
+    node.typed = frozenset(field for field, value in node.fields.items() if isinstance(value, str) and not is_blank(value))
     wired = {link.to_port for link in wires.inbound(node.id) if is_field_wire(node, link)}
     for field, value in list(node.fields.items()):
         kind, words = _FIELD_KINDS.get((node.type, field)), _FIELD_WORDS.get((node.type, field))

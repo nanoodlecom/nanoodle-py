@@ -74,6 +74,10 @@
 - A wired number of pictures outside 1 to 48 is refused by `vframes` with `invalid-setting`, like a saved one. It used to be moved into those limits.
 
 ### Fixed
+- **A step with `onError: "skip"` that notices the end of the run before the run itself does is no longer skipped.** A run that was out of time could then look as if it had worked.
+- **The answer of a branching Decide that has no text to pass on leaves a saved number and a saved `timeoutMs` alone**, as it leaves a saved text. The step used to fail, because `yes` is no number.
+- A path that is wired into the URL of a custom endpoint keeps a `;` at its end. A URL without a host no longer changes the wired mode.
+- A locked and empty input step whose `optional` comes on a wire that only the run can tell is no longer refused before the run.
 - A file whose base64 text cannot be read is an error. An input step used to save it as an empty file.
 - An error answer that states your balance and says something else is no longer reported as "out of balance".
 - **A link to a file of your NanoGPT account that a custom endpoint returns is never opened with your key**, also when it goes through an Image, Audio, Video or 3D input. 0.10.1 opened it there.

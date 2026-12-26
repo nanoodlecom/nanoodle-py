@@ -219,13 +219,14 @@ UNSUPPORTED_TYPES = tuple(t for t, s in NODE_TYPES.items() if s.get("unsupported
 
 
 class Node(object):
-    __slots__ = ("id", "type", "fields", "name")
+    __slots__ = ("id", "type", "fields", "name", "typed")
 
     def __init__(self, id, type, fields, name=None):
         self.id = id
         self.type = type
         self.fields = fields
         self.name = name
+        self.typed = frozenset()        # the fields that held text before a run read them (inputs.tidy_fields)
 
     def spec(self):
         return NODE_TYPES.get(self.type, {})
