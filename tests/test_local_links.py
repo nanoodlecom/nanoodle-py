@@ -59,6 +59,8 @@ def transcribe(**fields):
 NODES = json.loads(Path(__file__).parents[1].joinpath("conformance", "nodes.json").read_text("utf-8"))["nodes"]
 # A program that is there and is no Chromium.
 NO_CHROMIUM = {"NANOODLE_CHROME": shutil.which("false") or ""}
+# A step whose program is missing stops before it looks at its files.
+needs_ffmpeg = unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are not on PATH")
 LOOK = {"id": "v", "type": "vision", "fields": {"model": "m"}}
 RESIZE = {"id": "r", "type": "resize", "fields": {"width": "10"}}
 
@@ -150,6 +152,7 @@ class PaidStepTest(unittest.TestCase):
         self.assertEqual(run.error.result.errors[0]["url"], link)
         self.assertNotIn("secret", str(run.error))
 
+    @needs_ffmpeg
     @mock.patch.dict(os.environ, NO_CHROMIUM)
     @mock.patch("nanoodle.chromium.require_browser", mock.Mock())
     def test_a_file_is_read_as_what_its_port_takes(self):
@@ -222,6 +225,7 @@ class EndpointTest(unittest.TestCase):
     def test_no_local_step_opens_it_either(self):
         self.assertEqual(Run([endpoint("a"), RESIZE, LOOK], [("a.image", "r.image"), ("r.image", "v.image")]), STOPPED)
 
+    @needs_ffmpeg
     @mock.patch.dict(os.environ, NO_CHROMIUM)
     @mock.patch("nanoodle.chromium.require_browser", mock.Mock())
     def test_every_port_that_takes_a_file_checks_who_wrote_the_link(self):

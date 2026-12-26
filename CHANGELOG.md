@@ -26,7 +26,7 @@
 - A saved setting of these steps below a wire that brings nothing is read as it is without the wire, so `Empty` counts as `empty`.
 - Odd values in a list of models, such as a default that is a number, no longer end a run with an error of the language.
 
-## 0.11.0 (2026-12-25)
+## 0.11.0 (2026-12-26)
 
 ### New
 - **The Lettering step runs.** `lettering` cuts words from cloth or from a wired picture and sews them onto cloth or another picture. It is free and local, and needs the extra `render3d` and Chromium like `render3d`. Its pictures are the editor's, because the editor's own module draws them.
