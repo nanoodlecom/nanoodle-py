@@ -1,6 +1,6 @@
 """Settings that used to get lost between the graph and the request: the language of speech, the
 frame rate of a video and the shape of a picture. And an avatar's sound, which used to be cut.
-Twin of nanoodle-js tests/dropped-settings.test.mjs."""
+Twin of nanoodle-js tests/dropped-settings.test.mjs. The kit has many more cases of these settings."""
 
 import io
 import math
@@ -38,8 +38,10 @@ class SpeechTest(unittest.TestCase):
         self.assertEqual(self.speak(" French ", listed), ("French", []))
         for none in ("", "  ", None, 7, "Auto", "auto", "AUTO"):
             self.assertEqual(self.speak(none, listed), (None, []), none)
-        for row in ({"default": ""}, {"values": [], "default": ""}, None):
+        for row in ({"default": ""}, {"values": [], "default": ""}):
             self.assertEqual(self.speak("French", row), (None, []), row)
+        sent, (notice,) = self.speak("French", None)
+        self.assertEqual((sent, notice["code"]), (None, "setting-dropped"))
 
     def test_the_language_that_the_editor_filled_in_by_itself_never_goes_out(self):
         sent, (notice,) = self.speak("ar", self.HEYGEN)
@@ -59,7 +61,7 @@ class SpeechTest(unittest.TestCase):
             self.assertEqual((sent, [n["code"] for n in notices]), (None, ["setting-dropped"]), picked)
         # The mark does not send what the model does not list, or what needs no sending.
         sent, (notice,) = self.speak("xx", self.HEYGEN, languagePicked="xx")
-        self.assertIn("does not list it", notice["message"])
+        self.assertIn('"xx" is not offered by m', notice["message"])
         self.assertIsNone(sent)
         for none in ("", "auto"):
             self.assertEqual(self.speak(none, self.HEYGEN, languagePicked=none), (None, []), none)
@@ -99,53 +101,61 @@ class WiredLanguageTest(MockedTest):
 
 class FrameRateTest(unittest.TestCase):
     def rate(self, kind, listed, fps, options=None):
-        """The frame rate keys of the request."""
+        """(the frame rate keys of the request, the number of warnings)."""
         catalog = listed is not None and {"video": [{"id": "m", "supported_parameters": {"parameters": listed}}]}
         inp = {"tvideo": {}, "ivideo": {"image": LINK}, "vedit": {"video": "https://cdn.example/v.mp4"},
                "lipsync": {"image": LINK, "audio": "https://cdn.example/a.mp3"}}[kind]
-        (body,), _notices, error = send(kind, {"fps": fps, "modelOpts": options}, inp, catalog or None)
+        (body,), notices, error = send(kind, {"fps": fps, "modelOpts": options}, inp, catalog or None)
         self.assertIsNone(error)
-        return {key: body[key] for key in ("fps", "frames_per_second", "num_frames") if key in body}
+        dropped = [notice for notice in notices if notice["code"] == "setting-dropped"]
+        return {key: body[key] for key in ("fps", "frames_per_second", "num_frames") if key in body}, len(dropped)
 
     def test_every_video_step_sends_it_under_the_name_the_model_lists(self):
         for kind in ("tvideo", "ivideo", "vedit", "lipsync"):
             with self.subTest(kind):
-                self.assertEqual(self.rate(kind, {"fps": {}}, "50"), {"fps": "50"})
-                self.assertEqual(self.rate(kind, {"frames_per_second": {}, "num_frames": {}}, 60), {"frames_per_second": 60})
-                for listed in ({"duration": {}}, None):
-                    self.assertEqual(self.rate(kind, listed, "50"), {})
+                offer = {"options": [24, 50, 60], "default": 24}
+                self.assertEqual(self.rate(kind, {"fps": offer}, "50"), ({"fps": "50"}, 0))
+                self.assertEqual(self.rate(kind, {"frames_per_second": offer, "num_frames": {}}, 60), ({"frames_per_second": 60}, 0))
+                self.assertEqual(self.rate(kind, {"fps": offer}, "120"), ({"fps": "24"}, 1), "not offered")
+                self.assertEqual(self.rate(kind, {"duration": {}}, "50"), ({}, 0), "the model has no such setting")
+                self.assertEqual(self.rate(kind, None, "50"), ({}, 1), "nothing says that it has one")
 
-    def test_model_options_win_and_an_empty_one_is_not_filled_in(self):
-        self.assertEqual(self.rate("tvideo", {"fps": {}}, "50", {"fps": 24, "num_frames": 81}), {"fps": 24, "num_frames": 81})
+    def test_the_steps_own_wins_over_model_options_and_an_empty_one_is_the_default(self):
+        listed, options = {"fps": {"default": 24}}, {"fps": 24, "num_frames": 81}
+        self.assertEqual(self.rate("tvideo", listed, "50", options), ({"fps": "50", "num_frames": 81}, 1))
         for empty in ("", "0", 0, None, False):
-            self.assertEqual(self.rate("tvideo", {"fps": {"default": 24}}, empty), {}, empty)
+            self.assertEqual(self.rate("tvideo", listed, empty), ({"fps": 24}, 0), empty)
+            self.assertEqual(self.rate("tvideo", listed, empty, {"fps": 60}), ({"fps": 60}, 0), empty)
 
 
 class ShapeTest(unittest.TestCase):
     def shape(self, kind, params, **fields):
+        """(the shape that goes out or None, the number of warnings)."""
         catalog = params and {"image": [{"id": fields.get("model", "m"), "supported_parameters": params}]}
         inp = {} if kind == "image" else {"image": LINK} if kind == "edit" else {"image": opaque(), "mask": opaque()}
-        bodies, _notices, error = send(kind, {"aspect": "9:16", **fields}, inp, catalog)
+        bodies, notices, error = send(kind, {"aspect": "9:16", **fields}, inp, catalog)
         self.assertIsNone(error)
-        return bodies[0].get("aspect_ratio")
+        self.assertLessEqual({notice["code"] for notice in notices}, {"setting-dropped"})
+        return bodies[0].get("aspect_ratio"), len(notices)
 
     def test_it_goes_to_a_model_that_lists_sizes_and_ratios(self):
         tiers = {"resolutions": ["1k", "2k"], "aspect_ratio": ["1:1", "9:16"]}
         for kind in ("image", "edit", "inpaint"):
             with self.subTest(kind):
-                self.assertEqual(self.shape(kind, tiers), "9:16")
-                self.assertEqual(self.shape(kind, tiers, modelOpts={"aspect_ratio": "1:1"}), "1:1", "modelOpts wins")
-                self.assertEqual(self.shape(kind, tiers, modelOpts={"aspect_ratio": " "}), "9:16", "a blank one does not")
-                self.assertIsNone(self.shape(kind, tiers, aspect=""), "nothing chosen")
-                self.assertIsNone(self.shape(kind, None), "no catalog")
+                self.assertEqual(self.shape(kind, tiers), ("9:16", 0))
+                self.assertEqual(self.shape(kind, tiers, modelOpts={"aspect_ratio": "1:1"}), ("9:16", 1), "the step's own wins")
+                self.assertEqual(self.shape(kind, tiers, modelOpts={"aspect_ratio": " "}), ("9:16", 0), "a blank copy")
+                self.assertEqual(self.shape(kind, tiers, aspect="", modelOpts={"aspect_ratio": "9:16"}), ("9:16", 0), "only a copy")
+                self.assertEqual(self.shape(kind, tiers, aspect=""), ("1:1", 0), "nothing chosen")
+                self.assertEqual(self.shape(kind, None), (None, 1), "no catalog")
         for params in ({"resolutions": ["1:1", "9:16"], "aspect_ratio": ["", "9:16", "1:1"]}, {"aspect_ratio": ["9:16"]},
                        {"aspect_ratio": {"min": 0.4, "max": 2.5}}):
-            self.assertIsNone(self.shape("image", params), params)
+            self.assertEqual(self.shape("image", params), (None, 0), params)
 
     def test_the_one_model_that_needs_no_catalog(self):
         fibo = "bria/fibo-generate-1.5/text-to-image"
-        self.assertEqual(self.shape("image", None, model=fibo, aspect=""), "1:1")
-        self.assertEqual(self.shape("image", None, model=fibo, modelOpts={"aspect_ratio": "4:5"}), "4:5")
+        self.assertEqual(self.shape("image", None, model=fibo, aspect=""), ("1:1", 0))
+        self.assertEqual(self.shape("image", None, model=fibo, modelOpts={"aspect_ratio": "4:5"}), ("9:16", 1))
 
 
 def opaque():

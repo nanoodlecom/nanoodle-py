@@ -43,7 +43,7 @@ PIX = {"currency": "USD", "raw": {
 
 def _usd(pricing, fields, ctx=None):
     params = (ctx or {}).get("params") or {"duration": DUR}
-    return video_unit_usd(pricing, video_price_fields(params, fields), 0, False, None, ctx)
+    return video_unit_usd(pricing, video_price_fields(params, fields), ctx)
 
 
 class AudioSwitchTest(unittest.TestCase):
@@ -126,6 +126,40 @@ class OtherEstimateTest(unittest.TestCase):
         ]}, catalogs)
         self.assertGreater(pick.usd, 0)
         self.assertAlmostEqual(pick.usd, yes.usd * 2)
+
+    def test_a_decide_model_is_found_under_decision_and_a_retired_one_as_its_successor(self):
+        catalogs = {"decision": [{"id": "perplexity/pplx-decider-v1.2", "pricing": {"prompt": 0.04, "completion": 0}}],
+                    "chat": [{"id": "perplexity/pplx-decider-v1.2", "pricing": {"prompt": 5, "completion": 0}}]}
+        for ntype in ("decide", "decide-branch"):
+            est = estimate_graph_cost({"nodes": [
+                {"id": "d", "type": ntype, "fields": {"model": "perplexity/pplx-decider-v1.1-27b", "mode": "yesno"}},
+            ]}, catalogs)
+            self.assertEqual([(i["model"], i["kind"], i["basis"]) for i in est.items],
+                             [("perplexity/pplx-decider-v1.2", "decision", "catalog")])
+            self.assertTrue(0 < est.usd < 0.001, est.usd)
+
+    def test_fields_that_are_no_object_hold_nothing(self):
+        nodes = [{"id": "a", "type": ntype, "fields": fields} for ntype in ("text", "llm") for fields in ("x", 7, ["model"], None)]
+        for node in nodes:
+            with self.subTest(node=node):
+                self.assertEqual(estimate_graph_cost({"nodes": [node]}, {"chat": []}).usd, 0)
+
+    def test_text_has_the_length_that_the_provider_counts(self):
+        catalogs = {"chat": [{"id": "m", "pricing": {"prompt": 1, "completion": 0}}]}
+        emoji, letters = (estimate_graph_cost({"nodes": [
+            {"id": "n", "type": "llm", "fields": {"model": "m", "prompt": text * 4000}}]}, catalogs) for text in ("\U0001f600", "ab"))
+        self.assertAlmostEqual(emoji.usd, letters.usd)
+
+    def test_a_sound_or_a_clip_wired_into_an_llm_is_a_guess(self):
+        catalogs = {"chat": [{"id": "m", "pricing": {"prompt": 1, "completion": 1, "video": 5}}]}
+        for port, unpriced in (("audio", 1), ("video", 1), ("prompt", 0)):
+            graph = {"nodes": [{"id": "f", "type": "text", "fields": {}},
+                               {"id": "n", "type": "llm", "fields": {"model": "m", "prompt": "p"}}],
+                     "links": [{"from": {"node": "f", "port": "text"}, "to": {"node": "n", "port": port}}]}
+            self.assertEqual(estimate_graph_cost(graph, catalogs, strict=True).unpriced, unpriced, port)
+            if unpriced:
+                self.assertIn("a sound or a clip is billed by its length, which is not known",
+                              estimate_graph_cost(graph, catalogs).items[0]["guesses"])
 
     def test_image_is_exact_and_bool_is_not_a_price(self):
         catalogs = {"image": [{"id": "img", "pricing": {"per_image": {"1024x1024": 0.04}},

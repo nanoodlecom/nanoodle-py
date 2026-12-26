@@ -2,6 +2,7 @@
 skipped failures, time limits, cancellation, order, codes, events and an honest cost."""
 
 import json
+import queue
 import threading
 import time
 import unittest
@@ -95,8 +96,27 @@ class PreflightTest(RunCase):
             with self.subTest(ntype=ntype):
                 self.refuse("missing-input", text, [step("b", ntype, model="m", prompt="p", q="q")])
 
+    def test_a_prompt_of_spaces(self):
+        """The step says so itself, after what else it misses. In the other executors too."""
+        for ntype, text in (("llm", "no prompt"), ("image", "no prompt"), ("tvideo", "no prompt"),
+                            ("music", "describe the track"), ("tts", "something to say")):
+            with self.subTest(ntype=ntype):
+                self.refuse("missing-input", text, [step("b", ntype, model="m", prompt=" \n")])
+        self.refuse("no-model", "pick a model first (node c)",
+                    [step("c", "image", model="", prompt="p"), step("b", "image", model="m", prompt=" ")])
+
     def test_choice_without_options(self):
-        self.refuse("missing-input", "no options", [step("c", "choice", options=" \n")])
+        for fields in ({}, {"onError": "skip"}):      # nobody can pick, so no step before it is paid for
+            self.refuse("missing-input", "Choice", [step("c", "choice", options=" \n", **fields)])
+
+    def test_a_wired_time_limit_of_a_film_is_read_when_its_turn_comes(self):
+        """The check before a run looks at the words and settings that a Text step brings, not at this."""
+        wf = Workflow.from_dict({"nodes": [step("t", "text", text="16:9"), step("x", "vlettering", text="Hi")],
+                                 "links": [link("t", "text", "x", "timeoutMs")]})
+        with mock.patch("nanoodle.preflight.check_tool"), self.assertRaises(RunError) as ctx:
+            wf.run()
+        nodes = ctx.exception.result.nodes
+        self.assertEqual((nodes["t"].status, nodes["x"].code), ("done", "invalid-timeout"))
 
     def test_decide_without_enough_to_decide(self):
         self.refuse("missing-input", "at least two labels",
@@ -249,6 +269,20 @@ class LimitsTest(RunCase):
                 self.assertEqual({n.code for n in error.result.nodes.values()}, {"timeout"})
                 self.assertIn("run timed out after 0.1s", str(error))
 
+    def test_a_step_that_notices_the_end_of_the_run_first_is_not_skipped(self):
+        cancel = threading.Event()
+
+        def answer(_prompt):
+            time.sleep(0.15)
+            cancel.set()
+            return chat(status=400)
+        self.http.answer = answer
+        for code, limit in (("timeout", {"timeout": 0.1}), ("cancelled", {"cancel": cancel})):
+            with self.subTest(code), mock.patch("nanoodle.scheduler.GraphRun._wait_seconds", return_value=None):
+                error = self.fail_graph([llm("a", onError="skip"), step("t", "text", text="done")], **limit)
+                self.assertEqual((error.code, error.result.nodes["a"].status), (code, "error"))
+            cancel.clear()
+
     def test_no_limit_and_no_work(self):
         self.assertEqual(self.run_graph([llm("a", prompt="x", timeoutMs=0)], timeout_ms=0)["a"], "x")
         self.http.bodies.clear()
@@ -368,6 +402,11 @@ class ValuesTest(RunCase):
                 self.run_graph([llm("a", temperature=stored)])
                 self.assertEqual(self.http.bodies[0]["temperature"], sent)
 
+    def test_a_stored_setting_goes_out_as_it_is_written(self):
+        self.http.answer = lambda _prompt: HttpResponse(400, {}, b"stop here")
+        self.fail_graph([step("i", "image", model="m", prompt="p", size=" 1k ")])
+        self.assertEqual(self.http.bodies[0]["size"], " 1k ", "only the link of a file is trimmed")
+
     def test_a_wired_number_that_cannot_be_read_is_an_error(self):
         nodes, links = [step("t", "text", text="abc"), llm("a")], [link("t", "text", "a", "temperature")]
         error = self.fail_graph(nodes, links)
@@ -473,9 +512,9 @@ class ViewsTest(RunCase):
         catalog = {"model3d": [{"id": "m", "modalities": ["image"], "supported_parameters": params}]}
         nodes = [step(p, "upload", image=IMG) for p in ports] + [
             step("m", "model3d", model="m", modelOpts={"image_url": "https://x/old.png"})]
-        with self.assertRaises(RunError), warnings.catch_warnings():
-            warnings.simplefilter("ignore")   # it says which views were not sent
-            self.workflow(nodes, [link(p, "image", "m", p) for p in ports], catalog=catalog).run()
+        workflow = self.workflow(nodes, [link(p, "image", "m", p) for p in ports], catalog=catalog)
+        with self.assertRaises(RunError, msg="refused at the provider"):
+            workflow.run()
         return self.http.bodies[-1]
 
     def test_views(self):
@@ -484,10 +523,9 @@ class ViewsTest(RunCase):
         self.assertEqual(body["images"], [IMG, IMG])
         self.assertNotIn("image_url", body)
         self.assertNotIn("imageDataUrl", body)
-        self.assertEqual(len(self.run_views(listed, ["image", "image2", "image3"])["images"]), 2)
-        body = self.run_views({}, ["image", "image2", "image3"])
-        self.assertNotIn("images", body)
-        self.assertEqual(body["imageDataUrl"], IMG)
+        for params, message in ((listed, "takes at most 2 pictures"), ({}, "takes one picture, and 3 are wired")):
+            with self.assertRaisesRegex(NanoodleError, message):
+                self.run_views(params, ["image", "image2", "image3"])
 
     def test_views_need_the_first_one(self):
         with self.assertRaisesRegex(NanoodleError, "missing required input: Image"):
@@ -568,6 +606,20 @@ class StoppedRunTest(RunCase):
         self.assertAlmostEqual(result.cost_usd, 0.5)
         self.assertEqual(result["a"], "late")
         self.assertNotIn("pending", {run.status for run in result.nodes.values()})
+
+    def test_an_interrupt_that_the_queue_hides_is_still_one(self):
+        class Interrupted(queue.Queue):
+            def get(self, block=True, timeout=None):
+                if threading.current_thread() is not threading.main_thread():
+                    return super().get(block, timeout)
+                with self.not_empty:
+                    self.mutex.release()        # as Ctrl-C leaves it when a wait has just ended
+                    raise KeyboardInterrupt
+        wf = Workflow({"nodes": [{"id": "a", "type": "llm", "fields": {"model": "m", "prompt": "hi"}}], "links": []},
+                      api_key="test-key", http=lambda *a, **k: chat())
+        with mock.patch("nanoodle.scheduler.queue.Queue", Interrupted), self.assertRaises(KeyboardInterrupt) as ctx:
+            wf.run()
+        self.assertEqual(list(ctx.exception.result.nodes), ["a"])
 
 
 class ScarceThreadsTest(RunCase):
@@ -683,6 +735,10 @@ class HostileAnswerTest(RunCase):
             error = self.fail_graph([step("d", "decide", model="m", question="ok?", mode=mode)])
             self.assertEqual(error.code, "empty-result")
 
+    def test_json_text_spells_numbers_as_javascript_does(self):
+        self.assertEqual(json_text([1.0, 0.000004, 1e-7, 1e21, 0.1, True, float("nan")]),
+                         "[1,0.000004,1e-7,1e+21,0.1,true,null]")
+
     def test_half_a_character_goes_on_to_an_endpoint(self):
         self.assertEqual(json_text({"a": "\ud83d é"}), '{"a":"\\ud83d é"}')
         sent = []
@@ -762,6 +818,17 @@ class LostFileTest(RunCase):
         self.assertTrue(ctx.exception.result.errors[0]["url"].endswith("/api/images/content?id=p0&sig=secret"))
         self.assertIn("id p0", str(ctx.exception))
         self.assertNotIn("secret", str(ctx.exception))
+
+    def test_a_link_of_the_provider_that_a_wire_brings_and_that_is_gone(self):
+        nodes = [step("t", "text", text="https://nano-gpt.com/api/images/content?id=p0&sig=secret"),
+                 step("v", "vision", model="m", q="what?")]
+        with self.assertRaises(RunError) as ctx:
+            self.run_step(nodes, {}, "id=p0", [link("t", "text", "v", "image")])
+        (error,) = ctx.exception.result.errors
+        self.assertEqual((error["code"], error["node_id"]), ("download", "v"))
+        self.assertTrue(error["url"].endswith("/api/images/content?id=p0&sig=secret"))
+        self.assertIn("id p0", error["message"])
+        self.assertNotIn("secret", error["message"])
 
 
 class ListOfPicturesTest(RunCase):

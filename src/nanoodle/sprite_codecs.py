@@ -5,6 +5,7 @@ import struct
 import zlib
 
 from .errors import NanoodleError
+from .media import is_avif
 from .sprite_orientation import orient_image
 
 _PNG = b"\x89PNG\r\n\x1a\n"
@@ -106,7 +107,7 @@ def _rgba_row(row, width, depth, mode, palette, transparent):
         alpha = bytes(0 if samples[i:i + pixel_size] == transparent else 255
                       for i in range(0, len(samples), pixel_size))
     if depth == 16:
-        samples = bytes((s[0] + 128) // 257 for s in struct.iter_unpack(">H", row))
+        samples = row[::2]      # like browsers, only the high byte
     elif depth < 8:
         samples = bytes(s * (255 // ((1 << depth) - 1)) for s in samples)
     if mode == 6:
@@ -287,14 +288,6 @@ def decode_image(raw):
     if raw[:2] == b"BM" or raw[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00"):
         from .sprite_bmp import decode_bmp, decode_ico
         return decode_bmp(raw) if raw[:2] == b"BM" else decode_ico(raw)
-    if raw[4:8] == b"ftyp":
-        end = int.from_bytes(raw[:4], "big")
-        offset = 8
-        if end == 1:
-            end = int.from_bytes(raw[8:16], "big")
-            offset = 16
-        end = len(raw) if end == 0 else min(end, len(raw))
-        brands = (raw[i:i + 4] for i in range(offset, end - 3, 4) if i != offset + 4)
-        if any(brand in (b"avif", b"avis") for brand in brands):
-            return _decode_pillow(raw, "AVIF")
+    if raw[4:8] == b"ftyp" and is_avif(raw):
+        return _decode_pillow(raw, "AVIF")
     raise NanoodleError("Expected a PNG, JPEG, GIF, WebP, BMP, ICO, CUR or AVIF sprite texture")

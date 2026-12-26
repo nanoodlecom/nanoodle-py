@@ -31,7 +31,7 @@ def _tiff_orientation(tiff):
     return 1
 
 
-def _image_orientation(raw):
+def image_orientation(raw):
     view = memoryview(raw)
     if raw.startswith(b"\xff\xd8"):
         pos = 2
@@ -69,7 +69,7 @@ def _image_orientation(raw):
 
 def orient_image(raw, image):
     """Apply display orientation to the decoded (width, height, RGBA) tuple."""
-    orientation = _image_orientation(raw)
+    orientation = image_orientation(raw)
     if orientation == 1:
         return image
     width, height, rgba = image

@@ -304,15 +304,15 @@ class LlmParseTest(MockedTest):
             {"id": "n1", "type": "llm", "fields": {"model": "m", "prompt": "p"}}]})
         self.assertEqual(wf.run()["LLM"], "")
 
-    def test_show_thinking_wraps_reasoning(self):
+    def test_show_thinking_keeps_the_reasoning_beside_the_answer(self):
         self.mock.script("POST", "/api/v1/chat/completions",
                          chat_response("answer", reasoning="chain of thought"))
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "llm",
              "fields": {"model": "m", "prompt": "p", "showThinking": "true"}}]})
-        out = wf.run()["LLM"]
-        self.assertTrue(out.startswith("```thinking\nchain of thought\n```"))
-        self.assertTrue(out.endswith("answer"))
+        result = wf.run()
+        self.assertEqual(result["LLM"], "answer")
+        self.assertEqual(result.nodes["n1"].out["thinking"], "chain of thought")
 
     def test_show_thinking_off_by_default(self):
         self.mock.script("POST", "/api/v1/chat/completions",
@@ -385,9 +385,8 @@ class FieldOverrideTest(MockedTest):
         req = self.mock.requests_to("/api/v1/audio/speech")[0]
         self.assertEqual(req.json["input"], "read me")
 
-    def test_declared_source_without_a_value_leaves_typed_field(self):
-        # A declared source port can be absent on a particular run. Keep the
-        # typed prompt when chat mode emits no video; use it when video mode does.
+    def test_a_step_wired_to_another_kind_of_output_does_not_run(self):
+        # The mode comes from a wire, so what the endpoint returns is known only in the run.
         video = "https://cdn.example/clip.mp4"
         self.mock.script("POST", "/convert", [
             chat_response("converted"), {"status": 200, "json": {"url": video}},
@@ -403,11 +402,11 @@ class FieldOverrideTest(MockedTest):
             {"from": {"node": "choice", "port": "text"}, "to": {"node": "n1", "port": "mode"}},
             {"from": {"node": "n1", "port": "video"}, "to": {"node": "n2", "port": "prompt"}},
         ]})
-        self.assertEqual(wf.run({"Format": "chat"})["LLM"], "ok")
+        with self.assertRaisesRegex(RunError, "Custom endpoint returned no video"):
+            wf.run({"Format": "chat"})
         self.assertEqual(wf.run({"Format": "video"})["LLM"], "ok")
-        requests = self.mock.requests_to("/api/v1/chat/completions")
-        self.assertEqual([req.json["messages"][-1]["content"] for req in requests],
-                         ["typed prompt", video])
+        request, = self.mock.requests_to("/api/v1/chat/completions")
+        self.assertEqual(request.json["messages"][-1]["content"], video)
 
 
 class MaxTokensDegradeTest(MockedTest):

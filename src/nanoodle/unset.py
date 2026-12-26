@@ -39,6 +39,16 @@ def js_trim(s):
     return s.strip(_JS_SPACE)
 
 
+def folded(name):
+    """How two spellings of a name, an id or a key are compared."""
+    return js_trim(str(name)).lower()
+
+
+def well_formed(s):
+    """``s`` with half surrogate pairs, which have no UTF-8 form, as U+FFFD, and halves that belong together joined."""
+    return s if s.isascii() else s.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def _big(n):
     """A Python int as a float; one too large for a float is infinite, as in JavaScript."""
     try:
@@ -151,6 +161,14 @@ def js_parse_float(v):
     if t.lstrip("+-") == "Infinity":
         return -math.inf if t[0] == "-" else math.inf
     return float(t)
+
+
+def js_truthy(v):
+    """Whether JavaScript reads a JSON value as true: None, False, 0, NaN and blank are false;
+    anything else, an empty dict or list too, is true."""
+    if isinstance(v, (int, float)):
+        return v == v and v != 0
+    return v is not None and v != ""
 
 
 def is_unset(v):

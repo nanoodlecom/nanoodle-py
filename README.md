@@ -115,11 +115,11 @@ nanoodle-py run poster.noodle-graph.json --input "Idea=A ramen shop on a rainy n
 | `--input KEY=VALUE` | Set an input. `KEY=@FILE` reads a file. |
 | `--set KEY=VALUE` | Change a setting, such as `n3.model=flux-pro`. |
 | `--out DIR` | Where files go. Default `./noodle-out`. Nothing is ever overwritten. |
-| `--save-step ID` | Also keep the result of a step in the middle. |
+| `--save-step ID` | Also keep the results of a step in the middle. |
 | `--json` | Print one JSON report. Without `--out` it saves no outputs and gives each file in `url`. |
 | `--env-file FILE` | Read `NANOGPT_API_KEY` from a `.env` file. |
 | `--timeout-ms N` | Stop after this many milliseconds. `--timeout` is in seconds. |
-| `--catalog FILE` | A saved list of models, for better checks. |
+| `--catalog FILE` | A saved list of models, for better checks and for settings that only some models take. |
 
 Exit codes: `0` success, `1` failed, `2` typed wrong, `130` stopped with Ctrl-C. After
 Ctrl-C the report still has every finished output and the ids of accepted jobs, which
@@ -164,10 +164,10 @@ nanoodle-py run film.json --catalog video-models.json --out ./film
 ```
 
 In code, pass `catalog={"video": models["data"]}` to `Workflow.load`, where `models` is
-the parsed file. Lists for chat, image, audio and 3D models
+the parsed file. Lists for chat, image, audio, 3D and decision models
 [work too](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#catalogs).
-The shape of a picture (`aspect`) and the language of speech need the image and the audio
-list in the same way.
+Most settings of pictures and sound, such as `aspect` and the language of speech, need the
+image and the audio list in the same way.
 
 ### Load an editor link
 
@@ -196,25 +196,91 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
-| local media† | resize, vframes, combine, soundtrack, trim, extractaudio |
-| NanoGPT | llm (incl. vision + audio input), image, edit, inpaint*, vision, decide†, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§ |
+| local | text, upload (image/audio/video), mupload (3D asset), choice, join, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local media† | resize, vframes, combine, soundtrack, trim, trimvideo, extractaudio, mixaudio |
+| NanoGPT | llm (incl. picture, sound and video input), image, edit, inpaint*, vision, decide, tvideo, ivideo, model3d‡, vedit, lipsync, music, remix, tts, transcribe, cleanvoice§, game¶, draw2d¶, build3d¶ |
 
-**composite** (several pictures into one) and **depthshift** (a picture with a depth map
-into a moving video) are local too. They need no key.
-
+These are the steps that the editor had on 2026-12-25. Newer ones, such as Compare, Split text and
+Overlay video, are not in this version yet. One more step is not in the editor: **depthshift** makes
+a moving video out of a picture and its depth map. It is local and needs FFmpeg.
 [Every step with its ports, fields and needs](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-format.md#node-types-and-ports).
 
-- † **Local media:** `resize`, `composite`, trimming of PCM WAV and joining of matching
-  MP4 files with `dedup: false` work without FFmpeg. Everything else needs `ffmpeg` and
-  `ffprobe` on your `PATH`.
+- † **FFmpeg:** these steps need `ffmpeg` and `ffprobe` on your `PATH`. Without them only `resize`,
+  trimming of PCM WAV and joining of matching MP4 files with `dedup: false` work.
+- **Chromium:** `render3d`, `lettering`, `vlettering`, most looks of `qr`, the steps marked ¶ and every
+  step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
+- **composite, mask:** `composite` puts several pictures into one. `mask` makes a black and white
+  picture for `inpaint` out of a cutout or by brightness.
 - \* **inpaint:** white in the mask is painted, black is kept.
-- † **decide:** picks a picture, chooses a label, scores, or answers yes or no. With
+- **decide:** picks a picture, chooses a label, scores, or answers yes or no. With
   pictures it needs FFmpeg.
-- ‡ **model3d:** turns a picture or a prompt into a GLB. The output port is `model`.
+- ‡ **model3d:** turns pictures or a prompt into a 3D file, or works on a file you have.
+  The output port is `model`, and models that also give depth, masks, points or a report
+  have [ports for those](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#what-a-3d-job-returns).
 - § **cleanvoice:** needs a public `http(s)` link to the sound or video.
+- ¶ **game, draw2d, build3d:** a chat model writes a browser game, a drawing or a 3D model as code.
+  The step runs it in Chromium and lets the model improve it. [See below](#build-a-game).
 
 Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
+
+### Build a game
+
+The `game` step asks a chat model for a whole browser game. Then it plays the game in
+Chromium, shows the model what went wrong, and applies the repairs. It stops when every
+check holds. One check is a win that the step repeats from its keys on a fresh page.
+
+Save this as `game.json`. **A game costs about 0.10 to 2 USD.**
+
+```json
+{
+  "nodes": [{ "id": "game", "type": "game", "fields": { "model": "google/gemini-4-helium" } }],
+  "links": []
+}
+```
+
+```sh
+nanoodle-py run game.json --input "Game idea=A frog crosses a pond at night" --out ./frog
+```
+
+`frog/Game.html` is the finished game. It is one file that plays in any browser. Beside it
+are pictures of the start, the whole map and every character with its animations. The
+report is in `extraOutputs`, and says on its first line whether the game is finished.
+
+To change a game, wire it into another `game` step, or give a saved one to the same step. The
+prompt then says what to change:
+
+```sh
+nanoodle-py run game.json --input "Game to change=@./frog/Game.html" --input "Game idea=Add a second pond with ice" --out ./frog2
+```
+
+Few models can do this. Those that did it in our test are in `GAME_BUILDERS` in
+[a file of nanoodle-js](https://github.com/nanoodlecom/nanoodle-js/blob/main/src/model-rules.mjs).
+
+Wire 3D models (GLB files) into `mesh`, `mesh2` and so on for a 3D game. It uses their
+animations. Wire videos into `vid1`, `vid2` and so on: behind the title, as a cutscene, or on a
+screen in the game's world. Videos need FFmpeg.
+
+The game is code that a model wrote, so it runs in Chromium's own sandbox and reaches no
+network. Where that sandbox cannot start, as in most containers, the step says so. Set
+`NANOODLE_CHROME_NO_SANDBOX=1` only inside a container that you would throw away.
+
+### Draw a sprite sheet or build a 3D model
+
+`draw2d` and `build3d` ask a chat model for code instead of pixels. The step runs the code
+in Chromium, shows the model its own work, and applies its improvements. Change `game` to
+`build3d` in `game.json` and save it as `knight.json`:
+
+```sh
+nanoodle-py run knight.json --input "3D model=A stout knight. Clips: idle, walk, attack" --out ./knight
+```
+
+- `draw2d` gives a picture with a see-through background, a sprite sheet with every clip,
+  and `layout`, which says where each frame is.
+- `build3d` gives a GLB file with named parts and animations, and pictures of its poses.
+- To change a result, wire it into another step of the same kind. `build3d` also takes any
+  other GLB file, also one with a skeleton, and adds parts and animations to it.
+
+With `google/gemini-4-helium`, one drawing or model cost 0.05 to 0.12 USD in our tests.
 
 ### Render a 3D model locally
 
@@ -229,6 +295,41 @@ python -m playwright install chromium
 
 To use a Chrome or Chromium that you already have, set `NANOODLE_CHROME` to its path and
 skip the second command.
+
+### Draw words and textures locally
+
+All of this is free. `qr` makes a code out of a link or a text, alone or on a picture. With
+`"look": "plain"` it is black and white and needs no other program. The other looks, such as `snow`
+and `marble`, take about half a minute.
+
+An image input can hold a recipe of the editor's Texture maker in place of a file, and draws it
+when it runs. That needs Chromium too.
+
+`lettering` sews words onto cloth. Wire a picture to `material` or `background` to make the
+letters or the ground from it. Save this as `sign.json`:
+
+```json
+{
+  "nodes": [{ "id": "sign", "type": "lettering", "fields": { "text": "Corner Café" } }],
+  "links": []
+}
+```
+
+```sh
+nanoodle-py run sign.json --input Words="Open late" --set sign.finish=thread --out ./sign
+```
+
+`vlettering` makes a film in which the words arrive, move and leave: titles over a clip that you
+wire to `video`, a lyric video for a song wired to `audio`, or a film of the words alone.
+Change `lettering` to `vlettering` in `sign.json` and try
+
+```sh
+nanoodle-py run sign.json --set sign.finish=neon --set sign.duration=3 --out ./sign
+```
+
+Glowing letters take their time to draw: this film about a minute. An empty line starts a new
+page, and `[0:12]` before a line shows it at that moment.
+[All settings](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#video-lettering).
 
 ### Make a sprite animation
 
@@ -278,9 +379,14 @@ wf.run({"Image": "https://example.com/photo.jpg"})     # link
 wf.run({"Image": raw_bytes})                           # bytes
 ```
 
+A saved graph can hold such a link in the `url` of an image, audio or video input. There it has
+to start with `https://`, and it must not lead to your own computer or network.
+
 Files travel inside the request, so they are limited to about 4.4 MB (3.5 MB for
 Transcribe). Larger pictures are compressed, and made smaller only when that is not enough.
-`result.notices` then has both sizes. Other files are refused before paying.
+`result.notices` then has both sizes. Other files are refused before paying. A Trim video step
+makes a video small enough. A public `https` link to a recording goes to Transcribe as a link,
+so it can be longer.
 
 ### Progress and errors
 

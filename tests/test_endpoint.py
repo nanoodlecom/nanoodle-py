@@ -83,8 +83,10 @@ class EndpointRunTest(MockedTest):
         return self.wf_dict(graph).run()
 
     def test_links_belong_to_the_endpoint_and_must_be_http(self):
-        self.assertEqual(self.reply("video", {"status": 200, "json": {"url": "files/v.mp4"}})["Out"].url,
-                         self.mock.base_url + "/files/v.mp4")
+        for link, full in (("files/v.mp4", self.mock.base_url + "/files/v.mp4"),
+                           (" //cdn.example/v.mp4 ", "http://cdn.example/v.mp4"),
+                           ("https://cdn.example/a/../v .mp4", "https://cdn.example/a/../v .mp4")):     # stays as it is
+            self.assertEqual(self.reply("video", {"status": 200, "json": {"url": link}})["Out"].url, full)
         with self.assertRaises(RunError) as ctx:
             self.reply("video", {"status": 200, "json": {"url": "file:///etc/hostname"}})
         self.assertEqual(ctx.exception.result.nodes["n"].code, "download")
@@ -110,12 +112,17 @@ class EndpointRunTest(MockedTest):
     def test_a_wired_path_cannot_move_the_request_to_another_host(self):
         node = Node("e", "endpoint", {"url": "http://127.0.0.1:8787/v1/x", "mode": "chat"})
         for path, url in (("//evil.example/y", "http://127.0.0.1:8787/evil.example/y"),
-                          ("/a/../b#c?d=1", "http://127.0.0.1:8787/b%23c?d=1")):
+                          ("/\\evil.example/y", "http://127.0.0.1:8787/evil.example/y"),
+                          ("/a/../b#c?d=1", "http://127.0.0.1:8787/b%23c?d=1"), ("/post;", "http://127.0.0.1:8787/post;")):
             self.assertEqual(endpoint_resolve_target(node, {"url": path})["url"], url)
 
+    def test_a_path_without_a_host_to_join_leaves_the_wired_mode(self):
+        self.assertEqual(endpoint_resolve_target(Node("e", "endpoint", {"url": "json", "mode": "video:/post"}), {}),
+                         {"url": "json", "mode": "video"})
+
     def test_json_answers_are_written_as_javascript_writes_them(self):
-        for text, out in (('{"data": {"a": 1.0, "b": [], "c": [true, 1e-7]}}',
-                           '{\n  "a": 1,\n  "b": [],\n  "c": [\n    true,\n    1e-7\n  ]\n}'),
+        for text, out in (('{"data": {"a": 1.0, "b": [], "c": [true, 1e-7, null]}}',
+                           '{\n  "a": 1,\n  "b": [],\n  "c": [\n    true,\n    1e-7,\n    null\n  ]\n}'),
                           ('\ufeff{"text": false}', "false"), ('{"data": null}', "")):
             self.assertEqual(self.reply("json", {"status": 200, "body": text})["Out"], out)
 

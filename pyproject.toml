@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nanoodle"
-version = "0.10.1"
+version = "0.11.0"
 description = "Run nanoodle visual AI workflows from Python — local and API executor for saved noodle-graph.json files"
 readme = "README.md"
 license = { text = "MIT" }
@@ -49,7 +49,7 @@ packages = ["nanoodle", "nanoodle.cli", "nanoodle.docs", "nanoodle.conformance"]
 "nanoodle.conformance" = "conformance"
 
 [tool.setuptools.package-data]
-nanoodle = ["py.typed", "render3d_assets/*", "render3d_assets/addons/*/*.js"]
+nanoodle = ["py.typed", "render3d_assets/*", "render3d_assets/addons/*/*.js", "page_assets/**/*"]
 # A path is relative to its folder: this one puts AGENTS.md beside docs, where its links work.
 "nanoodle.docs" = ["*.md", "report.schema.json", "../AGENTS.md"]
 "nanoodle.conformance" = ["README.md", "nodes.json"]

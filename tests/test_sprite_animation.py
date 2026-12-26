@@ -69,6 +69,7 @@ class StackAnimationTest(unittest.TestCase):
         self.assertEqual(settings["frames"].max, 64)
         result = workflow.run()
         out = result.nodes["s"].out
+        self.assertIn('"duration":1,"times":[0,0.25,0.5,0.75]', out["layout"], "numbers as JavaScript writes them")
         layout = json.loads(out["layout"])
         self.assertEqual(
             layout["animation"],

@@ -5,8 +5,10 @@ model it does not list, or where its row says nothing, a request goes out as the
 graph has it. Only what the catalog states about the model changes a request.
 """
 
+import re
+
 from .fields import number_of
-from .unset import js_trim
+from .unset import js_string, js_trim, js_truthy
 
 
 def catalog_item(catalog, kind, model_id):
@@ -23,7 +25,7 @@ def supported(item):
     params = item.get("supported_parameters") if item else None
     if isinstance(params, dict):
         return params
-    return {} if params else None
+    return {} if js_truthy(params) else None
 
 
 def chat_model_can(catalog, model_id, capability):
@@ -42,16 +44,11 @@ def image_limit(item, key):
     return int(limit) if limit and limit >= 1 else 1
 
 
-def lists_aspect_ratio(catalog, model_id):
-    """Whether an image model takes a shape as aspect_ratio beside its size.
-
-    True when its row lists two or more ratios and they are not just its sizes over again:
-    then ``size`` carries the shape already (FIBO Edit 1.5). A blank entry stands for "not set".
-    """
-    params = supported(catalog_item(catalog, "image", model_id)) or {}
-    listed, sizes = params.get("aspect_ratio"), params.get("resolutions")
-    ratios = [ratio for ratio in listed if isinstance(ratio, str) and ratio] if isinstance(listed, list) else []
-    return len(ratios) > 1 and not (isinstance(sizes, list) and all(ratio in sizes for ratio in ratios))
+def takes_no_prompt(catalog, model_id):
+    """Does the catalog say that this image model works from the picture alone, such as one that removes
+    the background?"""
+    rule = (supported(catalog_item(catalog, "image", model_id)) or {}).get("prompt_length")
+    return isinstance(rule, dict) and rule.get("status") == "not_applicable"
 
 
 def video_input_mods(catalog, model_id):
@@ -61,3 +58,56 @@ def video_input_mods(catalog, model_id):
     if isinstance(arch.get("input_modalities"), list):
         return arch["input_modalities"]
     return str(arch["modality"]).split("->")[0].split("+") if arch.get("modality") else None
+
+
+def pricing_advertises_refs(pricing):
+    """True when a video model's prices name reference images, although its parameters may not."""
+    if not pricing:
+        return False
+    if pricing.get("included_reference_images") is not None or pricing.get("extra_reference_image") is not None:
+        return True
+    mm = pricing.get("per_second_by_mode") or pricing.get("per_second_by_mode_and_resolution")
+    return bool(isinstance(mm, dict) and mm.get("reference_to_video") is not None)
+
+
+# ---- 3D models ------------------------------------------------------------------
+
+# Image→3D (Tripo) takes a photo only. Hunyuan Rapid takes text and an optional image.
+MODEL3D_IMAGE_DEFAULT = "tripo3d/v2.5"
+MODEL3D_TEXT_DEFAULT = "wavespeed-ai/hunyuan-3d-v3.1-rapid"
+# (image, text, mesh) of models whose workflows also work without a catalog, which takes precedence.
+_MODEL3D_INPUTS = {
+    "hyper3d/rigging": (True, False, True),
+    "hyper3d/lowpoly": (True, True, True),
+    "tripo3d/segment": (False, False, True),
+    MODEL3D_IMAGE_DEFAULT: (True, False, False),
+    MODEL3D_TEXT_DEFAULT: (True, True, False),
+}
+
+
+def model3d_input_mods(catalog, model_id):
+    """Which of "image", "text" and "mesh" this 3D model takes. An unknown one takes both of the first two,
+    and "mesh" is None when nobody knows: a wired mesh goes out, but none is asked for."""
+    row = catalog_item(catalog, "model3d", model_id) or {}
+    stated = row.get("modalities")
+    if not isinstance(stated, list):
+        arch = row.get("architecture")
+        stated = arch.get("input_modalities") if isinstance(arch, dict) else None
+    # A row that names no kind this package knows says nothing.
+    if isinstance(stated, list) and any(kind in stated for kind in ("image", "text", "3d")):
+        return {"image": "image" in stated, "text": "text" in stated, "mesh": "3d" in stated}
+    image, text, mesh = _MODEL3D_INPUTS.get(js_trim(js_string(model_id or "")), (True, True, None))
+    return {"image": image, "text": text, "mesh": mesh}
+
+
+def model3d_returns(catalog, model_id):
+    """(the kinds of file that a 3D model returns or None when the catalog does not say, the port of its only
+    picture or None). The description names what the pictures show."""
+    row = catalog_item(catalog, "model3d", model_id) or {}
+    arch = row.get("architecture")
+    returns = arch.get("output_modalities") if isinstance(arch, dict) else None
+    if not isinstance(returns, list):
+        return None, None
+    ports = [port for port, words in (("depth", "depth"), ("normals", "normals"), ("mask", "mask|validity"))
+             if re.search(r"\b(?:%s)\b" % words, str(row.get("description") or ""), re.I | re.A)]
+    return returns, ports[0] if "image" in returns and len(ports) == 1 else None

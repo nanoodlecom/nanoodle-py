@@ -9,22 +9,25 @@ http is allowed for localhost, 127.0.0.1, ::1, RFC1918, link-local, and
 they belong in the Authorization field.
 """
 
-import ipaddress
 import json
 import re
-from urllib.parse import quote, unquote, urljoin
 
 from .errors import NanoodleError
-from .fields import indented_json
-from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type
-from .steps import as_dict, first_text
-from .transport import origin_of, same_origin
-from .unset import js_string
+from .fields import indented_json, is_blank
+from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type, sniff_mime
+from .steps import api_message, as_dict, first_text
+from .transport import same_origin
+from .unset import _JS_SPACE, js_string, js_trim
+from .web_address import web_address
 
 ENDPOINT_DEF_URL = "http://127.0.0.1:8787/v1/chat/completions"
 ENDPOINT_MODES = ("chat", "image", "video", "audio", "json")
-_URL_SAFE = "%/?[]@!$&'()*+,;=:-._~|"
 _ENDPOINT_MEDIA_PORTS = ("image", "video", "audio")
+
+
+def _said(value):
+    """A setting or a wired value as a text, without the white space around it."""
+    return js_trim(js_string("" if value is None else value))
 
 
 def endpoint_mode(node):
@@ -42,42 +45,8 @@ def endpoint_out_port(node, *, emitted=None):
     return port, port
 
 
-_LAN = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")))
-_NOT_ALLOWED = "that URL isn’t allowed — "
-
-
-def _ipv4(host):
-    """An IPv4 address in any spelling a browser takes (127.1, 0x7f.0.0.1, 010.0.0.1 is octal),
-    or None when the host is a name. Raises ValueError for a number that is no address."""
-    parts = host.removesuffix(".").split(".")
-    if not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", parts[-1]):
-        return None
-    numbers = []
-    for part in parts:
-        digits = re.fullmatch(r"0x([0-9a-f]*)|(0[0-7]*)|([1-9][0-9]*)", part)
-        if digits is None:
-            raise ValueError(host)
-        base = 16 if digits[1] is not None else 8 if digits[2] else 10
-        numbers.append(int(digits[1] or digits[2] or digits[3] or "0", base))
-    if len(numbers) > 4 or any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
-        raise ValueError(host)
-    return ipaddress.IPv4Address(sum(n << (8 * (3 - i)) for i, n in enumerate(numbers[:-1])) + numbers[-1])
-
-
-def _host(text):
-    """The host as a browser would call it, so that what is checked is what is asked."""
-    if text.startswith("["):
-        return "[%s]" % ipaddress.IPv6Address(text.removeprefix("[").removesuffix("]")).compressed
-    host = unquote(text, errors="strict").lower()
-    if not host or re.search(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]", host):
-        raise ValueError(text)
-    return str(_ipv4(host) or host)
-
-
-def _http_allowed(host):
-    if host in ("localhost", "127.0.0.1", "[::1]") or host.endswith(".local"):
-        return True
-    return re.fullmatch(r"[0-9.]+", host) is not None and any(ipaddress.IPv4Address(host) in lan for lan in _LAN)
+# The networks that a custom endpoint may be in without https, as in the editor. is_local_link knows more of them.
+_LAN = re.compile(r"(?:10|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.[\d.]+\Z")
 
 
 def endpoint_url(url):
@@ -86,28 +55,22 @@ def endpoint_url(url):
     Checking one reading of a URL and connecting by another would let an odd
     spelling reach a host the rules forbid.
     """
-    s = re.sub(r"[\t\r\n]", "", str(url or "")).strip()
-    if not s:
+    if not _said(url or ""):
         raise NanoodleError("URL required — set the custom endpoint URL", code="invalid-setting")
-    allowed = "use http://localhost, 127.0.0.1, a LAN host, or https"
-    m = re.fullmatch(r"(https?):[/\\]*([^/\\?#]*)([^?#]*)(.*)", s, re.I | re.S)
-    try:
-        login, _, address = m[2].rpartition("@") if m else ("", "", "")
-        if login.strip(":"):
-            allowed = "don’t put credentials in the URL; use the Authorization field"
-            raise ValueError(url)
-        host, port = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::([0-9]*))?", address).groups()
-        host = _host(host)
-        if port and int(port) > 65535:
-            raise ValueError(url)
-        if m[1].lower() == "http" and not _http_allowed(host):
-            allowed = ("http is only for localhost, 127.0.0.1, or a LAN host; "
-                       "use https for a public host")
-            raise ValueError(url)
-    except (ValueError, AttributeError):
-        raise NanoodleError(_NOT_ALLOWED + allowed, code="invalid-setting") from None
-    path = (m[3].replace("\\", "/") or "/") + m[4]
-    return "%s://%s%s%s" % (m[1].lower(), host, ":" + port if port else "", quote(path, safe=_URL_SAFE + "#"))
+    address = web_address(_said(url))
+    if address is None:
+        raise _not_allowed("use http://localhost, 127.0.0.1, a LAN host, or https")
+    if address.login:
+        raise _not_allowed("don’t put credentials in the URL; use the Authorization field")
+    host = address.host
+    if address.scheme == "http" and not (host in ("localhost", "127.0.0.1", "[::1]") or host.endswith(".local")
+                                         or _LAN.match(host)):
+        raise _not_allowed("http is only for localhost, 127.0.0.1, or a LAN host; use https for a public host")
+    return address.href
+
+
+def _not_allowed(instead):
+    return NanoodleError("that URL isn’t allowed — " + instead, code="invalid-setting")
 
 
 def endpoint_url_ok(url):
@@ -120,9 +83,9 @@ def endpoint_url_ok(url):
 
 def endpoint_headers(auth):
     headers = {"Content-Type": "application/json"}
-    a = str(auth or "").strip()
+    a = _said(auth or "")
     if a:
-        headers["Authorization"] = a if re.search(r"\s", a) else "Bearer " + a
+        headers["Authorization"] = a if re.search("[%s]" % _JS_SPACE, a) else "Bearer " + a
     return headers
 
 
@@ -135,14 +98,14 @@ def _prompt(node, inp):
         v = inp.get("text")
     else:
         v = fields.get("prompt")
-    return str("" if v is None else v).strip()
+    return _said(v)
 
 
 def _is_path(s):
-    raw = str("" if s is None else s).strip()
+    raw = _said(s)
     if not raw or not raw.startswith("/") or len(raw) < 2:
         return False
-    if re.search(r"[\s\u00b7|\u2022]", raw):
+    if re.search("[%s\u00b7|\u2022]" % _JS_SPACE, raw):
         return False
     if re.match(r"^[a-z][a-z0-9+.-]*://", raw, re.I):
         return False
@@ -151,13 +114,24 @@ def _is_path(s):
 
 def _join_path(base, path):
     """A wired path on the authored host, as a browser reads it: dots are resolved, "#" is no
-    fragment. One slash starts it: after two, a browser would read another host."""
-    path = "/" + str(path or "").strip().lstrip("/")
-    return urljoin(str(base or "").strip(), quote(path, safe=_URL_SAFE))
+    fragment. One slash starts it: after two, a browser would read another host. None without a host."""
+    host = web_address(_said(base))
+    path = re.sub("[\x00-\x1f#]", lambda found: "%%%02X" % ord(found[0]), _said(path).lstrip("/\\"))
+    return host and web_address("/" + path, host).href
+
+
+def _without_note(text):
+    """Without a trailing note, as in "/post (default)". No single pattern for it: one takes ages on many spaces."""
+    text = js_trim(text)
+    if not text.endswith(")"):
+        return text
+    start = text.rfind(")", 0, -1) + 1
+    note = re.search(r"[%s]\(" % _JS_SPACE, text[start:])
+    return js_trim(text[:start + note.start()]) if note else text
 
 
 def _parse_route(s):
-    raw = str("" if s is None else s).strip()
+    raw = _said(s)
     out = {}
     if not raw:
         return out
@@ -171,12 +145,12 @@ def _parse_route(s):
             continue
         after = raw[len(prefix):]
         ch = after[:1]
-        if ch in ("\u00b7", "|", ":", "\u2022", "-") or (ch and ch.isspace()):
+        if ch and ch in "\u00b7|:\u2022-" + _JS_SPACE:
             mode = prefix
-            rest = re.sub(r"^[\s\u00b7|\u2022:\-]+", "", after)
+            rest = after.lstrip("\u00b7|:\u2022-" + _JS_SPACE)
             break
-    rest = re.sub(r"\s+\([^)]*\)\s*$", "", str(rest or "")).strip()
-    m = re.search(r"https?://[^\s)]+", rest, re.I)
+    rest = _without_note(rest)
+    m = re.search("https?://[^%s)]+" % _JS_SPACE, rest, re.I)
     url = m.group(0).rstrip(".,;") if m else ""
     if mode:
         out["mode"] = mode
@@ -190,25 +164,23 @@ def _parse_route(s):
 
 
 def endpoint_resolve_target(node, inp):
-    """Authored URL stays put. A wired url/mode (often a Choice path) rides ``inp``."""
-    inp = inp or {}
+    """Authored URL stays put. A wired url/mode (often a Choice path) rides ``inp``; a blank one brings nothing."""
+    inp = {port: value for port, value in (inp or {}).items() if not is_blank(value)}
     fields = getattr(node, "fields", None) or {}
     has_field = "url" in fields
     field_url = fields.get("url") if has_field else ENDPOINT_DEF_URL
-    url_raw = inp.get("url") if inp.get("url") not in (None, "") else field_url
-    mode_raw = inp.get("mode") if inp.get("mode") not in (None, "") else fields.get("mode")
+    url_raw = inp.get("url", field_url)
+    mode_raw = inp.get("mode", fields.get("mode"))
     parsed_url = _parse_route(url_raw)
     parsed_mode = _parse_route(mode_raw)
     parsed_field = _parse_route(field_url)
     path = parsed_url.get("path") or parsed_mode.get("path")
     if path and not parsed_url.get("url"):
-        base = parsed_field.get("url") or str("" if field_url is None else field_url).strip()
-        if base and not _is_path(base):
-            try:
-                parsed_url = {"mode": parsed_url.get("mode"), "url": _join_path(base, path)}
-            except ValueError:
-                pass
-    url = parsed_url.get("url") or str("" if url_raw is None else url_raw).strip()
+        base = parsed_field.get("url") or _said(field_url)
+        joined = _join_path(base, path)
+        if joined:
+            parsed_url = {"mode": parsed_url.get("mode"), "url": joined}
+    url = parsed_url.get("url") or _said(url_raw)
     if parsed_url.get("url") and parsed_url.get("mode"):
         mode = parsed_url["mode"]
     elif parsed_mode.get("url") and parsed_mode.get("mode"):
@@ -224,8 +196,7 @@ def endpoint_resolve_target(node, inp):
 
 def _model(node):
     fields = getattr(node, "fields", None) or {}
-    m = str(fields.get("model") or "").strip()
-    return m or "local"
+    return _said(fields.get("model") or "") or "local"
 
 
 def _media(v):
@@ -243,7 +214,7 @@ def endpoint_request_body(mode, node, inp, audio_input):
     if mode == "chat":
         prompt = _prompt(node, inp)
         messages = []
-        sys = str(fields.get("system") or "").strip()
+        sys = _said(fields.get("system") or "")
         if sys:
             messages.append({"role": "system", "content": sys})
         image = _media(inp.get("image"))
@@ -313,20 +284,8 @@ def _shape_hint(mode):
     }.get(mode, '{ "text" } or { "data": ... }')
 
 
-def _api_message(body):
-    try:
-        j = json.loads(re.sub(r"^\d{3}:\s*", "", str(body or "")))
-    except ValueError:
-        return None
-    j = as_dict(j)
-    err = j.get("error")
-    msg = first_text(err, as_dict(err).get("message"), j.get("message"), j.get("detail"), j.get("title"))
-    msg = re.sub(r"\s+", " ", str(msg or "")).strip()
-    return msg or None
-
-
 def endpoint_http_error(status, body):
-    extracted = _api_message(body)
+    extracted = api_message(body)
     hint = ""
     if status == 404:
         hint = "check the custom endpoint URL"
@@ -451,20 +410,21 @@ _PARSERS = {"chat": _parse_chat, "image": _parse_image, "video": _parse_video, "
 def endpoint_parse_response(mode, resp, engine, address):
     """The step's output. ``address`` is the endpoint's own, which its relative links belong to."""
     def media(link):
-        try:
-            url = link if is_data_url(link) else urljoin(address, link.strip())
-        except ValueError:
-            url = None
-        if url is None or (not is_data_url(url) and origin_of(url) is None):
-            raise NanoodleError("the endpoint answered with a link that is not http(s)", code="download")
-        return engine._media_ref(url)
+        if not is_data_url(link):
+            found = web_address(link, web_address(address))
+            if found is None:
+                raise NanoodleError("the endpoint answered with a link that is not http(s)", code="download")
+            link = link if re.match("https?:", link, re.I) else found.href
+        return engine._media_ref(link)
 
     ct = resp.header("content-type") or ""
     mime = media_type(ct)
     if mode == "audio" and "json" not in ct.lower() and not is_page_type(mime):
         if not resp.body:
             raise _unusable("no audio in response — the endpoint returned no body")
-        mime = mime or "audio/mpeg"
+        if mime is None:
+            seen = sniff_mime(resp.body)
+            mime = seen if seen.startswith("audio/") else "audio/mpeg"
         return {"audio": MediaRef(make_data_url(resp.body, mime), mime=mime, fetcher=engine.fetch_media)}
     raw = resp.text().removeprefix("\ufeff")
     if not raw.strip():

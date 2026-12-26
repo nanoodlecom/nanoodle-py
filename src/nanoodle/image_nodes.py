@@ -1,17 +1,18 @@
 """Image, Edit and Inpaint: POST /v1/images/generations."""
 
 import re
+import time
 
-from .catalog import catalog_item, image_limit, lists_aspect_ratio
+from .catalog import catalog_item, image_limit, supported, takes_no_prompt
 from .errors import NanoodleError
-from .fields import is_blank, number_of
+from .fields import number_of
 from .graph import EDIT_IMG_RE
-from .inline_images import send_pictures
+from .inline_images import inline_length, mask_to_source, model_pictures, picture_size, send_pictures, text_length
 from .lora import air_params, lora_params
-from .media import MEDIA_INLINE_MAX, as_url, b64_image_mime
-from .models import ASPECT_RATIO_MODELS
-from .steps import media_ports, model_of, prompt_of, text_field
-from .unset import is_unset, js_string, js_trim
+from .media import as_url, b64_image_mime
+from .model_settings import image_settings
+from .steps import as_dict, media_ports, model_of, prompt_of, text_field
+from .unset import js_string, js_trim
 
 IMG_ENDPOINT = "/v1/images/generations"          # note: NOT /api/v1
 
@@ -34,20 +35,36 @@ def asked_variations(value):
     return max(1, int(number_of(value) or 1))
 
 
-def image_extras(node, catalog=None):
-    """What the step's own fields add to a request. A shape in modelOpts wins over the
-    step's. Raises on a setting that cannot be sent."""
-    fields, model = node.fields, model_of(node)
+# How long the link to a picture may take to show its shape.
+_LOOK_S = 10
+
+
+def _source_size(engine, url):
+    """The size of the picture that an edit starts from, None when that cannot be told in time."""
+    late = NanoodleError("the picture takes too long to load", code="timeout")
+    with engine.step_limit(time.monotonic() + _LOOK_S, late):
+        try:
+            size = picture_size(url, **engine._local_opts())
+        except NanoodleError:
+            size = None
+    engine.check_cancel()
+    return size
+
+
+def _settings(engine, node, source=None):
+    """What the step's own fields add to a request. ``source``: the first picture of an edit, which can
+    decide the shape."""
+    fields = node.fields
     body = {**image_model_opts(fields.get("modelOpts")), **lora_params(node)}
     seed = number_of(fields.get("seed"))
     if seed is not None:
         body["seed"] = seed
     body.update(air_params(node))
-    if is_blank(body.get("aspect_ratio")) and (model in ASPECT_RATIO_MODELS or lists_aspect_ratio(catalog, model)):
-        aspect = fields.get("aspect")
-        shape = ASPECT_RATIO_MODELS.get(model) if is_unset(aspect) else js_string(aspect)
-        if shape:
-            body["aspect_ratio"] = shape
+    row = catalog_item(engine.catalog, "image", model_of(node))
+    send, not_sent, left_open = image_settings(node, row, body)
+    if left_open:
+        send, not_sent, _open = image_settings(node, row, body, _source_size(engine, source))
+    body.update(engine.own_settings(node, (send, not_sent)))
     return body
 
 
@@ -72,16 +89,13 @@ def _images(answer):
     return found
 
 
-def _generate(engine, node, on_cost, prompt, n=1, **sources):
-    size = node.fields.get("size")
-    # A blank or zero size (is_unset: " ", "0") is no size: the default goes
-    # out, as the estimate prices it.
-    body = {"model": model_of(node), "size": "1024x1024" if is_unset(size) else size,
-            "n": n, "response_format": "b64_json"}
+def _generate(engine, node, on_cost, prompt, own, n=1, **sources):
+    """``own`` are the _settings of the step. Ask for them once: each one that is not used is reported."""
+    body = {"model": model_of(node), "n": n, "response_format": "b64_json"}
     if prompt:
         body["prompt"] = prompt  # omit when blank — upscalers run with no instruction
     body.update(sources)
-    body.update(image_extras(node, engine.catalog))
+    body.update(own)
     return _images(engine._billed_json(engine._post_json(IMG_ENDPOINT, body), on_cost))
 
 
@@ -99,9 +113,13 @@ def _all_images(engine, images):
 
 def run_image(engine, node, inp, on_cost):
     prompt = prompt_of(node, "no prompt")
-    count = asked_variations(node.fields.get("variations"))
-    most = image_limit(catalog_item(engine.catalog, "image", model_of(node)), "max_output_images")
-    images = _generate(engine, node, on_cost, prompt, n=count if most is None else min(count, most))
+    row = catalog_item(engine.catalog, "image", model_of(node))
+    count, most = asked_variations(node.fields.get("variations")), image_limit(row, "max_output_images")
+    if most is not None:
+        # Some models make, and bill, the same number whatever they are asked for.
+        fixed = number_of(as_dict(supported(row)).get("fixed_image_count")) or 0
+        count = fixed if fixed > 1 else min(count, most)
+    images = _generate(engine, node, on_cost, prompt, _settings(engine, node), n=count)
     refs = [engine._media_ref(url) for url, _layer in images]
     chosen = int(number_of(node.fields.get("sel")) or 0)
     return {"image": refs[min(max(0, chosen), len(refs) - 1)], "images": refs}
@@ -114,23 +132,36 @@ def run_edit(engine, node, inp, on_cost):
         # A graph can hold more references than the model it was switched to takes.
         engine.input_dropped(node, "dropped %d image(s) over this model's limit of %d" % (len(images) - most, most))
         images = images[:most]
-    prompt = js_trim(text_field(node, "prompt"))
+    prompt = "" if takes_no_prompt(engine.catalog, model_of(node)) else js_trim(text_field(node, "prompt"))
+    own = _settings(engine, node, images[0])
     return _all_images(engine, send_pictures(
-        engine, node, [(url, "source image") for url in images], 0,
-        lambda urls: _generate(engine, node, on_cost, prompt, imageDataUrl=urls if len(urls) > 1 else urls[0])))
+        engine, node, [(url, "source image") for url in images], {"text": text_length(prompt)},
+        lambda urls: _generate(engine, node, on_cost, prompt, own, imageDataUrl=urls if len(urls) > 1 else urls[0])))
 
 
 def run_inpaint(engine, node, inp, on_cost):
-    from .inline_images import mask_to_source
-    prompt = prompt_of(node, "no prompt — say what to paint into the brushed area")
+    prompt = "" if takes_no_prompt(engine.catalog, model_of(node)) else prompt_of(
+        node, "no prompt — say what to paint into the brushed area")
     # The saved picture stands in for a wire that brought nothing, not for a blank one.
-    source, mask = (as_url(node.fields.get(port) if inp.get(port) is None else inp[port]) for port in ("image", "mask"))
-    if not source:
-        raise NanoodleError("no image — supply the image to repaint", code="missing-input")
-    if not mask:
-        raise NanoodleError("no mask — supply the area to repaint", code="missing-input")
-    if len(source) > MEDIA_INLINE_MAX:
-        raise NanoodleError("the image to repaint is too large to send (~4 MB max) — use a smaller one",
-                            code="body-too-large")
-    mask = mask_to_source(mask, source, engine.local_fetcher())
-    return _all_images(engine, _generate(engine, node, on_cost, prompt, imageDataUrl=source, maskDataUrl=mask))
+    original, brushed = (as_url(node.fields.get(port) if inp.get(port) is None else inp[port])
+                         for port in ("image", "mask"))
+    (source, what), = model_pictures(engine, node, [(original, "source image")])
+    own = _settings(engine, node, original)
+
+    def mask_for(picture):
+        return mask_to_source(brushed, picture, **engine._local_opts())
+
+    def paint(picture, mask):
+        return _generate(engine, node, on_cost, prompt, own, imageDataUrl=picture, maskDataUrl=mask)
+    mask = mask_for(source)
+    if source == original:
+        return _all_images(engine, paint(source, mask))
+    # A copy that was drawn for the model can take more room than the file it was drawn from: a small AVIF
+    # is a large PNG.
+    drawn = picture_size(source)
+
+    def send(urls):
+        same = urls[0] == source or picture_size(urls[0]) == drawn
+        return paint(urls[0], mask if same else mask_for(urls[0]))
+    beside = {"image": inline_length(mask), "text": text_length(prompt)}
+    return _all_images(engine, send_pictures(engine, node, [(source, what)], beside, send))

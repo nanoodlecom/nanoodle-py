@@ -5,7 +5,7 @@ from math import ceil, exp, floor, inf, isfinite
 from struct import iter_unpack
 
 from .errors import NanoodleError
-from .fields import number_within
+from .fields import is_word, number_within
 from .sprite_model import read_model_poses
 
 _AXES = {"x": (1, 2, 0, -1), "y": (0, 2, 1, 1), "z": (0, 1, 2, -1)}
@@ -378,7 +378,7 @@ _CHARACTER = {"resolution": 128, "slices": 80, "palette": 0, "outline": True}
 
 def preset_fields(fields):
     """Apply the character defaults while preserving authored values, including zero/false."""
-    if fields.get("preset") != "character":
+    if not is_word(fields.get("preset"), "character"):
         return fields
     return {**_CHARACTER, **{k: v for k, v in fields.items() if v is not None and v != ""}}
 
@@ -427,14 +427,10 @@ def slice_sequence(model_bytes, fields, palette_image, decode_image, *, check_ca
     # Fit all sampled poses together and keep just one additional pose resident.
     grid = _Grid(kind, chain(first, chain.from_iterable(later_poses())), axis, size, layers)
 
-    # Keep integer coordinates in the same JSON spelling as saved JS layouts.
-    def json_number(value):
-        return int(value) if abs(value) < 1e21 and int(value) == value else value
-
     layout = {"version": 1, "order": "bottom-to-top", "columns": layers, "rows": 1,
               "tileWidth": size, "tileHeight": size, "upAxis": axis, "source": kind,
-              "bounds": {"min": [json_number(x) for x in grid.low], "max": [json_number(x) for x in grid.high]},
-              "pixelSize": json_number(grid.unit), "layerHeight": json_number(grid.step)}
+              "bounds": {"min": list(grid.low), "max": list(grid.high)},
+              "pixelSize": grid.unit, "layerHeight": grid.step}
     if count > 1:
         layout["animation"] = {"clip": clip, "frames": count, "duration": duration,
                                "times": [start + i * duration / count for i in range(count)]}

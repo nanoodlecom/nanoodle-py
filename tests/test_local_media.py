@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -276,6 +277,20 @@ class IndexedVframesTest(unittest.TestCase):
             extract_video_frames(self.sound_tail, count=3, gap=0), [23, 23, 23])
         self.assert_indices(
             extract_video_frames(self.sound_tail, count=3, gap=0.5, dir="start"), [0, 12, 23])
+
+    def test_a_plain_clip_starts_no_extra_program(self):
+        from nanoodle import local_media
+        clip, sound = self.cfr.url, media_from_file(MEDIA("nn-tone.wav")).url
+        for work, probes, runs in (
+                (lambda: extract_video_frames(clip), 1, 1),
+                (lambda: extract_video_frames(clip, count=5, gap=0.1), 2, 1),
+                (lambda: local_media.concat_videos([clip, clip]), 2, 1),
+                (lambda: local_media.mux_soundtrack(clip, sound), 1, 1)):
+            local_media.h264_args()     # finds the encoder once
+            with patch.object(local_media, "_run", wraps=local_media._run) as run:
+                work()
+            programs = [call.args[0] for call in run.call_args_list]
+            self.assertEqual((programs.count("ffprobe"), programs.count("ffmpeg")), (probes, runs))
 
     def test_frames_count_from_the_end_of_the_video_when_audio_lasts_longer(self):
         self.assert_indices(

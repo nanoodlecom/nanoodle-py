@@ -11,7 +11,7 @@ convert).
 import json
 import unittest
 
-from nanoodle.engine import _parse_status_assets, _asset_outputs
+from nanoodle.job_files import asset_outputs, status_assets
 from tests._util import FAST, MockedTest
 
 GLB = "https://v3b.fal.media/files/b/0ab36d09/GLB_mesh.glb"
@@ -67,14 +67,14 @@ class _FakeEngine:
 
 class ParseTest(unittest.TestCase):
     def test_parse_normalizes(self):
-        assets = _parse_status_assets({"data": {"output": MOGE_OUT}})
+        assets = status_assets({"data": {"output": MOGE_OUT}})
         self.assertEqual(len(assets), 5)
         self.assertEqual([a["kind"] for a in assets], ["model3d", "model3d", "image", "image", "image"])
         self.assertEqual(assets[1]["label"], "Colored point cloud PLY")
-        self.assertEqual(_parse_status_assets({"data": {"output": {}}}), [])
+        self.assertEqual(status_assets({"data": {"output": {}}}), [])
 
     def test_role_outputs_moge(self):
-        out = _asset_outputs(_FakeEngine(), _parse_status_assets({"data": {"output": MOGE_OUT}}), GLB, "model3d")
+        out = asset_outputs(_FakeEngine(), status_assets({"data": {"output": MOGE_OUT}}), GLB, "model3d")
         self.assertEqual(out["depth"], DEPTH)
         self.assertEqual(out["normals"], NORMALS)
         self.assertEqual(out["mask"], MASK)
@@ -85,22 +85,22 @@ class ParseTest(unittest.TestCase):
         self.assertNotIn('": ', out["assets"])
 
     def test_numbered_meshes_do_not_include_point_cloud_previews(self):
-        assets = _parse_status_assets({"output": {"model3d_assets": [
+        assets = status_assets({"output": {"model3d_assets": [
             {"url": GLB}, {"url": DEPTH, "label": "point cloud preview"},
             {"url": "https://cdn.example/second.gltf", "label": "Maillage détaillé"},
             {"url": "https://cdn.example/third.glb"},
         ]}})
-        out = _asset_outputs(_FakeEngine(), assets, GLB, "model3d")
+        out = asset_outputs(_FakeEngine(), assets, GLB, "model3d")
         self.assertEqual(out["model2"], assets[2]["url"])
         self.assertEqual(out["model3"], assets[3]["url"])
         self.assertNotIn("points", out)
         self.assertIn("Maillage détaillé", out["assets"])
 
     def test_role_outputs_alphagen(self):
-        out = _asset_outputs(_FakeEngine(), _parse_status_assets({"data": {"output": ALPHAGEN_OUT}}), PROXY, "video")
+        out = asset_outputs(_FakeEngine(), status_assets({"data": {"output": ALPHAGEN_OUT}}), PROXY, "video")
         self.assertEqual(out["matte"], MATTE)
         self.assertEqual(out["cutout"], CUTOUT)
-        self.assertEqual(_asset_outputs(_FakeEngine(), [], "x", "video"), {})
+        self.assertEqual(asset_outputs(_FakeEngine(), [], "x", "video"), {})
 
 
 class WorkflowTest(MockedTest):
@@ -137,6 +137,14 @@ class WorkflowTest(MockedTest):
         self.assertEqual(out["matte"].url, MATTE)
         self.assertEqual(out["cutout"].url, CUTOUT)
         self.assertEqual(len(json.loads(out["assets"])), 2)
+
+    def test_an_avatar_has_only_its_video(self):
+        nodes = [{"id": "a", "type": "aupload", "fields": {"audio": "data:audio/mpeg;base64,SUQz"}},
+                 {"id": "e", "type": "lipsync", "fields": {"model": "avatar"}}]
+        links = [{"id": "l1", "from": {"node": "a", "port": "audio"}, "to": {"node": "e", "port": "audio"}}]
+        catalog = {"video": [{"id": "avatar", "capabilities": {"image_to_video": False}}]}
+        out = self._run(nodes, links, ALPHAGEN_OUT, catalog).nodes["e"].out
+        self.assertEqual(list(out), ["video"])
 
     def test_model3d_convert_single_asset_no_roles(self):
         nodes = [

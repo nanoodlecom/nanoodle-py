@@ -11,7 +11,7 @@ import re
 
 from .errors import NanoodleError
 from .media import MediaRef
-from .unset import js_number, js_string, js_trim
+from .unset import js_number, js_string, js_trim, js_truthy
 
 # The longest timer a JavaScript run accepts, kept so one graph works in both.
 MAX_TIMEOUT_MS = 2147483647
@@ -28,6 +28,36 @@ def is_blank(value):
 
 def is_scalar(value):
     return value is None or isinstance(value, (str, bool, int, float))
+
+
+# What a yes/no setting understands, in the spelling the steps compare.
+BOOLEAN_WORDS = {**dict.fromkeys(("true", "1", "yes", "on"), "true"),
+                 **dict.fromkeys(("false", "0", "no", "off"), "false")}
+
+
+def _folded(value):
+    return js_trim(js_string(value)).lower()
+
+
+def known_word(words, value):
+    """``value`` in the spelling the steps compare; ``words`` maps lower case to it. Blank is not
+    set (None), and what fits nothing stays as it is."""
+    if is_blank(value):
+        return None
+    if not is_scalar(value):
+        return value
+    return words.get(_folded(value), value)
+
+
+def is_word(value, word):
+    """Whether a saved choice, which may be in any case, is ``word``."""
+    return is_scalar(value) and _folded(value) == word
+
+
+def yes_no(value):
+    """A yes/no value from the graph as True or False, None when it is neither."""
+    word = known_word(BOOLEAN_WORDS, value)
+    return word == "true" if word in ("true", "false") else None
 
 
 def kind_name(value):
@@ -54,10 +84,17 @@ def text_of(value, what):
     raise NanoodleError("%s expects text — got %s" % (what, kind_name(value)), code="invalid-input")
 
 
+def strict_json(text):
+    """``text`` read as JSON. NaN and Infinity, which Python would take, are none."""
+    def refuse(name):
+        raise ValueError("%s is not valid JSON" % name)
+    return json.loads(text, parse_constant=refuse)
+
+
 def indented_json(value, indent=""):
     """JSON to read, exactly as JavaScript's JSON.stringify(value, null, 2) writes it."""
     if not value or not isinstance(value, (dict, list)):
-        if is_scalar(value) and not isinstance(value, str):
+        if isinstance(value, (bool, int, float)):
             return js_string(value) if math.isfinite(value) else "null"
         return json.dumps(value, ensure_ascii=False)
     inner = indent + "  "
@@ -70,18 +107,16 @@ def indented_json(value, indent=""):
 
 
 def json_text(value):
-    """Compact JSON, as JavaScript writes it: whole numbers without .0, media as its URL."""
-    def plain(v):
-        if isinstance(v, MediaRef):
-            return v.url
-        if isinstance(v, dict):
-            return {js_string(k): plain(x) for k, x in v.items()}
-        if isinstance(v, (list, tuple)):
-            return [plain(x) for x in v]
-        if isinstance(v, float):
-            return tidy_number(v) if math.isfinite(v) else None
-        return v
-    text = json.dumps(plain(value), separators=(",", ":"), ensure_ascii=False)
+    """Compact JSON, as JavaScript's JSON.stringify(value) writes it, also its numbers. Media is its URL."""
+    if isinstance(value, MediaRef):
+        value = value.url
+    if isinstance(value, dict):
+        return "{%s}" % ",".join("%s:%s" % (json_text(js_string(k)), json_text(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return "[%s]" % ",".join(map(json_text, value))
+    if isinstance(value, float):
+        return js_string(value) if math.isfinite(value) else "null"
+    text = json.dumps(value, ensure_ascii=False)
     # Half a surrogate pair, which a model can answer with, has no UTF-8 form: it stays an escape.
     return text if text.isascii() else re.sub("[\ud800-\udfff]", lambda m: "\\u%04x" % ord(m[0]), text)
 
@@ -113,6 +148,14 @@ def number_of(value):
     return tidy_number(n) if math.isfinite(n) else None
 
 
+def color_of(value):
+    """``value`` as #rrggbb, or None. The # may be missing, so 336699 may have been saved as a number."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    digits = re.fullmatch("#?([0-9a-fA-F]{6})", js_trim(js_string(value)))
+    return digits and "#" + digits[1].lower()
+
+
 def number_within(fields, key, default, low, high, integer=False):
     """A numeric field, ``default`` when it is blank, refused outside its limits."""
     if is_blank(fields.get(key)):
@@ -126,7 +169,7 @@ def number_within(fields, key, default, low, high, integer=False):
 
 def choice_options(value):
     """The options of a Choice step: its non-empty lines, trimmed."""
-    lines = js_string(value).split("\n") if value is not None and is_scalar(value) else ()
+    lines = js_string(value).split("\n") if js_truthy(value) and is_scalar(value) else ()
     return [line for line in map(js_trim, lines) if line]
 
 

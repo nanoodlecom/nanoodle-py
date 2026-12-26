@@ -10,7 +10,7 @@ from ..unset import js_trim
 from .report import say
 
 DEFAULT_BASE_URL = "https://nano-gpt.com"
-_CATALOG_LISTS = ("chat", "image", "video", "audio", "model3d")
+_CATALOG_LISTS = ("chat", "image", "video", "audio", "model3d", "decision")
 _ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)")
 
 
@@ -96,7 +96,7 @@ def _read_catalog(flag, path):
                        and isinstance(row["supported_parameters"].get("parameters"), dict)
                        for row in rows)):
         raise NanoodleError("Invalid %s file. Save the JSON response from /api/v1/video-models, or give lists "
-                            "under chat, image, video, audio and model3d." % flag, code="invalid-input")
+                            "under chat, image, video, audio, model3d and decision." % flag, code="invalid-input")
     return {"video": rows}
 
 
@@ -131,7 +131,8 @@ def load_workflow(args):
             options["timeouts"] = {"submit": args.submit_timeout_ms / 1000 or None}
         if args.poll_interval_ms is not None:
             seconds = args.poll_interval_ms / 1000
-            options["poll_intervals"] = dict.fromkeys(("video", "model3d", "audio", "x402"), seconds)
+            options["poll_intervals"] = dict.fromkeys(
+                ("video", "model3d", "audio", "transcribe", "x402"), seconds)
     try:
         return Workflow.load(args.graph, **options)
     except OSError as error:

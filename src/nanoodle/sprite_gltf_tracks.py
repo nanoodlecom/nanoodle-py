@@ -25,8 +25,24 @@ def animation_selection(animations, clip, frames):
                         "Use frames=1 for a static pose.", code="invalid-setting")
 
 
+def scaled_norm(values):
+    """The length of a vector, computed as Math.hypot of JavaScript does it, so that the bounds of a model are the
+    same in every executor to the last digit. Scaling first keeps tiny and very large rotations."""
+    largest = max(map(abs, values))
+    if largest == 0:
+        return 0.0
+    total = compensation = 0.0
+    for v in values:
+        ratio = v / largest
+        term = ratio * ratio - compensation
+        next_total = total + term
+        compensation = (next_total - total) - term
+        total = next_total
+    return math.sqrt(total) * largest
+
+
 def unit_quat(value):
-    length = math.hypot(*value)
+    length = scaled_norm(value)
     if not length or not math.isfinite(length):
         raise NanoodleError("Invalid glTF rotation quaternion.")
     return tuple(x / length for x in value)

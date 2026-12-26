@@ -14,7 +14,6 @@ import unittest
 
 from tests import fixture
 from nanoodle import estimate_graph_cost
-from nanoodle.cleanvoice import clean_voice_est_seconds
 from nanoodle.engine import Engine
 from nanoodle.errors import NanoodleError
 from nanoodle.estimate import node_unit_usd
@@ -66,6 +65,9 @@ EXTRA = {
          "pricing": {"per_second": 0.1}},
         {"id": "test/flat-no-length-param", "supported_parameters": {"parameters": {}},
          "pricing": {"per_video": 0.3}},
+        {"id": "test/resolution-no-default",
+         "supported_parameters": {"parameters": {"resolution": {"type": "select", "options": ["720p", "1080p"]}}},
+         "pricing": {"per_second": 0.1}},
         # Lengths spelt as text by the catalog itself (Luma Ray 3.2 and Veo 2 list "5s").
         {"id": "test/spelt-lengths",
          "supported_parameters": {"parameters": {"duration": {"type": "select", "default": "5s",
@@ -84,6 +86,10 @@ EXTRA = {
     ],
 }
 CATS = dict(FIXTURE, video=FIXTURE["video"] + EXTRA["video"], audio=FIXTURE["audio"] + EXTRA["audio"])
+
+
+# A lip-sync model refuses a clip without the sound for the lips.
+EDIT_INPUTS = {"video": "https://media.invalid/in.mp4", "audio": "https://media.invalid/voice.mp3"}
 
 
 def sent_body(node, inp=None, cats=CATS, numbers_as_text=False):
@@ -167,7 +173,8 @@ class UnsetSettingsTest(unittest.TestCase):
                         (123456789012345678901, "123456789012345680000"), (10 ** 400, "Infinity"),
                         ([2 ** 53 + 1], "9007199254740992"), (-7, "-7"), (10 ** 20, "100000000000000000000")):
             self.assertEqual(js_string(v), text, repr(v)[:30])
-        p = priced({"id": "v", "type": "tvideo", "fields": {"model": "kling-4.0", "prompt": "x", "resolution": 2 ** 53 + 1}})
+        image = {"image": [{"id": "m", "pricing": {"per_image": {"1k": 0.02, "2k": 0.06}}}]}
+        p = priced({"id": "i", "type": "image", "fields": {"model": "m", "prompt": "x", "size": 2 ** 53 + 1}}, image)
         self.assertIn('the catalog lists no price for "9007199254740992"', p["loose"]["guesses"])
 
     def test_empty_video_duration_resolution_and_aspect(self):
@@ -184,7 +191,7 @@ class UnsetSettingsTest(unittest.TestCase):
         checked = 0
         for m in CATS["video"]:
             checked += self.assert_empty_agrees({"id": "v", "type": "vedit", "fields": {"model": m["id"], "prompt": "x"}},
-                                                "duration", {"video": "https://media.invalid/in.mp4"})
+                                                "duration", EDIT_INPUTS)
             checked += self.assert_empty_agrees({"id": "v", "type": "lipsync", "fields": {"model": m["id"], "prompt": "x"}},
                                                 "duration", {"image": PNG_DATA_URL,
                                                              "audio": "https://media.invalid/voice.mp3"})
@@ -192,14 +199,14 @@ class UnsetSettingsTest(unittest.TestCase):
 
     def test_unsent_edit_or_avatar_length_is_only_a_hint(self):
         # With no duration parameter the runner does not send the node's length
-        # (_video_dims). The estimate still follows it as a hint of the input's
+        # (model_settings.py). The estimate still follows it as a hint of the input's
         # length, but it is not the catalog's price for what is sent.
         checked = 0
         for m in CATS["video"]:
             pp = (m.get("supported_parameters") or {}).get("parameters") or {}
             if pp.get("duration") or pp.get("seconds") or (m.get("pricing") or {}).get("unit") == "input_video_second":
                 continue
-            for ntype, inp in (("vedit", {"video": "https://media.invalid/in.mp4"}),
+            for ntype, inp in (("vedit", EDIT_INPUTS),
                                ("lipsync", {"image": PNG_DATA_URL, "audio": "https://media.invalid/voice.mp3"})):
                 node = {"id": "v", "type": ntype, "fields": {"model": m["id"], "prompt": "x"}}
                 for d in ("1", "3", "10"):
@@ -239,8 +246,8 @@ class UnsetSettingsTest(unittest.TestCase):
             ("google/gemini-omni-flash/v1.1", "8", 1.04, 0.39),
             ("pruna-ai/p-video-2/text-to-video", "5", 0.125, 0.025),
             ("kling-4.0", "5", 1.2925, 0.7755),
-            ("sand-ai/magi-2", 5, 0.40, 0.32),
-            ("copycat/interview", 15, 2.2, 1.5),
+            ("sand-ai/magi-2", "5", 0.40, 0.32),
+            ("copycat/interview", "15", 2.2, 1.5),
         ):
             for v in (0, -0.0, "0", "00", " 0 ", False):
                 what = "%s %s" % (model, label(v))
@@ -270,7 +277,7 @@ class UnsetSettingsTest(unittest.TestCase):
         # guess, never the catalog's price, and unpriced in strict mode. (Where
         # the node's own length or the parameter's default goes out, it replaces
         # the modelOpts copy, so that copy does not matter.)
-        listed = {"id": "v", "type": "tvideo", "fields": {"model": "kling-4.0", "prompt": "x"}}
+        listed = {"id": "v", "type": "tvideo", "fields": {"model": "test/resolution-no-default", "prompt": "x"}}
         for node, key in ((base, "seconds"), (listed, "resolution")):
             for v in ([0], ["0"], ["20"], [], {}, {"value": 5}, True):
                 p = priced(with_opts(node, **{key: v}))
@@ -301,9 +308,10 @@ class UnsetSettingsTest(unittest.TestCase):
                 self.assertEqual(p["strict"]["basis"], "catalog", what)
 
     def test_video_length_that_is_not_a_plain_number_is_a_guess(self):
-        # The runner sends a video length as written. "5s", "-5" or "null" was
-        # read as a number and priced at the shortest or first listed length as
-        # "catalog", below the default the provider may bill instead.
+        # The runner sends a video length as written to a model that lists none.
+        # "5s", "-5" or "null" was read as a number and priced at the shortest or
+        # first listed length as "catalog", below the default the provider may bill
+        # instead. A model that lists its lengths gets its default instead.
         reason = "not a plain number of seconds"
         for ntype in ("tvideo", "ivideo"):
             inp = {"image": PNG_DATA_URL} if ntype == "ivideo" else {}
@@ -311,6 +319,9 @@ class UnsetSettingsTest(unittest.TestCase):
             for v in ("5s", "0s", "-5", -5, "0:0", "1e-9", "0x5", "null", "NaN", "off", "Infinity", "５", "auto"):
                 what = "%s %s" % (ntype, label(v))
                 node = {"id": "v", "type": ntype, "fields": {"model": "kling-4.0", "prompt": "a fox", "duration": v}}
+                if v != "auto":
+                    self.assertEqual(sent_body(node, inp).get("duration"), "5", what + ": the default is sent")
+                    node = with_field(node, "model", "test/no-length-param")
                 self.assertEqual(sent_body(node, inp).get("duration"), v, what + ": sent as written")
                 p = priced(node)
                 self.assertIsNone(p["strict"]["usd"], what)
@@ -320,20 +331,20 @@ class UnsetSettingsTest(unittest.TestCase):
             for v in ("5", " 5 ", "10", 5, 10):
                 p = priced({"id": "v", "type": ntype, "fields": {"model": "kling-4.0", "prompt": "a fox", "duration": v}})
                 self.assertEqual(p["strict"]["basis"], "catalog", "%s %s" % (ntype, label(v)))
-            # Plain digits too long for a number were read as no length and priced at the
-            # default (kling-4.0: 1.2925, where its longest listed length costs 7.755).
-            huge = priced({"id": "v", "type": ntype, "fields": {"model": "kling-4.0", "prompt": "a fox",
+            # Plain digits too long for a number were read as no length and priced at the default.
+            huge = priced({"id": "v", "type": ntype, "fields": {"model": "test/no-length-param", "prompt": "a fox",
                                                                 "duration": "9" * 400}})
             self.assertIsNone(huge["strict"]["usd"], ntype + " 400 digits")
             self.assertTrue(any(reason in g for g in huge["loose"]["guesses"]), ntype + " 400 digits")
-            # The catalog's own spelling of a length is the catalog's price; one it does not list is a guess.
+            # The catalog's own spelling of a length is the catalog's price; one it does not list goes out as the default.
             for v, usd in (("5s", 0.5), ("10s", 1)):
                 p = priced({"id": "v", "type": ntype, "fields": {"model": "test/spelt-lengths", "prompt": "a fox",
                                                                  "duration": v}})
                 self.assertEqual(p["strict"]["basis"], "catalog", "%s spelt %s" % (ntype, v))
                 self.assertTrue(close(p["strict"]["usd"], usd), "%s spelt %s: %r" % (ntype, v, p["strict"]["usd"]))
-            self.assertIsNone(priced({"id": "v", "type": ntype, "fields": {"model": "test/spelt-lengths", "prompt": "a fox",
-                                                                           "duration": "7s"}})["strict"]["usd"])
+            seven = priced({"id": "v", "type": ntype, "fields": {"model": "test/spelt-lengths", "prompt": "a fox",
+                                                                 "duration": "7s"}})
+            self.assertTrue(close(seven["strict"]["usd"], 0.5), ntype + " spelt 7s goes out as 5s")
         # A modelOpts copy goes out as written too.
         base = {"id": "v", "type": "tvideo", "fields": {"model": "test/seconds-no-default", "prompt": "x"}}
         opts = priced(with_opts(base, seconds="8s"))
@@ -343,11 +354,11 @@ class UnsetSettingsTest(unittest.TestCase):
         self.assertEqual(eight["loose"]["basis"], "catalog")
         self.assertTrue(close(eight["loose"]["usd"], 0.8), eight["loose"]["usd"])
         self.assertIsNone(eight["strict"]["usd"])   # strict mode prices no step that sends modelOpts
-        # A Music length goes out as a number; a negative one is not a length the catalog prices.
-        for v, wire in (("-5", -5), (-5, -5), ("-0.5", -0.5)):
+        # A Music length goes out as a number, held to the model's range, so a negative one is the shortest it makes.
+        for v in ("-5", -5, "-0.5"):
             node = {"id": "a", "type": "music", "fields": {"model": "test/music-per-second", "prompt": "x", "duration": v}}
-            self.assertEqual(sent_body(node)["duration"], wire, label(v))
-            self.assertIsNone(priced(node)["strict"]["usd"], label(v))
+            self.assertEqual(sent_body(node)["duration"], 5, label(v))
+            self.assertTrue(close(priced(node)["strict"]["usd"], 0.05), label(v))
 
     def test_unsent_source_length_is_no_hint_for_the_step_it_feeds(self):
         # An Avatar step's length follows its audio source, and a video edit billed by
@@ -379,14 +390,21 @@ class UnsetSettingsTest(unittest.TestCase):
         # A length that is sent still is the hint.
         self.assertNotEqual(lines(avatar("30")), lines(avatar(_ABSENT)))
         self.assertNotEqual(lines(edit("10"), cat2), lines(edit(_ABSENT), cat2))
-        # Clean voice quotes its source's length knob, else 30 s.
+        # Clean voice is priced by its source's length knob, else 30 s.
+        clean = {"audio": [{"id": "test/clean", "pricing": {"per_second": 0.002}}]}
+
+        def cleaned(v):
+            graph = {"nodes": [{"id": "s", "type": "aupload", "fields": {"duration": v}},
+                               {"id": "n", "type": "cleanvoice", "fields": {"model": "test/clean"}}],
+                     "links": [{"id": "k", "from": {"node": "s", "port": "audio"}, "to": {"node": "n", "port": "audio"}}]}
+            return estimate_graph_cost(graph, clean).usd
         for v in (["20"], [20], True, {"value": 20}, 0, "0"):
-            self.assertEqual(clean_voice_est_seconds({"duration": v}), 30, label(v))
-        self.assertEqual(clean_voice_est_seconds({"duration": "20"}), 20)
+            self.assertAlmostEqual(cleaned(v), 0.06, msg=label(v))
+        self.assertAlmostEqual(cleaned("20"), 0.04)
         # The knob's leading number, as the JavaScript estimate reads it.
         for v, secs in (("720p", 720), ("1_000", 1), (" 12.5s", 12.5), ("\uff15", 30), ("\u0665", 30),
-                        ("0x10", 30), ("-5", 30), ("Infinity", 30), (45, 45)):
-            self.assertEqual(clean_voice_est_seconds({"duration": v}), secs, repr(v))
+                        ("0x10", 30), ("-5", 30), (45, 45)):
+            self.assertAlmostEqual(cleaned(v), secs * 0.002, msg=repr(v))
 
     def test_empty_image_size_or_variation_count(self):
         checked = 0
@@ -435,10 +453,10 @@ class UnsetSettingsTest(unittest.TestCase):
     def test_empty_music_or_remix_length(self):
         checked = 0
         for m in CATS["audio"]:
-            checked += self.assert_empty_agrees({"id": "a", "type": "music", "fields": {"model": m["id"], "prompt": "a song"}},
-                                                "duration")
-            checked += self.assert_empty_agrees({"id": "a", "type": "remix", "fields": {"model": m["id"], "prompt": "a cover"}},
-                                                "duration", {"audio": WAV_DATA_URL})
+            checked += self.assert_empty_agrees({"id": "a", "type": "music", "fields": {"model": m["id"], "prompt": "a song",
+                                                                                     "lyrics": "la"}}, "duration")
+            checked += self.assert_empty_agrees({"id": "a", "type": "remix", "fields": {"model": m["id"], "prompt": "a cover",
+                                                                                     "lyrics": "la"}}, "duration", {"audio": WAV_DATA_URL})
         self.assertEqual(checked, len(CATS["audio"]) * 2 * len(UNSET))
         # A length the runner cannot read as a number ("30s") is not sent, so it is not priced either.
         for ntype in ("music", "remix"):
@@ -528,13 +546,15 @@ class UnsetSettingsTest(unittest.TestCase):
             self.assertTrue(close(p["strict"]["usd"], 0.60), "%s: %r" % (ntype, p["strict"]["usd"]))
             self.assertEqual((p["strict"]["basis"], p["strict"]["guesses"]), ("catalog", []), ntype)
             zero = with_field(node, "model", "test/zero-to-zero")
-            self.assertEqual(sent_body(zero, inp, cats).get("duration"), 60, ntype)
+            self.assertEqual(sent_body(zero, inp, cats).get("duration"), 0, ntype + ": held to the range")
 
     def test_a_length_past_the_largest_number_is_no_length(self):
         # A stored number must be finite, so "1e400" and "Infinity" count as not
-        # set: nothing goes out and the estimate prices no length. A whole number from 1e21 up is written in exponent form.
-        for ntype, inp, model, absent_usd in (("music", None, "test/music-per-second", 0.30),
-                                              ("remix", {"audio": WAV_DATA_URL}, "test/remix-per-second", 0.60)):
+        # set: nothing goes out and the estimate prices no length. A length is held to the
+        # model's range. Without one a whole number from 1e21 up is written in exponent form.
+        for ntype, inp, model, absent_usd, longest in (
+                ("music", None, "test/music-per-second", 0.30, "300"),
+                ("remix", {"audio": WAV_DATA_URL}, "test/remix-per-second", 0.60, "120")):
             for m, cats in ((model, CATS), ("test/not-listed", None)):
                 node = {"id": "a", "type": ntype, "fields": {"model": m, "prompt": "x"}}
                 for d in ("Infinity", "-Infinity", "1e400", "-1e400"):
@@ -548,7 +568,7 @@ class UnsetSettingsTest(unittest.TestCase):
                                 ("1e20", "100000000000000000000"), ("60", "60")):
                     what = "%s %s %s" % (ntype, m, label(d))
                     body = sent_body(with_field(node, "duration", d), inp, cats, numbers_as_text=True)
-                    self.assertEqual(body["duration"], text, what)
+                    self.assertEqual(body["duration"], text if cats is None or text == "60" else longest, what)
 
     def test_a_catalog_kind_that_is_not_a_list_is_not_read(self):
         # The runner reads a kind's catalog entries from a list alone, as

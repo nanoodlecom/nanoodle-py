@@ -7,37 +7,54 @@ from .decide import DECIDE_ENDPOINT, DecideGateClosed, decide_image_limits, deci
 from .errors import NanoodleError
 from .fields import is_true, number_of
 from .graph import IMG_PORT_RE
-from .inline_images import send_pictures, text_length
-from .media import MEDIA_INLINE_MAX, MediaRef, as_url, is_data_url, make_data_url
+from .inline_images import inline_length, send_pictures, text_length
+from .media import MediaRef, as_url, check_inline_clip, clip_type, is_data_url, make_data_url, sound_format
+from .model_settings import chat_settings
 from .models import FIXED_SAMPLING_MODELS
 from .steps import as_dict, media_ports, model_of, prompt_of, text_field
 from .unset import js_trim
 
 CHAT_ENDPOINT = "/api/v1/chat/completions"
-_AUDIO_FORMATS = {"mpeg": "mp3", "x-wav": "wav", "wave": "wav"}
+# It writes the parts of a program's diff again that did not fit. The specs name it.
+MAKER_REPAIR_MODEL = "tencent/hy4-flash"
 
 
-def _audio_part(url):
-    """Inline audio as an input_audio part: bare base64 and a format, never a link,
-    which the model would read as garbage audio in a paid request."""
-    if not is_data_url(url):
-        raise NanoodleError("audio input must be a data: or http(s) URL", code="invalid-input")
-    if len(url) > MEDIA_INLINE_MAX:
-        raise NanoodleError("audio clip is too large to inline (~4 MB send limit) — use a shorter clip",
-                            code="body-too-large")
-    head, _, data = url.partition(",")
-    subtype = re.match(r"data:[^;/]*/([^;]+)", head, re.I)
-    fmt = subtype[1].lower() if subtype else "wav"
-    return {"type": "input_audio", "input_audio": {"data": data, "format": _AUDIO_FORMATS.get(fmt, fmt)}}
-
-
-def audio_input(engine, source):
-    """The input_audio part for a sound; a hosted one is read, without credentials."""
+def inlined(engine, source, page=False):
+    """A file as a data: URL. A hosted one is read, without credentials. ``page``: it may be a web page."""
     url = as_url(source)
-    if not is_data_url(url):
-        mime, data = engine.read_media(url)
-        url = make_data_url(data, mime)
-    return _audio_part(url)
+    if is_data_url(url):
+        return url
+    mime, data = engine.read_media(url, page=page)
+    return make_data_url(data, mime)
+
+
+def _audio_part(url, fmt):
+    """Bare base64 and a format, never a link, which the model would read as garbage audio in a paid request."""
+    return {"type": "input_audio", "input_audio": {"data": url.partition(",")[2], "format": fmt}}
+
+
+def _audio_input(engine, source):
+    url = inlined(engine, source)
+    check_inline_clip(url, "audio")
+    return _audio_part(url, sound_format(url))
+
+
+def endpoint_audio(engine, source):
+    """The same part for a custom endpoint, whose limits only its owner knows."""
+    url = inlined(engine, source)
+    return _audio_part(url, sound_format(url) or "wav")
+
+
+def _video_input(engine, source):
+    """The provider opens an https link itself. Any other clip goes inline, under its real type."""
+    url = as_url(source)
+    if not re.match("https:", url, re.I):
+        url = inlined(engine, source)
+        check_inline_clip(url, "video")
+        mime = clip_type(url)
+        if url[5:5 + len(mime)].lower() != mime:
+            url = "data:%s;base64,%s" % (mime, url.partition(",")[2])
+    return {"type": "video_url", "video_url": {"url": url}}
 
 
 def _image_part(url):
@@ -55,36 +72,36 @@ def _joined(value):
     return "".join(part for part in parts if isinstance(part, str))
 
 
-def _reply_text(answer, show_thinking=False):
-    """The assistant's text. An empty reply is a result: it was billed and it is what was said."""
+def _reply(answer):
+    """(the assistant's text, its reasoning or None). An empty reply is a result: it was billed and it is
+    what was said."""
     choices = as_dict(answer).get("choices")
     message = as_dict(as_dict(choices[0]).get("message")) if isinstance(choices, list) and choices else {}
     text = _joined(message.get("content"))
     if text is None:
         raise NanoodleError("no text in response", code="empty-result")
-    thinking = _joined(message.get("reasoning")) if show_thinking else None
-    return "```thinking\n%s\n```\n\n%s" % (thinking, text) if thinking else text
+    return text, _joined(message.get("reasoning"))
 
 
-def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, **options):
-    model = model_of(node)
+def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, model=None, heard=None,
+          **options):
+    """The answer to one request. With ``heard`` it comes in pieces, which that gets (ChatStream)."""
+    model = model or model_of(node)
     body = {"model": model, "messages": messages, **options}
     if model not in FIXED_SAMPLING_MODELS:
         body["temperature"] = temperature
         if reasoning_effort:
             body["reasoning_effort"] = reasoning_effort
+    if heard and not engine.pays_per_call():
+        body.update(stream=True, stream_options={"include_usage": True})
+        return engine._streamed_json(CHAT_ENDPOINT, body, heard, on_cost)
     return engine._billed_json(engine._post_json(CHAT_ENDPOINT, body), on_cost)
 
 
-def run_llm(engine, node, inp, on_cost):
-    fields = node.fields
-    prompt = prompt_of(node, "no prompt")
-    pictures = [(url, "wired image") for url in media_ports(inp, IMG_PORT_RE)]
-    sound = [audio_input(engine, inp["audio"])] if inp.get("audio") else []
-    system = js_trim(text_field(node, "system"))
+def _step_options(engine, node):
+    """What the settings of a step put into every request to its model, but for the reasoning effort."""
+    fields, options = node.fields, {}
     temperature, max_tokens = number_of(fields.get("temperature")), number_of(fields.get("maxTokens"))
-    effort = "" if isinstance(node.fields.get("reasoningEffort"), (dict, list)) else text_field(node, "reasoningEffort")
-    options = {"reasoning_effort": effort if effort not in ("", "default") else None}
     if temperature is not None:
         options["temperature"] = temperature
     if max_tokens:      # a cap of zero is no cap, as the estimate prices it
@@ -92,17 +109,43 @@ def run_llm(engine, node, inp, on_cost):
     # A model without structured output bills the JSON format and answers nothing.
     if fields.get("format") == "JSON" and chat_model_can(engine.catalog, model_of(node), "structured_output"):
         options["response_format"] = {"type": "json_object"}
+    return options
+
+
+def run_llm(engine, node, inp, on_cost):
+    prompt = prompt_of(node, "no prompt")
+    pictures = [(url, "wired image") for url in media_ports(inp, IMG_PORT_RE)]
+    system = js_trim(text_field(node, "system"))
+    # What goes out beside the pictures, and the characters it takes.
+    clips, beside = [], {"text": text_length(prompt) + text_length(system)}
+    if inp.get("audio"):
+        clips.append(_audio_input(engine, inp["audio"]))
+        beside["audio"] = len(clips[-1]["input_audio"]["data"])
+    if inp.get("video"):
+        clips.append(_video_input(engine, inp["video"]))
+        beside["video"] = inline_length(clips[-1]["video_url"]["url"])
+    options = {**_step_options(engine, node), **engine.own_settings(
+        node, chat_settings(node, catalog_item(engine.catalog, "chat", model_of(node))))}
 
     def send(urls):
-        parts = [*map(_image_part, urls), *sound]
+        parts = [*map(_image_part, urls), *clips]
         messages = [{"role": "system", "content": system}] if system else []
         messages.append({"role": "user", "content": [{"type": "text", "text": prompt}, *parts] if parts else prompt})
         return _chat(engine, node, on_cost, messages, **options)
 
-    # A chat model reads whole documents, so here the text needs room of its own.
-    other = text_length(prompt) + text_length(system) + sum(len(part["input_audio"]["data"]) for part in sound)
-    answer = send_pictures(engine, node, pictures, other, send)
-    return {"text": _reply_text(answer, show_thinking=is_true(fields.get("showThinking")))}
+    text, thinking = _reply(send_pictures(engine, node, pictures, beside, send))
+    return {"text": text, "thinking": thinking} if thinking and is_true(node.fields.get("showThinking")) else {"text": text}
+
+
+def ask_maker(engine, node, on_cost, messages, repair, effort, heard):
+    """The text of one answer for a step in which a model writes a program (makers.py). ``repair`` asks the
+    small model for repairs and not the step's own."""
+    if repair:
+        options = {"model": MAKER_REPAIR_MODEL, "temperature": 0, "reasoning_effort": "none"}
+    else:
+        options = {**_step_options(engine, node), "reasoning_effort": effort}
+    text, _thinking = _reply(_chat(engine, node, on_cost, messages, heard=heard, **options))
+    return text
 
 
 def run_vision(engine, node, inp, on_cost):
@@ -113,14 +156,16 @@ def run_vision(engine, node, inp, on_cost):
         return _chat(engine, node, on_cost, [{"role": "user", "content": content}])
 
     pictures = [(as_url(inp["image"]), "image")]
-    return {"text": _reply_text(send_pictures(engine, node, pictures, text_length(question), send))}
+    text, _thinking = _reply(send_pictures(engine, node, pictures, {"text": text_length(question)}, send))
+    return {"text": text}
 
 
 def decide_limits(catalog, model_id):
-    """What the catalog says about a decision model's images. A row without
-    decision_input (the short model list) says nothing, which is not "text only"."""
-    row = as_dict(as_dict(catalog_item(catalog, "chat", model_id)).get("decision_input"))
-    return decide_image_limits(row, bool(row))
+    """What the catalog says about a decision model's images, under decision or else under chat. A row
+    without decision_input (the short model list) says nothing, which is not "text only"."""
+    rows = [as_dict(catalog_item(catalog, kind, model_id)).get("decision_input") for kind in ("decision", "chat")]
+    stated = next((row for row in rows if isinstance(row, dict)), None)
+    return decide_image_limits(stated, stated is not None)
 
 
 def run_decide(engine, node, inp, on_cost):

@@ -12,16 +12,12 @@ CLEANVOICE_QUOTED_SECS: the server measures the file and bills that, so
 the run does not download it to find out.
 """
 
-import math
 import re
 
 from .errors import NanoodleError
-from .unset import is_unset, js_parse_float
 
 CLEANVOICE_DEFAULT_MODEL = "elevenlabs/audio-isolation"
 CLEANVOICE_QUOTED_SECS = 60
-# Estimate when the wired source has no duration knob.
-CLEANVOICE_EST_SECONDS = 30
 _VIDEO_EXT = re.compile(r"\.(mp4|m4v|mov|webm|mkv|avi)(\?|#|$)", re.I)
 _HTTP = re.compile(r"^https?://", re.I)
 
@@ -62,21 +58,6 @@ def clean_voice_source(inp, fields):
 
 def clean_voice_extra(url):
     return {"audio": url, "duration": CLEANVOICE_QUOTED_SECS}
-
-
-def clean_voice_est_seconds(src_fields):
-    """Seconds the run-cost forecast assumes: the wired node's duration, else 30.
-
-    A duration the source's runner does not send (is_unset: a list, True, 0)
-    counts as none.
-    """
-    knob = (src_fields or {}).get("duration")
-    if is_unset(knob):
-        return float(CLEANVOICE_EST_SECONDS)
-    # The leading number of the text, as the JavaScript estimate reads it:
-    # "720p" is 720 s, "1_000" is 1 s and full-width digits are no number.
-    d = js_parse_float(knob)
-    return d if math.isfinite(d) and d > 0 else float(CLEANVOICE_EST_SECONDS)
 
 
 # What NanoGPT answers, and what to do about it.

@@ -11,8 +11,8 @@ from tests._util import FAST, MockedTest
 
 from nanoodle import NanoodleError, RunError
 from nanoodle.engine import Engine
+from nanoodle.job_files import model3d_status_url
 from nanoodle.media import MEDIA_INLINE_MAX, make_data_url, parse_data_url
-from nanoodle.video_nodes import _model3d_status_url
 
 SUBMIT, STATUS = "/api/generate-video", "/api/video/status"
 
@@ -113,6 +113,8 @@ class CatalogTest(JobTest):
         face, clip = ("upload", "https://host/face.png", "image"), ("vupload", "https://host/in.mp4", "video")
         for node_type, uploads, kind, row in (
                 ("vedit", [clip, face], "video", {"architecture": {"input_modalities": ["text", "video"]}}),
+                # The same reason as in the other executors when the clip is missing too.
+                ("vedit", [face], "video", {"architecture": {"input_modalities": ["text", "video"]}}),
                 ("model3d", [face], "model3d", {"modalities": ["text"]})):
             with self.subTest(type=node_type):
                 wf = self.step({"id": "v", "type": node_type, "fields": {"model": "m", "prompt": "p"}}, uploads,
@@ -130,7 +132,8 @@ class CatalogTest(JobTest):
                 ("vedit", [("vupload", "https://host/in.mp4", "video"), ("upload", photo, "keyframe")],
                  {"video": [{"id": "m"}]}, "keyframes"),
                 ("model3d", [("upload", photo, "image"), ("upload", photo, "image2")], None, "images"),
-                ("model3d", [("upload", photo, "image"), ("mupload", mesh, "model")], None, "model_url")):
+                ("model3d", [("upload", photo, "image"), ("mupload", mesh, "model")],
+                 {"model3d": [{"id": "m", "modalities": ["image"]}]}, "model_url")):
             with self.subTest(type=node_type, gone=gone):
                 self.finishes({"kind": "3d", "video": {"url": "https://cdn/x"}} if node_type == "model3d" else None)
                 result = self.step({"id": "v", "type": node_type, "fields": {"model": "m", "prompt": "p"}},
@@ -173,8 +176,8 @@ class Model3dJobTest(JobTest):
 
     def test_idol_returns_its_splat(self):
         output = {"kind": "3d", "model_url": "https://cdn/preview.glb", "model_mesh": {"url": "https://cdn/splat.ply"}}
-        self.assertEqual(_model3d_status_url({"output": output}, "speridlabs/idol"), "https://cdn/splat.ply")
-        self.assertEqual(_model3d_status_url({"output": output}, "other"), "https://cdn/preview.glb")
+        self.assertEqual(model3d_status_url({"output": output}, "speridlabs/idol"), "https://cdn/splat.ply")
+        self.assertEqual(model3d_status_url({"output": output}, "other"), "https://cdn/preview.glb")
 
 
 if __name__ == "__main__":

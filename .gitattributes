@@ -5,3 +5,5 @@ src/nanoodle/render3d_assets/addons/** linguist-vendored whitespace=-space-befor
 conformance/** -text
 docs/SPEC-*.md -text
 docs/report.schema.json -text
+src/nanoodle/page_assets/** -text
+src/nanoodle/render3d_assets/** -text

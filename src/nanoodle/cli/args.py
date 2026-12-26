@@ -99,7 +99,7 @@ def _common_flags(command):
     command.add_argument("--catalog", "--video-models", metavar="FILE", action=_FlagAndPath,
                          help="a saved model list, so that a step sends what its model supports: a "
                               "/api/v1/video-models response, or {\"chat\": [...], \"image\": [...], \"video\": [...], "
-                              "\"audio\": [...], \"model3d\": [...]} with the lists you have")
+                              "\"audio\": [...], \"model3d\": [...], \"decision\": [...]} with the lists you have")
 
 
 def _run_flags(run):
@@ -114,7 +114,7 @@ def _run_flags(run):
                           "./noodle-out; with --json and no --out, media URLs are returned instead). A folder that "
                           "cannot be written is refused before anything is paid for")
     run.add_argument("--save-step", action="append", metavar="ID",
-                     help="keep this step's result under --out (default ./noodle-out), even if another step uses it. "
+                     help="keep all results of this step under --out (default ./noodle-out), even if another step uses it. "
                           "Repeat for more steps. Find IDs under Nodes in inspect")
     run.add_argument("--json", action="store_true",
                      help="print one JSON report on stdout, also when the run fails, and no "

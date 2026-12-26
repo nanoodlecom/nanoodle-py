@@ -6,6 +6,7 @@ public catalog snapshot, not a payment receipt; nothing here touches the
 network or pays for anything.
 """
 
+import copy
 import json
 import unittest
 
@@ -15,6 +16,14 @@ from nanoodle.estimate import avatar_audio_est_seconds
 
 with open(fixture("audit-1214-catalog.json"), encoding="utf-8") as _fh:
     CATALOG = json.load(_fh)
+
+
+def without_default(model):
+    """The catalog with this row alone, without a default length: one in modelOpts goes out as written then."""
+    row = copy.deepcopy(next(m for m in CATALOG["video"] if m["id"] == model))
+    del row["supported_parameters"]["parameters"]["duration"]["default"]
+    row["pricing"].pop("default_duration", None)
+    return {"video": [row]}
 
 
 def wire(port, src=None):
@@ -49,6 +58,10 @@ def one(ntype, model, fields=None, links=(), extra_nodes=(), cats=None, strict=F
 
 
 class TiersTest(unittest.TestCase):
+    def moss_without_sizes(self):
+        row = next(m for m in CATALOG["image"] if m["id"] == "moss-image")
+        return {"image": [{"id": row["id"], "pricing": row["pricing"]}]}
+
     def near(self, actual, expected, msg=None):
         self.assertIsNotNone(actual, msg)
         self.assertLess(abs(actual - expected), 1e-9, "%s %r != %r" % (msg or "", actual, expected))
@@ -120,10 +133,15 @@ class TiersTest(unittest.TestCase):
                                "supported_parameters": {"parameters": {"resolution": {"default": "720p"}}}}]}
             self.near(one("tvideo", "floor", {"duration": "5"}, cats=cats).usd, 0.5, json.dumps(pricing))
 
-    def test_duration_under_the_minimum_is_priced_at_the_minimum(self):
-        self.near(one("tvideo", "sand-ai/magi-2", {"duration": "1"}).usd, 0.32)                       # 4 s × 0.08
+    def test_duration_under_the_minimum_is_priced_at_the_default_the_run_sends(self):
+        self.near(one("tvideo", "sand-ai/magi-2", {"duration": "1"}).usd, 0.40)                       # 5 s × 0.08
         self.near(one("tvideo", "pruna-ai/p-video-2-pro/text-to-video", {"duration": "1"}).usd, 0.175)  # 5 s × 0.035
-        self.near(one("tvideo", "copycat/interview", {"duration": "1"}).usd, 1.50)                    # $0.70 + 8 s × $0.10
+        self.near(one("tvideo", "copycat/interview", {"duration": "1"}).usd, 2.20)                    # $0.70 + 15 s × $0.10
+
+    def test_model_opts_length_under_the_minimum_is_priced_at_the_minimum(self):
+        # A length in modelOpts goes out as written when the step has none and the catalog no default.
+        for model, usd in (("sand-ai/magi-2", 0.32), ("copycat/interview", 1.50)):    # 4 s × 0.08; $0.70 + 8 s × $0.10
+            self.near(one("tvideo", model, {"modelOpts": {"duration": "1"}}, cats=without_default(model)).usd, usd, model)
 
     def test_image_without_size_is_priced_at_1024(self):
         r = one("image", "flux-realism", {"prompt": "x", "variations": 4})
@@ -373,7 +391,9 @@ class TiersTest(unittest.TestCase):
         moss = one("image", "moss-image", {"prompt": "x"})
         self.near(moss.usd, 0.052429)
         self.assertEqual(moss.item["basis"], "catalog")
-        odd = one("image", "moss-image", {"prompt": "x", "size": "800x600"})
+        # The run sends the first listed size for one that the row does not list, and any size when it lists none.
+        self.near(one("image", "moss-image", {"prompt": "x", "size": "800x600"}).usd, 0.052429)
+        odd = one("image", "moss-image", {"prompt": "x", "size": "800x600"}, cats=self.moss_without_sizes())
         self.near(odd.usd, 0.05 * 0.48)
         self.assertEqual(odd.item["basis"], "catalog")
         # Hyper3D restates per_run as per_generation or per_request.
@@ -481,16 +501,21 @@ class TiersTest(unittest.TestCase):
     # 10 s and bills "the larger of the requested duration and the output
     # seconds submitted upstream", so 1 s was quoted $0.112 and runs (and
     # bills) 5 s.
-    def test_unlisted_clip_length_is_priced_at_the_next_listed_length(self):
+    def test_unlisted_clip_length_is_priced_at_the_default_or_in_model_opts_at_the_next_listed_length(self):
+        for dur in ("1", "7", "4.5", "12"):
+            r = one("tvideo", "kling-video-o1", {"prompt": "x", "duration": dur}, strict=True)
+            self.near(r.usd, 0.112 * 5, dur)
+            self.assertEqual(r.item["basis"], "catalog", dur)
+        cats = without_default("kling-video-o1")
         for dur, secs in (("1", 5), ("7", 10), ("4.5", 5)):
-            r = one("tvideo", "kling-video-o1", {"prompt": "x", "duration": dur})
+            sent = {"prompt": "x", "modelOpts": {"duration": dur}}
+            r = one("tvideo", "kling-video-o1", sent, cats=cats)
             self.near(r.usd, 0.112 * secs, dur)
             self.assertEqual(r.item["basis"], "guess", dur)
             self.assertRegex(" ".join(r.item["guesses"]), "does not list a")
-            self.assertEqual(one("tvideo", "kling-video-o1", {"prompt": "x", "duration": dur}, strict=True).unpriced,
-                             1, dur)
+            self.assertEqual(one("tvideo", "kling-video-o1", sent, cats=cats, strict=True).unpriced, 1, dur)
         # Above the longest listed length the requested length is priced.
-        self.near(one("tvideo", "kling-video-o1", {"prompt": "x", "duration": "12"}).usd, 0.112 * 12)
+        self.near(one("tvideo", "kling-video-o1", {"prompt": "x", "modelOpts": {"duration": "12"}}, cats=cats).usd, 0.112 * 12)
         # Listed lengths, and the default, are unchanged.
         for dur, secs in (("5", 5), ("10", 10), (10, 10), ("", 5)):
             r = one("tvideo", "kling-video-o1", {"prompt": "x", "duration": dur})
@@ -535,7 +560,7 @@ class TiersTest(unittest.TestCase):
                                             "loras": [{"url": "https://example.com/a.safetensors", "strength": "1"}]})
         self.near(lora.usd, 0.05 * 3)
 
-    def test_fractional_length_on_whole_second_parameter_is_the_next_second(self):
+    def test_fractional_model_opts_length_on_whole_second_parameter_is_the_next_second(self):
         for model, fields, dur, usd in (
             ("sand-ai/magi-2", {}, "4.01", 0.40),                          # integer 4–30, $0.08/s
             ("sand-ai/magi-2", {}, "4.5", 0.40),
@@ -543,12 +568,14 @@ class TiersTest(unittest.TestCase):
             ("alibaba/wan-3.0-prime", {"resolution": "1080p"}, "2.01", 0.90),   # number, step 1, $0.30/s
         ):
             label = "%s %s" % (model, dur)
-            f = dict({"prompt": "x", "duration": dur}, **fields)
-            r = one("tvideo", model, f)
+            f, cats = dict({"prompt": "x", "modelOpts": {"duration": dur}}, **fields), without_default(model)
+            r = one("tvideo", model, f, cats=cats)
             self.near(r.usd, usd, label)
             self.assertEqual(r.item["basis"], "guess", label)
             self.assertRegex(" ".join(r.item["guesses"]), "whole seconds")
-            self.assertEqual(one("tvideo", model, f, strict=True).unpriced, 1)
+            self.assertEqual(one("tvideo", model, f, cats=cats, strict=True).unpriced, 1)
+        # On the step it goes out as the default, 5 s.
+        self.near(one("tvideo", "sand-ai/magi-2", {"prompt": "x", "duration": "4.5"}, strict=True).usd, 0.40)
         # Whole lengths are unchanged and exact.
         for model, fields, dur, usd in (
             ("sand-ai/magi-2", {}, "4", 0.32),
@@ -604,10 +631,11 @@ class TiersTest(unittest.TestCase):
 
     def test_white_space_in_a_setting_is_read_as_javascript_reads_it(self):
         # Python's \s and str.split() take \x1c-\x1f and \x85 for white space
-        # and miss \ufeff; JavaScript's \s is the other way round. A strict
-        # estimate priced reference text made of \x1c as no references, and a
+        # and miss \ufeff; JavaScript's \s is the other way round. An estimate
+        # priced reference text made of \x1c as no references, and a
         # "4000\x1cx\x1c4000" size at the megapixel rate, where JavaScript's
-        # estimate refuses both.
+        # estimate does neither.
+        moss = self.moss_without_sizes()
         for ntype, usd in (("tvideo", 0.16), ("ivideo", 0.18)):
             for text in ("", " [ ] ", "\ufeff", "[\ufeff]"):
                 fields = {"prompt": "x", "duration": "6", "modelOpts": {"reference_images": text}}
@@ -618,18 +646,18 @@ class TiersTest(unittest.TestCase):
                 r = one(ntype, "minimax/h3-hyper", fields, strict=True)
                 self.assertEqual((r.priced, r.unpriced), (0, 1), "%s %r" % (ntype, text))
             for text in ("\x1c", "\x1f", "\x85", "[\x85]"):
-                for strict in (False, True):
-                    r = one(ntype, "minimax/h3-hyper", {"prompt": "x", "duration": "6",
-                                                         "modelOpts": {"reference_images": text}}, strict=strict)
-                    self.assertEqual((r.priced, r.unpriced), (0, 1), "%s %r" % (ntype, text))
+                fields = {"prompt": "x", "duration": "6", "modelOpts": {"reference_images": text}}
+                self.near(one(ntype, "minimax/h3-hyper", fields).usd, 0.11, "%s %r" % (ntype, text))    # one reference
+                r = one(ntype, "minimax/h3-hyper", fields, strict=True)
+                self.assertEqual((r.priced, r.unpriced), (0, 1), "%s %r" % (ntype, text))
         for size in ("4000 x 4000", "4000\ufeffx\ufeff4000", "4000\u3000*4000"):
-            r = one("image", "moss-image", {"prompt": "x", "size": size}, strict=True)
+            r = one("image", "moss-image", {"prompt": "x", "size": size}, cats=moss, strict=True)
             self.near(r.usd, 0.8, repr(size))
             self.assertEqual(r.item["basis"], "catalog", repr(size))
         for size in ("4000\x1cx\x1c4000", "4000\x85x4000"):
-            r = one("image", "moss-image", {"prompt": "x", "size": size})
+            r = one("image", "moss-image", {"prompt": "x", "size": size}, cats=moss)
             self.assertEqual(r.item["guesses"], ['the catalog lists no price for "%s"' % size])
-            self.assertEqual(one("image", "moss-image", {"prompt": "x", "size": size}, strict=True).unpriced, 1)
+            self.assertEqual(one("image", "moss-image", {"prompt": "x", "size": size}, cats=moss, strict=True).unpriced, 1)
         # A Speech step's words, which an Avatar step it feeds is billed by, split the same way.
         for sep, secs in ((" ", 10), ("\ufeff", 10), ("\u3000", 10), ("\x1c", 1), ("\x85", 1)):
             src = {"id": "s", "type": "tts", "fields": {"prompt": sep.join(["word"] * 28)}}
@@ -655,10 +683,9 @@ class MediaBillingTest(unittest.TestCase):
         self.near(music(modelOpts={"num_samples": 1}).usd, 0.0165 * 1.2 * 2)
 
     def test_minimax_rounding_text_and_its_duration_list(self):
-        # The duration select lists whole seconds 3-15 and the pricing block
-        # 5-15, and a length they do not list is priced at the next listed one
-        # as a guess. The rounding text is checked on a copy without either list,
-        # so 5.04 s still goes out.
+        # The duration select lists whole seconds 3-15, and a length it does not
+        # list goes out as its default, 5 s. The rounding text is checked on a
+        # copy without a list, so 5.04 s still goes out.
         listed = next(r for r in CATALOG["video"] if r.get("id") == "minimax-h3")
         m = json.loads(json.dumps(listed))
         del m["supported_parameters"]["parameters"]["duration"]
@@ -672,8 +699,8 @@ class MediaBillingTest(unittest.TestCase):
         self.near(estimate({}).usd, 0.14 * 5.04)
         self.near(estimate({"loraUrl": "https://cdn.example/lora"}).usd, 0.05 * 5.04)
         off_list = estimate({}, listed)
-        self.near(off_list.usd, 0.14 * 6)
-        self.assertEqual(off_list.items[0]["basis"], "guess")
+        self.near(off_list.usd, 0.14 * 5)
+        self.assertEqual(off_list.items[0]["basis"], "catalog")
 
 
 if __name__ == "__main__":

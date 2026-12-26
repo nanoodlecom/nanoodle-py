@@ -17,12 +17,20 @@ from .branches import plan_branches
 from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
-from .graph import (NODE_TYPES, Node, classify_inbound, competing_input_issues, display_name,
-                    frame_count)
-from .inputs import defaults_of, wired_field, wired_input
+from .fields import number_of, wired_text
+from .graph import (MAKER_TYPES, NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire,
+                    wired_frames_floor)
+from .inputs import defaults_of, takes_text, wired_field
 from .iodef import derive_outputs
+from .missing_outputs import check_missing_files, check_still_render
+from .model3d_request import move_views
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
+from .quiet_wires import without_quiet_wires
 from .result import NodeRun, RunResult, main_port
+from .steps import model_of
+from .unset import folded
+from .wired_media import WiredMedia
+from .wired_model import fit_wired_model
 
 # Steps in flight at once, the same in the three executors. They mostly wait for
 # the provider, so this bounds open requests and local ffmpeg work, not CPU use.
@@ -163,21 +171,22 @@ def _note_payment(run, payment):
 class _Step(object):
     """One step ready to run: its inputs are settled, whatever slot it still waits for."""
 
-    __slots__ = ("node", "inputs", "limit_ms", "deadline", "future")
+    __slots__ = ("node", "links", "limit_ms", "deadline", "future")
 
-    def __init__(self, node, inputs, limit_ms):
+    def __init__(self, node, links, limit_ms):
         self.node = node
-        self.inputs = inputs
+        self.links = links        # the wires that bring something, see _ready
         self.limit_ms = limit_ms
         self.deadline = None      # set when it starts, like the future
         self.future = None
 
 
 class GraphRun(object):
-    """One execution of a prepared graph (see preflight.prepare). Use run() once."""
+    """One execution of a prepared graph (see preflight.prepare). Use run() once. ``timeout`` is for messages,
+    and ``deadline`` is when it is over."""
 
     def __init__(self, graph, order, wires, make_engine, *, catalog=None, prompt_caps=None,
-                 on_progress=None, timeout=None, cancel=None, max_concurrency=DEFAULT_MAX_CONCURRENCY):
+                 on_progress=None, timeout=None, deadline=None, cancel=None, max_concurrency=DEFAULT_MAX_CONCURRENCY):
         self.graph = graph
         self.order = order
         self.wires = wires
@@ -186,11 +195,13 @@ class GraphRun(object):
         self.on_progress = on_progress
         self.cancel = cancel
         self.max_concurrency = max_concurrency
-        self.deadline = None if timeout is None else time.monotonic() + timeout
+        self.deadline = deadline
 
         self.engine = make_engine(self._worker_progress)
         self.engine.catalog = catalog
         self.engine.set_run_deadline(self.deadline, timeout)
+        self.engine.takers = lambda nid: [(link.from_port, link.to_port, graph.node(link.to_node).type)
+                                          for link in wires.outbound(nid)]
         self.stopped = None       # the error that ended the run early, for every open step
 
         self.runs = {nid: NodeRun() for nid in order}
@@ -200,7 +211,10 @@ class GraphRun(object):
                 self.runs[nid].status = "skipped"
         self.position = {nid: i for i, nid in enumerate(order)}
         self.waiting_for = {nid: len(wires.inbound(nid)) for nid in order}
-        self.active_links = plan_branches(graph, order, wires)
+        self.branches = plan_branches(graph, order, wires)
+        self.media = WiredMedia(self.engine, graph, order, wires, self.runs)
+        self.engine.foreign = self.media.foreign
+        self.off_route = set()    # steps that did not run because an endpoint gave another kind of result
         self.unsettled = len(order)
         self.ready = [self.position[nid] for nid in order if not self.waiting_for[nid]]   # a heap
         self.startable = []       # (position, _Step) of steps that wait for a slot; a heap
@@ -210,7 +224,7 @@ class GraphRun(object):
         self.finished = queue.Queue()
         self.failures = {}        # node id -> what else its error says: "url", "payment_id"
         self.abandoned = False    # a worker was left behind: do not wait for its thread
-        self.stopping = []        # futures of local steps that were given up on
+        self.stopping = []        # futures of steps with programs of their own that were given up on
 
         # Reports come from workers too.
         self.lock = threading.Lock()
@@ -269,6 +283,9 @@ class GraphRun(object):
             return self.finished.get(timeout=seconds)
         except queue.Empty:
             return None
+        except RuntimeError as error:
+            # Ctrl-C while the queue takes its lock back: Python hides it behind "release unlocked lock".
+            raise error.__context__ or error
 
     def _wait_seconds(self):
         limits = [step.deadline for step in self.in_flight.values() if step.limit_ms]
@@ -302,6 +319,10 @@ class GraphRun(object):
             for nid in self._expired(now):
                 self._give_up(nid, _node_timeout(self.in_flight[nid]))
 
+    def _is_over(self):
+        """Was the run stopped, or is its time up? The worker of a step can notice that before this loop does."""
+        return self.engine.cancelled() or (self.cancel is not None and self.cancel.is_set())
+
     def _expired(self, now):
         return [nid for nid, step in self.in_flight.items() if step.limit_ms and now >= step.deadline]
 
@@ -325,7 +346,7 @@ class GraphRun(object):
         """Fail a step whose worker is still busy; what it returns later is discarded."""
         step = self.in_flight.pop(nid)
         self.abandoned = True
-        if not NODE_TYPES[step.node.type].get("network"):
+        if step.node.type in MAKER_TYPES or not NODE_TYPES[step.node.type].get("network"):
             self.stopping.append(step.future)
         # A deposit the wallet already sent must stay traceable. The worker that sent
         # it is abandoned and its exception reaches nobody, so name the payment here.
@@ -352,8 +373,8 @@ class GraphRun(object):
         """Everything ``nid`` depends on has settled: skip it, fail it, or make it startable."""
         runs = self.runs
         inbound = self.wires.inbound(nid)
-        if self.active_links:
-            inbound = self.active_links(nid, lambda d: runs[d].out if runs[d].status == "done" else None)
+        if self.branches:
+            inbound = self.branches.active_links(nid, lambda d: runs[d].out if runs[d].status == "done" else None)
             if inbound is None:
                 self._skip(nid, "branch")
                 return
@@ -374,45 +395,66 @@ class GraphRun(object):
         if gate is not None:
             self._skip(nid, "gated", gate)
             return
+        unanswered = self._unanswered(inbound)
+        if unanswered and not any(map(self._carries, self.wires.outbound(unanswered.from_node))):
+            self._fail(nid, NanoodleError(
+                "%s returned no %s, which this step is wired to — wire the output that it did return, or change its "
+                "mode" % (self._name(unanswered.from_node), unanswered.from_port), code="missing-input"))
+            return
+        if unanswered or any(link.from_node in self.off_route for link in inbound):
+            self.off_route.add(nid)
+            self._skip(nid, "branch")
+            return
+        links = [link for link in inbound if self._carries(link)]
         try:
-            step = self._resolve(self.graph.node(nid), inbound)
+            self._check_wires(inbound, links)
         except NanoodleError as error:
             self._fail(nid, error)
             return
-        heapq.heappush(self.startable, (self.position[nid], step))
+        node = self.graph.node(nid)
+        links = without_quiet_wires(node, links, lambda source: (self.graph.node(source), runs[source].out))
+        heapq.heappush(self.startable, (self.position[nid], _Step(node, links, self._time_limit(node, links))))
 
-    def _resolve(self, node, inbound):
-        """The step with the values its wires carry. An absent output (a branch not
-        taken, a frame the clip did not have) leaves its input as if unwired."""
-        def value(source):
-            return (self.runs[source[0]].out or {}).get(source[1])
+    def _check_wires(self, inbound, carrying):
+        """Refuse wires that lack what they should carry, or that compete for an input."""
+        def finished(nid):
+            return self.graph.node(nid) if self.runs[nid].status == "done" else None
 
-        empty = [link for link in inbound if value((link.from_node, link.from_port)) is None]
-        inbound = [link for link in inbound if link not in empty]
-        issues = competing_input_issues(inbound)
+        def is_still(nid):
+            return self.graph.node(nid).type == "render3d" and bool((self.runs[nid].out or {}).get("image"))
+        check_missing_files(inbound, finished, self._carries, self.engine.lost_file, self._name)
+        check_still_render(inbound, is_still, self._carries)
+        issues = competing_input_issues(carrying)
         if issues:
             raise NanoodleError(issues[0], code="competing-input-wires")
-        inputs, overrides = classify_inbound(node, inbound)
-        fields = node.fields
-        if empty:
-            unwired = [field for field in classify_inbound(node, empty)[1] if field not in overrides]
-            fields = {**fields, **defaults_of(node, unwired)}
-        ports, wired = {}, {}
-        # The first wire that brings something unusable names the reason; a time limit is read last.
-        for link in sorted(inbound, key=lambda link: link.to_port == "timeoutMs"):
-            to, brought = link.to_port, value((link.from_node, link.from_port))
-            if to in inputs:
-                ports[to] = wired_input(node, to, brought)
-            elif to in overrides:
-                wired[to] = wired_field(node, to, brought)
-                if to == "language":
-                    wired["languagePicked"] = wired[to]     # a choice (speech_language)
-        fields = {**fields, **wired}
-        if node.type == "vframes":
-            # The count can come from a wire; every wired frame must stay reachable.
-            fields = {**fields, "frames": frame_count(fields, self.wires, node.id)}
-        return _Step(Node(node.id, node.type, fields, node.name), ports,
-                     fields.get("timeoutMs"))
+
+    def _value(self, link):
+        """What a wire brings. None for an absent output: a branch not taken, a frame the clip did not have."""
+        return (self.runs[link.from_node].out or {}).get(link.from_port)
+
+    def _carries(self, link):
+        return self._value(link) is not None
+
+    def _unanswered(self, inbound):
+        """A wire from a custom endpoint that returned nothing for this step: its mode can be switched to
+        another kind of result than the step is wired to. The step would then run, and be paid for, on what is
+        saved in its fields. None when another wire fills the same input."""
+        def served(link):
+            return any((other.from_node == link.from_node or other.to_port == link.to_port) and self._carries(other)
+                       for other in inbound)
+        return next((link for link in inbound if self.graph.node(link.from_node).type == "endpoint"
+                     and self.runs[link.from_node].status == "done" and not served(link)), None)
+
+    def _time_limit(self, node, links):
+        """The step's own limit in milliseconds, which a wire can bring. One that cannot be read is
+        reported by _ready."""
+        wired = next((link for link in links if link.to_port == "timeoutMs"), None)
+        if wired is None:
+            return node.fields.get("timeoutMs")
+        try:
+            return wired_field(node, "timeoutMs", self._value(wired))
+        except NanoodleError:
+            return None
 
     def _start(self, pool, step):
         if step.limit_ms:
@@ -454,7 +496,7 @@ class GraphRun(object):
         report = {"error": run.error, "code": run.code}
         # A route decider that failed chose nothing, so its branches cannot go on.
         decides = node.type == "decide" and node.fields.get("branch") is True
-        if node.fields.get("onError") == "skip" and not decides and self.stopped is None:
+        if node.fields.get("onError") == "skip" and not decides and not self._is_over():
             run.out = {}
             run.skip_reason = "error"
             self._settle(nid, "skipped", {"type": "node-skipped", "reason": "error", **report})
@@ -485,16 +527,64 @@ class GraphRun(object):
 
     # ---- on the worker thread -------------------------------------------------
 
+    def _ready(self, node, links):
+        """(the step with the values its wires carry, the settings that a wired model does not take). A wire
+        that brought nothing leaves its field as if unwired."""
+        brought = {link.to_port for link in links}
+        unwired = [link.to_port for link in self.wires.inbound(node.id)
+                   if is_field_wire(node, link) and link.to_port not in brought]
+        fields, wired = {**node.fields, **defaults_of(node, unwired)}, {}
+        # The first wire that brings something unusable names the reason; a time limit is read last.
+        for link in sorted(links, key=lambda link: link.to_port == "timeoutMs"):
+            if is_field_wire(node, link):
+                port = link.to_port
+                wired[port] = wired_field(node, port, self._value(link))
+                if port == "language":
+                    wired["languagePicked"] = wired[port]     # a choice (audio_settings)
+        ready, not_sent = Node(node.id, node.type, {**fields, **wired}, node.name), []
+        if "model" in wired:
+            ready.fields, not_sent = fit_wired_model(ready, node, self.catalog, brought)
+        if node.type == "vframes":
+            # The count can come from a wire; every wired frame must stay reachable. Nothing else
+            # changes it: one outside its limits is refused, not moved into them.
+            floor = wired_frames_floor(self.wires, node.id)
+            if floor > max(1, number_of(ready.fields.get("frames")) or 1):
+                ready.fields["frames"] = floor
+        return ready, not_sent
+
+    def _inputs(self, ready, node, links):
+        """What the wires bring to the ports of ``ready``, which is ``node`` with the values of its wires."""
+        brought, inputs = {link.to_port: link.from_node for link in links}, {}
+        for link in links:
+            port, value = link.to_port, self._value(link)
+            if not is_field_wire(node, link):
+                inputs[port] = (wired_text(value) if takes_text(node, port)
+                                else self.media.bring(node, port, link.from_node, value))
+        if node.type == "model3d" and "model" in brought:
+            inputs = move_views(inputs, model_of(node), model_of(ready), self.catalog)
+        inputs = self.media.linked_sound(ready, inputs, brought.get("url"))
+        if node.type == "endpoint":
+            self.media.check_endpoint(ready, inputs, brought.get("audio"))
+        return inputs
+
     def _work(self, nid, step):
-        engine, node = self.engine, step.node
+        engine = self.engine
         with engine.step_limit(step.deadline, step.limit_ms and _node_timeout(step)):
+            engine.check_cancel()
+            node, not_sent = self._ready(step.node, step.links)
+            fitted, trimmed = with_fitted_prompt(node, node.fields, catalog=self.catalog, learned=self.prompt_caps)
+            node = Node(node.id, node.type, fitted, node.name)
             engine.check_cancel()
             self._worker_progress({"type": "node-start", "node_id": nid, "name": self._name(nid)})
             engine.check_cancel()
             started = time.monotonic()
-            node = self._fit_prompt(node)
+            inputs = self._inputs(node, step.node, step.links)
+            engine.check_cancel()
+            engine.own_settings(node, ({}, not_sent))
+            if trimmed:
+                self._note_trim(node, trimmed)
             try:
-                out = engine.run_node(node, step.inputs, lambda usd, balance: self._on_cost(nid, usd, balance))
+                out = engine.run_node(node, inputs, lambda usd, balance: self._on_cost(nid, usd, balance))
             except NodeCancelled:
                 raise
             except NanoodleError as error:
@@ -520,15 +610,12 @@ class GraphRun(object):
             engine.check_cancel()
             return out, time.monotonic() - started
 
-    def _fit_prompt(self, node):
+    def _note_trim(self, node, trimmed):
         """Prompt length caps (see prompt_caps.py). Many image/video models reject an
         over-long prompt at the route, and in a graph the prompt is WRITTEN by an
         upstream LLM — so the caller has nothing to shorten. Trim it to fit rather
         than send a request certain to 400, and report the trim. The graph's own
         prompts are never rewritten to avoid this."""
-        fitted, trimmed = with_fitted_prompt(node, node.fields, catalog=self.catalog, learned=self.prompt_caps)
-        if trimmed is None:
-            return node
         # A fitted prompt changed what this run pays for — never silent, even headless.
         record = {"node_id": node.id, "name": self._name(node.id), "from": trimmed["from"],
                   "to": trimmed["to"], "cap": trimmed["cap"]}
@@ -540,7 +627,6 @@ class GraphRun(object):
         self.engine.check_cancel()
         _disclose("node %s: prompt trimmed %d -> %d characters — %s rejects prompts over %d"
                   % (node.id, trimmed["from"], trimmed["to"], node.fields.get("model"), trimmed["cap"]))
-        return Node(node.id, node.type, fitted, node.name)
 
     def _on_cost(self, nid, usd, balance):
         """Count what an answer said it cost. False when the result is already made without it."""
@@ -614,7 +700,7 @@ class GraphRun(object):
                     main_port(self.graph.node(spec.node_id), run.out or {}))
             elif run.gated_by:      # a gate said no: not a failure, just no value
                 gate = self._name(run.gated_by)
-                gated_outputs[spec.key.strip().lower()] = gated_outputs[spec.node_id.strip().lower()] = gate
+                gated_outputs[folded(spec.key)] = gated_outputs[folded(spec.node_id)] = gate
             elif run.skip_reason == "error":
                 skipped.append(spec)
             elif run.skip_reason != "branch":

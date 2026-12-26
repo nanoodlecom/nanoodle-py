@@ -77,10 +77,10 @@ Hello — reader!
 | --- | --- | --- |
 | `api_key` | the variable `NANOGPT_API_KEY` | Provider key. `""` means no key, and the variable is not read. `None` reads it. |
 | `base_url` | `https://nano-gpt.com` | Provider address. The library does not read `NANOGPT_BASE_URL`; the command line does. |
-| `catalog` | none | `{"chat", "image", "video", "audio", "model3d"}`, lists of [models](SPEC-engine.md#catalogs). Never downloaded for you. |
+| `catalog` | none | `{"chat", "image", "video", "audio", "model3d", "decision"}`, lists of [models](SPEC-engine.md#catalogs). Never downloaded for you. |
 | `payment` | none | Function that gets an invoice, for [paying per run](https://github.com/nanoodlecom/nanoodle-py#no-account-at-all-pay-per-run-in-nano-x402). |
-| `timeouts` | `submit` 1800, `http` 120, `video` none, `audio` 300, `model3d` 1500 | Seconds. `submit` is for one request that can bill, `http` for a status check or download, the others for a whole job. `None` is no limit. `http` without `submit` covers both. |
-| `poll_intervals` | `video` and `model3d` 5, `audio` and `x402` 3 | Seconds between status checks. |
+| `timeouts` | `submit` 1800, `http` 120, `video` none, `audio` 300, `model3d` 1500, `transcribe` 1800 | Seconds. `submit` is for one request that can bill, `http` for a status check or download, the others for a whole job. `None` is no limit. `http` without `submit` covers both. |
+| `poll_intervals` | `video` and `model3d` 5, `audio`, `transcribe` and `x402` 3 | Seconds between status checks. |
 | `max_poll_failures` | 60 | Status checks in a row that may fail before a job is given up. |
 | `http` | the built-in one | Your own transport, for tests or proxies: `http(method, url, headers=None, body=None, timeout=None)`. See below. |
 
@@ -102,7 +102,7 @@ An `http` function returns `HttpResponse(status, headers, body)` from `nanoodle.
 | `max_concurrency` | 32 | Steps that work at the same time. |
 | `on_progress` | none | Function that gets [events](SPEC-report.md#progress-events) as dicts. |
 
-`on_progress` is called from several threads, sometimes at the same time. An exception in it is ignored. Python spells the fields with underscores, such as `node_id`, `cost_usd` and `run_id`, and calls the remark event `node-note`.
+`on_progress` is called from several threads, sometimes at the same time. An exception in it is ignored. Python spells the fields with underscores, such as `node_id`, `cost_usd` and `run_id`, and calls the remark event `node-note`. `game`, `draw2d` and `build3d` also send `node-live` while the model writes, up to five times a second.
 
 ### The result
 
@@ -112,7 +112,7 @@ An `http` function returns `HttpResponse(status, headers, body)` from `nanoodle.
 | `result.get(name, default=None)` | The same without an exception. |
 | `outputs` | All outputs, by name and by step id. Text is a `str`, a file is a `MediaRef`. |
 | `nodes` | Every step by id: `status`, `out` (values by port), `error`, `code`, `cost_usd`, `ms`, `run_id`, `skip_reason`, `gated_by`, `gate`. |
-| `notices` | What a step left out or sent otherwise than wired or set: `code`, `message`, `node_id`, `name`. The codes are `input-dropped`, `setting-dropped`, `image-resized` and `audio-trimmed`, and `download` for a lost file. |
+| `notices` | What a step left out or sent otherwise than wired or set: `code`, `message`, `node_id`, `name`. The codes are `input-dropped`, `setting-dropped`, `output-missing`, `image-resized` and `audio-trimmed`, and `download` for a lost file. |
 | `errors`, `gated`, `prompt_trims`, `payments`, `cost_usd`, `cost_exact`, `remaining_balance` | As in [the report](SPEC-report.md#the-run-report), with underscores. |
 
 A `MediaRef` has `url`, `mime`, `bytes()`, `save(path)` and `suggested_extension()`. `save` replaces an existing file and adds no extension:
@@ -144,22 +144,44 @@ Every file in `src/nanoodle/`, by task:
 | --- | --- |
 | `__init__.py`, `errors.py`, `result.py` | What the package exports, exceptions, the result |
 | `workflow.py`, `preflight.py`, `scheduler.py`, `branches.py` | Prepare a run, check it, schedule steps, routes and gates |
+| `wired_media.py`, `wired_model.py`, `quiet_wires.py`, `missing_outputs.py` | What wires bring: which links may be opened, a model that comes by wire, wires that bring nothing |
 | `graph.py`, `share.py` | Step types and wires, load graphs and links |
 | `iodef.py`, `inputs.py`, `fields.py`, `unset.py` | Inputs, outputs, settings and how values are read |
-| `requirements.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, and what single models need |
+| `public_link.py`, `web_address.py` | The `url` of an Image, Audio or Video input, addresses as a browser reads them, and which hosts are not public |
+| `requirements.py`, `known_picture.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
+| `video_reference.py`, `model3d_request.py` | What a video or 3D model takes besides its text, and which job it does |
 | `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
+| `transcript.py`, `job_files.py`, `model3d_result.py`, `result_files.py` | What comes back: lines, subtitles and speakers of a transcription, the outputs of a video or 3D job, and files that have to be opened to know what they are |
 | `transport.py`, `http_pool.py`, `content.py`, `billing.py`, `x402.py` | Requests, redirects, open connections, links to results, prices, payments |
-| `estimate.py` | [Price forecast](ESTIMATE.md) |
-| `media.py`, `pictures.py`, `wav.py`, `mp4cat.py`, `local_media.py` | Files, and local media steps with and without ffmpeg |
-| `render3d.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D |
+| `estimate.py`, `video_price.py`, `area_price.py`, `price_tables.py` | [Price forecast](ESTIMATE.md). The second one has the rates of edits, longer clips and references, the third the prices by megapixel |
+| `media.py`, `pictures.py`, `mask.py`, `picture_size.py`, `source_shape.py`, `wav.py`, `mp4cat.py`, `local_media.py`, `audio_mix.py`, `video_trim.py` | Files, and local media steps with and without ffmpeg |
+| `render3d.py`, `mesh_file.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D. The second one tells the kinds of 3D files apart |
+| `chromium.py` | Finds Chromium, and opens one of our pages in it, for Render 3D and the two rows below |
+| `page_drawing.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules, and SVG as pixels |
+| `vlettering.py` | Video lettering: passes pictures between the page and ffmpeg |
+| `makers.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
+| `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
+
+`page_assets/` and `render3d_assets/` are copies from nanoodle-js, where `conformance/sync.mjs` puts them here. Playwright is an optional extra, so it is imported only when a step needs a browser.
+
+## Game, Draw 2D and Build 3D
+
+These steps are a loop: a chat model writes a page, Chromium plays it, the model repairs it. Python does not translate that loop. `page_assets/makers/page.html` has the code of nanoodle-js, and `makers.py` runs it in a Chromium of its own and answers its questions: files, stills of a video, chat requests, and plays in a second Chromium. The [protocol](https://github.com/nanoodlecom/nanoodle-py/blob/main/src/nanoodle/page_assets/makers/README.md) says what is asked and what must be refused.
+
+- The page reads what models write, so it is not trusted. Check every message, and add no question that gives it more than the step needs.
+- `sealed_browser.py` starts both browsers. The sandbox is on, each request but the one for the page is refused, and each play gets a fresh profile. Playwright turns the sandbox off unless it is told otherwise, and keeps downloads.
+- Each browser has a Playwright of its own. A game can send so much that Playwright's helper program ends. That ends the plays only, and the game that was paid for stays. No repair follows: the error of a play has the code `media-failed` when its browser has gone, and none for what a page does wrong.
+- Each of these steps has one asyncio loop on a thread of its own. Requests and files go through `engine` on other threads, so a step limit, Ctrl-C and SIGTERM end both browsers also while a page hangs.
+- What goes to Playwright in a message takes long, half a minute for 60 MB. So its helper program fetches each page from a `PageServer` on this computer, once for all plays of that page.
+- `chat_stream.py` puts a streamed answer together. When the stream breaks, what came so far is kept and paid for, and nothing is sent again.
 
 ## Money and keys in the code
 
 - `_post` and `_post_json` in `engine.py` send a request that can bill, once. From then on a missing price makes `cost_exact` false. A new paid request must go through them.
 - A step passes every answer to `engine._billed_json(response, on_cost)`, which counts the price before the answer is looked at.
-- Only status checks and downloads are repeated.
+- Only status checks and downloads are repeated, but for the [two refusals in the spec](SPEC-engine.md#sent-once).
 - `send` in `transport.py` follows redirects by hand, so that the key stays on the provider's address.
 - `engine.note_run_id` keeps a job id before the first status check. It must survive every later failure.
 
@@ -171,7 +193,7 @@ The specs, `conformance/nodes.json` and the cases are shared, so the step begins
 2. In nanoodle-js: `node conformance/sync.mjs --to ../nanoodle-py`. The new cases now fail here. The next steps repeat in Python what `nodes.json` says.
 3. `NODE_TYPES` in `graph.py`: title, `outputs` with the main port first, `static` input ports, `dynamic` patterns for numbered ports, and `network` when it calls the provider. `_WIRE_FIELDS` lists the fields that take a wire.
 4. `INPUT_SPECS` and `SETTING_SPECS` in `iodef.py`, with defaults and limits.
-5. `requirements.py`: `_MEDIA` for ports that must be there, `_LOCAL_CHECKS` for settings that cannot work, `_FFMPEG_TOOLS` for programs. These checks run before anything is paid for.
+5. `requirements.py`: `_MEDIA` for ports that must be there, `_NO_PROMPT` for a prompt that must, `_LOCAL_CHECKS` for settings that cannot work, `_TOOLS` for programs. These checks run before anything is paid for.
 6. A function in `engine.py` or in the file of its kind, and its entry in `_EXECUTORS` in `engine.py`.
 7. When it costs money: `PRICE_KIND` in `estimate.py`, and the price rules if they are new.
 8. `node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle"` until it passes.

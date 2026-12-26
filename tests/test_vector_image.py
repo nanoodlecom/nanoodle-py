@@ -1,9 +1,10 @@
 import base64
 import json
 import unittest
+from urllib.parse import quote
 
 from nanoodle import NanoodleError, Workflow
-from nanoodle.media import b64_image_mime
+from nanoodle.media import b64_image_mime, is_svg_url, make_data_url, sniff_mime
 from nanoodle.transport import HttpResponse
 
 SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>'
@@ -75,6 +76,18 @@ class VectorImageTest(unittest.TestCase):
         self.assertEqual(b64_image_mime(base64.b64encode(b"<svg/>").decode()), "image/svg+xml")
         for prefix in ("", " \n", '<?xml version="1.0"?>\n', '\ufeff <?xml version="1.0"?>\n<!-- icon -->\n'):
             self.assertEqual(b64_image_mime(base64.b64encode((prefix + SVG).encode()).decode()), "image/svg+xml")
-        for text in ("<html><svg></svg></html>", '<?xml version="1.0"?><other/>', "<svg-not-really/>"):
+        for prefix in ("<!DOCTYPE svg>", '<!doctype svg [<!ENTITY a "x>y">]>\n<!-- icon -->'):
+            self.assertEqual(sniff_mime((prefix + SVG).encode()), "image/svg+xml")
+        # The last one took a pattern forever.
+        for text in ("<html><svg></svg></html>", '<?xml version="1.0"?><other/>', "<svg-not-really/>",
+                     "<!DOCTYPE svg [" + SVG, "<!-- " + SVG, "<!---->" * 800 + "<g/>"):
             self.assertEqual(b64_image_mime(base64.b64encode(text.encode()).decode()), "image/png")
+
+    def test_a_saved_svg_is_known_by_its_start(self):
+        url = make_data_url(SVG.encode(), "image/png")      # the stated type does not count
+        self.assertTrue(is_svg_url(url))
+        self.assertTrue(is_svg_url("data:image/svg+xml," + quote(SVG)))
+        for other in (None, {}, "https://example.com/a.svg", "data:image/svg+xml;base64,%%%",
+                      make_data_url(b"\x89PNG", "image/svg+xml")):
+            self.assertFalse(is_svg_url(other), other)
         self.assertEqual(b64_image_mime("%%%invalid%%%"), "image/png")

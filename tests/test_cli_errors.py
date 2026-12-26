@@ -11,7 +11,9 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
+from nanoodle import NanoodleError
 from tests._util import MockedTest
 from tests.harness import chat_response
 from tests.test_cli import run_cli
@@ -132,6 +134,21 @@ class CliInterruptTest(MockedTest):
         self.assertEqual(payload["runError"]["code"], "cancelled")
         self.assertIn("interrupted (Ctrl-C)", payload["runError"]["message"])
         self.assertNotIn("Traceback", err)
+
+    def test_a_check_that_fails_because_of_it_is_not_blamed(self):
+        # Ctrl-C reaches the programs that a check started too.
+        def look():
+            signal.raise_signal(signal.SIGINT)
+            raise NanoodleError("no Chromium", code="missing-tool")
+
+        with tempfile.TemporaryDirectory() as d, patch("nanoodle.chromium.require_browser", side_effect=look):
+            path = os.path.join(d, "sign.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"nodes": [{"id": "l", "type": "lettering", "fields": {"text": "Hi"}}], "links": []}, f)
+            code, out, err = run_cli(["run", path, "--json"])
+        self.assertEqual(code, 130)
+        self.assertEqual(json.loads(out)["runError"]["code"], "cancelled")
+        self.assertNotIn("Chromium", err)
 
     def test_text_mode_says_interrupted_without_a_traceback(self):
         code, out, err = self.run_interrupted()

@@ -112,10 +112,10 @@ jobs:
           python -m playwright install --with-deps chromium
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-      - name: Render an offline still and turntable from the installed package
+      - name: Render models, words, films, textures and games offline
         env:
           NANOODLE_TEST_RENDER3D: "1"
-        run: python -m unittest tests.test_render3d -v
+        run: python -m unittest tests.test_render3d tests.test_page_drawing tests.test_vlettering tests.test_makers -v
 
   # The same cases run in nanoodle-js and nanoodle-rs. All of them use a local mock.
   conformance:

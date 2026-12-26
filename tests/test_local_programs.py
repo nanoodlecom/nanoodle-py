@@ -139,8 +139,8 @@ class NeededProgramsTest(unittest.TestCase):
     def test_steps_that_always_need_ffmpeg(self):
         clip, sound = ("vupload", media("clipA.mp4")), ("aupload", media("nn-tone.wav"))
         for node_type, wires in (("vframes", {"video": clip}), ("extractaudio", {"video": clip}),
-                                 ("soundtrack", {"video": clip, "audio": sound}),
-                                 ("combine", {"clip1": clip, "clip2": clip})):
+                                 ("soundtrack", {"video": clip, "audio": sound}), ("mixaudio", {"audio2": sound}),
+                                 ("trimvideo", {"video": clip}), ("combine", {"clip1": clip, "clip2": clip})):
             with self.subTest(node_type):
                 self.assertTrue(self.refused({"type": node_type, "fields": {}}, wires))
 
@@ -187,9 +187,9 @@ class StopTest(FakeFfmpeg):
         for name in ("ffmpeg", "ffprobe"):
             self.program(name, 'echo $$ > "%s"\nexec sleep 30' % self.pid)
 
-    def step(self, **fields):
-        return workflow({"id": "x", "type": "extractaudio", "fields": fields},
-                        {"video": ("vupload", media("clipA.mp4"))})
+    def step(self, kind="extractaudio", ports=("video",), **fields):
+        given = {"video": ("vupload", media("clipA.mp4")), "audio": ("aupload", media("nn-tone.wav"))}
+        return workflow({"id": "x", "type": kind, "fields": fields}, {port: given[port] for port in ports})
 
     def assert_clean(self):
         self.assertEqual(os.listdir(self.temp), [])
@@ -206,6 +206,11 @@ class StopTest(FakeFfmpeg):
 
     def test_limit_of_the_run(self):
         self.stopped("timeout", self.step(), timeout_ms=400)
+
+    def test_limit_of_the_run_in_steps_with_several_programs(self):
+        for kind, ports in (("mixaudio", ["audio"]), ("trimvideo", ["video"]), ("soundtrack", ["video", "audio"])):
+            with self.subTest(kind), mock.patch.object(local_media, "_encodes", return_value=True):
+                self.stopped("timeout", self.step(kind, ports, keepSound=True, start=.1), timeout_ms=400)
 
     def test_limit_of_the_step(self):
         self.stopped("timeout", self.step(timeoutMs=400), timeout_ms=60000)

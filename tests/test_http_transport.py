@@ -144,7 +144,7 @@ class PoolTest(unittest.TestCase):
         self.assertNotIn("cret", str(ctx.exception))
 
     def test_a_local_file_is_no_download(self):
-        with mock.patch("urllib.request.urlopen") as opened, self.assertRaises(NanoodleError) as ctx:
+        with mock.patch("nanoodle.transport._open_url") as opened, self.assertRaises(NanoodleError) as ctx:
             download_to_file("file:///etc/hostname", "/nonexistent/x")
         self.assertEqual(ctx.exception.code, "download")
         opened.assert_not_called()
@@ -322,6 +322,20 @@ class WholeExchangeTest(unittest.TestCase):
         self.assertIsNone(engine._poll_once(server.url, 0.3, "job-7"))
         self.assertLess(time.monotonic() - started, 1.5)
 
+    def test_an_answer_in_pieces_is_heard_as_it_comes_and_keeps_its_price_when_it_breaks_off(self):
+        heard, in_time, charged = threading.Event(), [], []
+
+        def script(n):
+            yield (b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 999\r\n\r\n"
+                   b'data: {"choices":[{"delta":{"content":"half"}}],"cost":0.25}\n\n')
+            in_time.append(heard.wait(3))
+            yield CLOSE
+        engine = Engine("k", self.server(script).url, default_http)
+        with self.assertRaises(NanoodleError) as ctx:
+            engine._streamed_json("/chat", {}, lambda text, _thought: heard.set() if text() == "half" else None,
+                                  lambda usd, _balance: charged.append(usd))
+        self.assertEqual((in_time, charged, ctx.exception.code), ([True], [0.25], "network"))
+
     def test_a_long_download_is_not_cut_off_while_it_makes_progress(self):
         def script(n):
             yield b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n"
@@ -330,6 +344,20 @@ class WholeExchangeTest(unittest.TestCase):
                 yield b"x"
         self.assertEqual(default_http("GET", self.server(script).url, timeout=0.4).body, b"x" * 8)
         self.assertFalse(default_http("GET", self.server(script).url, timeout=0.4, whole=True).complete)
+
+    def test_no_more_of_a_file_is_read_than_was_asked_for(self):
+        def script(n):
+            yield b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n%s\r\n" % (b"Content-Length: 9999\r\n" if n > 1 else b"")
+            yield b"x" * (0 if n > 1 else 2000)
+            time.sleep(1)       # whoever reads on runs out of time
+        server = self.server(script)
+        engine = Engine("k", "http://127.0.0.1:9", default_http, timeouts={"http": 0.3})
+        self.assertEqual(engine.read_media(server.url, enough=1024), ("audio/mpeg", b"x" * 1024))
+        for how in ("counted", "announced"):
+            with self.subTest(how=how), self.assertRaises(NanoodleError) as ctx:
+                engine.read_media(server.url, most=1000)
+            self.assertEqual(ctx.exception.code, "body-too-large")
+        self.assertEqual((server.connections, len(server.requests)), (3, 3))     # a broken off connection is not used again
 
     def test_a_proxy_follows_the_same_limits(self):
         proxy = self.drip(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n")

@@ -1,9 +1,11 @@
 """How a step's executor reads its fields and its wired media."""
 
+import json
 import re
 
 from .errors import NanoodleError
 from .fields import text_of
+from .graph import SOUND_PORT_RE
 from .media import as_url
 from .unset import js_trim
 
@@ -29,15 +31,25 @@ def prompt_of(node, missing):
 
 def port_number(name):
     """image -> 1, image2 -> 2: the order of numbered ports."""
-    m = re.search(r"(\d+)$", name)
-    return int(m.group(1)) if m else 1
+    digits = name[len(name.rstrip("0123456789")):]
+    return int(digits[:4000] or 1)      # Python reads no whole number of more than 4300 digits
 
 
 def media_ports(inp, pattern):
     """The URLs wired into the numbered ports ``pattern`` names, in port order. A port can
     bring several pictures."""
-    keys = sorted((k for k in inp if pattern.match(k)), key=port_number)
-    return [as_url(v) for k in keys if inp[k] for v in (inp[k] if isinstance(inp[k], list) else [inp[k]])]
+    return [url for port in sorted(filter(pattern.match, inp), key=port_number) for url in port_media(inp[port])]
+
+
+def port_media(value):
+    """The URLs that one port brings."""
+    return [as_url(v) for v in (value if isinstance(value, list) else [value])] if value else []
+
+
+def sound_ports(names):
+    """The ports of a Mix audio step among these names, in the order their sounds play."""
+    return sorted((name for name in names if SOUND_PORT_RE.fullmatch(name)),
+                  key=lambda name: (port_number(name), len(name)))
 
 
 def first_text(*values):
@@ -47,6 +59,17 @@ def first_text(*values):
 
 def as_dict(value):
     return value if isinstance(value, dict) else {}
+
+
+def api_message(body):
+    """The reason in the JSON of an error answer, None when it has none."""
+    try:
+        answer = as_dict(json.loads(re.sub(r"^\d{3}:\s*", "", body or "")))
+    except ValueError:
+        return None
+    error = answer.get("error")
+    said = first_text(error, as_dict(error).get("message"), *(answer.get(key) for key in ("message", "detail", "title")))
+    return " ".join((said or "").split()) or None
 
 
 DONE = frozenset(("COMPLETED", "SUCCEEDED"))

@@ -6,15 +6,46 @@ and the names, so the tables can be compared line by line.
 
 import re
 
+from .unset import js_trim
+
 # Chat models without sampling or thinking controls: temperature and
 # reasoning_effort are left out rather than sent and refused.
 FIXED_SAMPLING_MODELS = frozenset(("google/gemini-4-carbon",))
 
-# Image models that take their shape as aspect_ratio beside the size, also when no
-# catalog says so: id -> the shape sent when the step has none. For the others see
-# catalog.lists_aspect_ratio: a leftover aspect must not go to a model that is not
-# known to take it.
+# Decision models that NanoGPT took away -> the one that took over.
+RETIRED_DECIDE_MODELS = {"perplexity/pplx-decider-v1.1-27b": "perplexity/pplx-decider-v1.2"}
+
+# ---- images ----
+# Image models that take their shape as aspect_ratio beside a size in
+# megapixels: id -> the shape sent when the step has none. Only for a run
+# without a catalog row, and only these: a leftover aspect must not go to any
+# other model.
 ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
+# Sizes that a picture model takes beside the resolutions in its catalog row.
+EXTRA_IMAGE_SIZES = {"gpt-image-2.6-flare": ("960x960",), "gpt-image-2.6-sunburst": ("960x960",)}
+# Edit models that demand a FIXED, ORDERED set of input images. Nothing in the live catalog
+# declares a minimum — a full 215-model scan (2026-07-31) found no min_items/min_input_images
+# field, only free text — so the roles live here. The order IS the slot order: role 1 = the
+# ``image`` port, role 2 = ``image2``, … (flux vto auto-detects the wearer either way, but a
+# garment-first send is charged and drifts the identity toward the garment photo's model).
+IMG_INPUT_ROLES = {
+    "flux-pro/v1/vto": ("person", "garment"),
+    "google/virtual-try-on": ("person", "garment"),
+    "bria/virtual-try-on": ("person", "garment"),
+    "bria/product-holding": ("person", "product"),
+}
+# The longest long and short side of a picture, for models that say so in their description only.
+PICTURE_SIDES = {"bytedance/dreamactor-v2": (1920, 1080)}
+# Models whose listed price is for each started block of this many megapixels, which they say in
+# their description only.
+PICTURE_BLOCKS = {"topaz/restore/image": 4}
+# Models whose pictures are always SVG.
+SVG_MODELS = frozenset(("ideogram/vector", "recraft-ai/recraft-vectorize/image-to-vector"))
+
+# ---- 3D models ----
+# 3D models that take a mesh and also build from scratch. A wired mesh goes with
+# input_mode "mesh", and only that mode needs one.
+MESH_MODE_MODELS = frozenset(("hyper3d/lowpoly",))
 
 # ---- LoRA ----
 # Model ids by the parameters they take their LoRAs in. The first row whose
@@ -54,6 +85,13 @@ AIR_MODEL_RE = re.compile(r"(?:persona|civitai|runware):", re.I | re.ASCII)
 # 107 krea, 111 SRPO, 160 Flex.1, 400 FLUX.2 and klein.
 AIR_NO_NEGATIVE_RE = re.compile(r"runware:(?:100|101|103|104|106|107|111|160|400)@", re.I | re.ASCII)
 
+# ---- video and music ----
+# Models that bill every sample they make -> the key of the number of samples,
+# its limits and its default, for a run without a catalog row.
+SAMPLE_COUNT_MODELS = (
+    (re.compile(r"mirelo-ai/sfx2", re.I | re.ASCII), {"key": "num_samples", "min": 1, "max": 4, "default": 2}),
+)
+
 # ---- audio ----
 # Native music endpoints take the text as prompt (lyrics stay separate) ...
 AUDIO_PROMPT_MODEL_RE = re.compile(
@@ -63,6 +101,12 @@ AUDIO_PROMPT_MODEL_RE = re.compile(
 AUDIO_STYLE_MODEL_RE = re.compile(r"yue2-3b/(?:text|music)-to-music$", re.I | re.ASCII)
 
 
+def current_model(ntype, model):
+    """The id that a step sends, trimmed. A Decide step's retired model is its successor."""
+    model = js_trim(model)
+    return RETIRED_DECIDE_MODELS.get(model, model) if ntype in ("decide", "decide-branch") else model
+
+
 def audio_dropped_keys(model):
     """The text keys a model rejects: it takes the text as prompt, or as style."""
     if AUDIO_PROMPT_MODEL_RE.search(model):
@@ -70,6 +114,23 @@ def audio_dropped_keys(model):
     return ("input", "prompt") if AUDIO_STYLE_MODEL_RE.search(model) else ()
 
 
+# Song models that refuse a request without lyrics.
+AUDIO_LYRICS_MODEL_RE = re.compile(r"/generate-song$|yue2-3b/(?:text|music)-to-music$", re.I | re.ASCII)
+# Sound effect models, told by their id or their name in the catalog. Nothing is
+# sung there: lyrics and instrumental are left out.
+SOUND_EFFECT_RE = re.compile(r"(?:^|[/\s._-])sfx|sound[\s_-]?effects?", re.I | re.ASCII)
+# Models with their own key for the file type -> that key, the types they take and
+# the one they make without it. For a run without a catalog row.
+AUDIO_FORMAT_MODELS = (
+    (re.compile(r"mirelo-ai/sfx2", re.I | re.ASCII),
+     {"key": "upload_audio_format", "values": ("wav", "mp3", "aac", "flac"), "default": "wav"}),
+)
+# Speech models that take a language. For a run without a catalog row.
+AUDIO_LANGUAGE_RE = re.compile(r"qwen[^/]*tts|seed-(?:speech-)?tts|^async/tts-pro|^heygen/heygen-voice",
+                               re.I | re.ASCII)
+# Of those -> the language that the editor used to fill in by itself. The others have a default, which is
+# "Auto" or blank.
+FILLED_IN_LANGUAGES = ((re.compile(r"heygen/heygen-voice", re.I | re.ASCII), "ar"),)
 # Keys that order more than one track. The steps keep one, so none is ever sent.
 SONG_COUNT_RE = re.compile(
     r"n|number_of_songs|.*(?:generation_count|num_?songs|song_?count).*", re.I | re.ASCII | re.S)

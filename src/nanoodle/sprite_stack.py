@@ -1,11 +1,11 @@
 """Local sprite slicing, orthographic projection and turntable rendering."""
-import json
 import math
 from itertools import chain
 
 from .errors import NanoodleError
-from .fields import is_true, number_within, round_half_up
+from .fields import is_true, json_text, number_within, round_half_up
 from .media import make_data_url, media_bytes
+from .mesh_file import open_mesh
 
 
 def view_settings(fields):
@@ -130,7 +130,6 @@ def run_sprite(engine, node, inp, on_cost):
     if not inp.get(source_port):
         raise NanoodleError(f"Wire {source_port} into {node.type}.", code="missing-input")
     fetch = engine.local_fetcher()
-    raw = media_bytes(inp[source_port], fetch)
     fields = node.fields
     out = {}
 
@@ -145,7 +144,9 @@ def run_sprite(engine, node, inp, on_cost):
         palette = None
         if slice_settings(fields)[2] and inp.get("paletteImage"):
             palette = decode_image(media_bytes(inp["paletteImage"], fetch))
-        width, height, atlases, layout = slice_sequence(raw, fields, palette, decode_image, check_cancel=check_cancel)
+        width, height, atlases, layout = open_mesh(
+            inp["model"], ("glb", "gltf", "ply"), lambda source: media_bytes(source, engine.model_fetcher()),
+            lambda raw: slice_sequence(raw, fields, palette, decode_image, check_cancel=check_cancel))
         first = next(atlases)
         motion = layout.get("animation")
         if motion:
@@ -153,12 +154,13 @@ def run_sprite(engine, node, inp, on_cost):
         else:
             data = encode_png(width, height, first)
         out["sheet"] = media(data, "image/png")
-        out["layout"] = json.dumps(layout, separators=(",", ":"), allow_nan=False)
+        out["layout"] = json_text(layout)
         view = _Projection((width, height, first), {})
         yaw = 35
     else:
         from .sprite_animation import read_stack_animation
 
+        raw = media_bytes(inp["sheet"], fetch)
         animation = read_stack_animation(raw)
         view = _Projection(animation.sheet(0) if animation else decode_image(raw), fields)
         yaw = _yaw(fields, "yaw", 35)

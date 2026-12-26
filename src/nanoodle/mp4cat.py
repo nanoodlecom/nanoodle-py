@@ -1,7 +1,7 @@
-"""Join matching MP4 clips by copying their compressed pictures and sound.
+"""Read and write MP4 files, and join matching clips by copying their compressed pictures and sound.
 
-Nothing is decoded, so nothing is lost and no other program is needed. That is
-only right for clips made the same way; ``join`` answers None whenever there is
+For a join nothing is decoded, so nothing is lost and no other program is needed. That
+is only right for clips made the same way; ``join`` answers None whenever there is
 any doubt, and ffmpeg encodes them anew instead.
 
 The edit list says where a track starts playing: a picture track with B-frames
@@ -18,6 +18,9 @@ _MOVIE_SCALE = 1000
 
 class _Doubt(Exception):
     """This file holds something a plain copy may get wrong."""
+
+
+_UNREADABLE = _Doubt, struct.error, IndexError, ZeroDivisionError, OverflowError
 
 
 # ---- reading ---------------------------------------------------------------------
@@ -120,16 +123,25 @@ def _read_edit(data, track, movie, scale):
     return first, first + duration * scale / movie_scale if duration else None
 
 
+def _inside_track(data, box):
+    """(the boxes of a track, those of its media, its kind)."""
+    _start, body, end = box
+    track = _boxes(data, body, end)
+    media = _inside(data, track, b"mdia")
+    return track, media, bytes(data[_only(media, b"hdlr")[1] + 8:][:4])
+
+
 class _Track:
-    """One track: its settings, and [offset, size, duration, shown later by, is a key frame] of every sample."""
+    """One track: its settings, and [offset, size, duration, shown later by, is a key frame] of every sample.
+
+    ``start`` and ``end`` are the ticks between which it plays. When its edit list says something else than
+    that, they are those of the whole track, and ``odd_edit`` is the reason why it cannot be joined.
+    """
 
     def __init__(self, data, box, movie):
-        _start, body, end = box
-        track = _boxes(data, body, end)
-        media = _inside(data, track, b"mdia")
+        track, media, self.kind = _inside_track(data, box)
         _start, mdhd, _end = _only(media, b"mdhd")
         self.scale, = struct.unpack_from(">I", data, mdhd + (20 if data[mdhd] == 1 else 12))
-        self.kind = bytes(data[_only(media, b"hdlr")[1] + 8:][:4])
         if self.kind not in (b"vide", b"soun") or not self.scale:
             raise _Doubt("a track that is neither picture nor sound")
         table = _inside(data, media, b"minf", b"stbl")
@@ -138,10 +150,12 @@ class _Track:
         _start, _body, end = _only(track, b"tkhd")
         self.matrix = struct.unpack_from(">9i", data, end - 44)
         self.size = struct.unpack_from(">II", data, end - 8)
-        self.start, self.end = _read_edit(data, track, movie, self.scale)
+        self.odd_edit = None
+        try:
+            self.start, self.end = _read_edit(data, track, movie, self.scale)
+        except _Doubt as doubt:
+            self.start, self.end, self.odd_edit = 0, None, doubt
         self.samples = self._read_samples(data, table)
-        if self.kind == b"vide":
-            self._check_all_shown()
 
     @staticmethod
     def _read_samples(data, table):
@@ -173,7 +187,7 @@ class _Track:
             raise _Doubt("samples without a place")
         return samples
 
-    def _check_all_shown(self):
+    def check_all_shown(self):
         at = 0
         for _offset, _size, duration, later, _key in self.samples:
             if at + later < self.start or (self.end is not None and at + later >= self.end):
@@ -194,17 +208,44 @@ class _Track:
         return struct.unpack_from(">H", sound, 24), struct.unpack_from(">H", sound, 32), _aac_setup(self.entry)
 
 
-def _read(data):
-    """{kind: track} of one clip, pictures first."""
+def _movie(data):
     top = _boxes(data, 0, len(data))
     if b"ftyp" not in top or b"moof" in top:
         raise _Doubt("not a plain MP4")
-    movie = _inside(data, top, b"moov")
+    return _inside(data, top, b"moov")
+
+
+def _read(data):
+    """{kind: track} of one clip, pictures first."""
+    movie = _movie(data)
     tracks = [_Track(data, box, movie) for box in movie.get(b"trak", ())]
     by_kind = {track.kind: track for track in sorted(tracks, key=lambda track: track.kind != b"vide")}
     if len(by_kind) != len(tracks) or b"vide" not in by_kind:
         raise _Doubt("other tracks than one picture and one sound")
+    for track in tracks:
+        if track.odd_edit:
+            raise track.odd_edit
+    by_kind[b"vide"].check_all_shown()
     return by_kind
+
+
+def is_mp4(data):
+    return data[4:8] == b"ftyp"
+
+
+def is_plain_aac(entry):
+    """Can the packets of this sound track go into another file as they are? QuickTime has other versions of it."""
+    return _named(entry, b"esds") is not None and entry[32:34] == b"\0\0"
+
+
+def first_track(data, kind):
+    """The first track of a kind, b"vide" or b"soun". None when there is none, or it holds something unknown."""
+    try:
+        movie = _movie(data)
+        box = next((box for box in movie.get(b"trak", ()) if _inside_track(data, box)[2] == kind), None)
+        return box and _Track(data, box, movie)
+    except _UNREADABLE:
+        return None
 
 
 # ---- joining ---------------------------------------------------------------------
@@ -293,7 +334,7 @@ def join(clips):
     """The clips after each other as one MP4, or None when ffmpeg has to make it."""
     try:
         return _join([bytes(clip) for clip in clips])
-    except (_Doubt, struct.error, IndexError, ZeroDivisionError, OverflowError):
+    except _UNREADABLE:
         return None
 
 
@@ -310,21 +351,35 @@ def _join(clips):
     if b"soun" in merged:
         _follow_pictures(merged[b"soun"], starts[b"soun"], first[b"soun"].scale, merged[b"vide"], first[b"vide"].scale)
 
+    return write([(track, starts[kind][0], [sample for clip in merged[kind] for sample in clip],
+                   [packet for data, samples in zip(clips, merged[kind]) for packet in packets_of(data, samples)])
+                  for kind, track in first.items()])
+
+
+def packets_of(data, samples):
+    return [data[offset:offset + size] for offset, size, *_rest in samples]
+
+
+def write(tracks, tables_first=False):
+    """An MP4 of (track, the tick where it starts to play, its samples, their bytes), without a date in it.
+    ``tables_first``: a player can start before it has the whole file."""
+    def tables(at):
+        boxes, longest = [], 0
+        for number, (track, start, samples, packets) in enumerate(tracks, 1):
+            *offsets, at = accumulate(map(len, packets), initial=at)
+            box, duration = _track_box(number, track, start, samples, offsets)
+            boxes.append(box)
+            longest = max(longest, duration)
+        return _box(
+            b"moov",
+            _full(b"mvhd", struct.pack(">5IH10x", 0, 0, _MOVIE_SCALE, longest, 65536, 0x0100),
+                  struct.pack(">9i", *_IDENTITY), bytes(24), struct.pack(">I", len(tracks) + 1)),
+            *boxes)
+
     file_type = _box(b"ftyp", b"isom", struct.pack(">I", 512), b"isomiso2avc1mp41")
-    media, tracks, at = [], [], len(file_type) + 8
-    for number, (kind, track) in enumerate(first.items(), 1):
-        offsets = []
-        for data, samples in zip(clips, merged[kind]):
-            for offset, size, *_rest in samples:
-                offsets.append(at)
-                media.append(data[offset:offset + size])
-                at += size
-        samples = [sample for clip in merged[kind] for sample in clip]
-        tracks.append(_track_box(number, track, starts[kind][0], samples, offsets))
-    boxes, durations = zip(*tracks)
-    movie = _box(
-        b"moov",
-        _full(b"mvhd", struct.pack(">5IH10x", 0, 0, _MOVIE_SCALE, max(durations), 65536, 0x0100),
-              struct.pack(">9i", *_IDENTITY), bytes(24), struct.pack(">I", len(tracks) + 1)),
-        *boxes)
-    return b"".join((file_type, struct.pack(">I4s", at - len(file_type), b"mdat"), *media, movie))
+    media = [packet for *_rest, packets in tracks for packet in packets]
+    head = struct.pack(">I4s", 8 + sum(map(len, media)), b"mdat")
+    at = len(file_type) + len(head)
+    if tables_first:
+        return b"".join((file_type, tables(at + len(tables(0))), head, *media))
+    return b"".join((file_type, head, *media, tables(at)))

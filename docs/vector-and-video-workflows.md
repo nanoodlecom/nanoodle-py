@@ -54,6 +54,7 @@ python -m nanoodle run trace.json --input Source=@sticker.png --out ./traced
 
 Open the file reported for `Vector`. An SVG response has media type
 `image/svg+xml` and should save as `Vector.svg`. Keep those bytes intact.
+A local step such as Resize can use it too. That needs Chromium.
 
 For `ideogram/vector`, the `convert` operation accepts a blank instruction
 when you supply the image. To generate a drawing from words, use an Image

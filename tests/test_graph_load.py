@@ -67,15 +67,15 @@ class LoaderSemanticsTest(unittest.TestCase):
         }, api_key="k")
         self.assertEqual(wf.graph.links[0].to_port, "text")
 
-    def test_dangling_links_are_retained_but_do_not_shape_io(self):
+    def test_dangling_links_are_retained_and_count_as_wired(self):
         for role, source, target in (("source", "nX", "n1"), ("target", "n1", "nX")):
             with self.subTest(role=role):
                 wf = Workflow.from_dict({"nodes": [{"id": "n1", "type": "text", "fields": {}}],
                                          "links": [{"id": "l1", "from": {"node": source, "port": "text"},
                                                     "to": {"node": target, "port": "text"}}]}, api_key="k")
                 self.assertEqual([l.id for l in wf.graph.links], ["l1"])
-                self.assertEqual([s.field for s in wf.inputs], ["text"])
-                self.assertEqual([s.node_id for s in wf.outputs], ["n1"])
+                self.assertEqual([s.field for s in wf.inputs], [] if role == "source" else ["text"])
+                self.assertEqual([s.node_id for s in wf.outputs], [] if role == "target" else ["n1"])
                 self.assertIn('missing %s node "nX"' % role, wf.warnings[0])
                 with self.assertRaises(NanoodleError) as ctx:
                     wf.run()
@@ -254,7 +254,7 @@ class TargetWireTest(unittest.TestCase):
 
     def test_runtime_inputs_and_known_field_overrides_are_structurally_valid(self):
         targets = {
-            "llm": ("prompt", "system", "model", "img", "img2", "audio"),
+            "llm": ("prompt", "system", "model", "img", "img2", "audio", "video"),
             "edit": ("prompt", "image", "image2"),
             "decide": ("text", "img2", "question", "options", "levels"),
             "combine": ("vid1", "clip2"),
@@ -271,16 +271,6 @@ class TargetWireTest(unittest.TestCase):
             for port in ports:
                 with self.subTest(node_type=node_type, port=port):
                     self.assertEqual(materialize(self._graph(node_type, port)).warnings, [])
-
-    def test_browser_only_inputs_report_the_python_runtime_limit(self):
-        graph = self._graph("llm", "video")
-        graph["nodes"][0]["type"] = "vupload"
-        graph["links"][0]["from"]["port"] = "video"
-        wf = Workflow.from_dict(graph, api_key="k", http=tripwire_http)
-        self.assertIn('input "video", which the Python SDK cannot send', wf.warnings[0])
-        with self.assertRaises(NanoodleError) as ctx:
-            wf.run()
-        self.assertEqual(str(ctx.exception), wf.warnings[0])
 
 
 class CompetingInputTest(unittest.TestCase):

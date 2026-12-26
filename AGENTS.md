@@ -39,7 +39,7 @@ node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle" --filter sm
 node conformance/sync.mjs --check                     # are the shared copies unchanged
 ```
 
-To test Render 3D, install the extra `render3d`, set `NANOODLE_CHROME` to a Chrome or Chromium, and set `NANOODLE_TEST_RENDER3D=1`. Without that last variable the unit test is skipped. The 3D cases of the kit are skipped when it finds no browser, and fail when the extra is missing.
+To test Render 3D, Lettering, Video lettering, Texture maker recipes, Game, Draw 2D and Build 3D, install the extra `render3d`, set `NANOODLE_CHROME` to a Chrome or Chromium, and set `NANOODLE_TEST_RENDER3D=1`. Without that last variable the unit tests that need a browser are skipped. The cases of the kit for these steps are skipped when it finds no browser, and fail when the extra is missing. Where Chromium's sandbox cannot start, as in a container, also set `NANOODLE_CHROME_NO_SANDBOX=1`: the tests of Game, Draw 2D and Build 3D run only pages from this repo.
 
 Free commands to try a change by hand (save [greeting.json](https://nanoodle.com/guide/greeting.json) first):
 
@@ -85,9 +85,9 @@ python -m nanoodle run greeting.json --json
 
 ## What depends on this repo
 
-- **Website.** `llms-full.txt` in [nanoodle](https://github.com/nanoodlecom/nanoodle) copies the README intro and the sections "At a glance", "Install", "Quickstart (library)", "CLI" and "Supported nodes". Keep those headings. After changing them, run `NANOODLE_PY=<this checkout> node scripts/gen-llms-full.mjs` there. The table under "Supported nodes" must keep its header `| runs | node types |` and three rows, and must not name `composite` or `depthshift`, which the editor does not have.
+- **Website.** `llms-full.txt` in [nanoodle](https://github.com/nanoodlecom/nanoodle) copies the README intro and the sections "At a glance", "Install", "Quickstart (library)", "CLI" and "Supported nodes". Keep those headings. After changing them, run `NANOODLE_PY=<this checkout> node scripts/gen-llms-full.mjs` there. The table under "Supported nodes" must keep its header `| runs | node types |` and three rows, and must not name `depthshift`, which the editor does not have.
 - **Links from outside** go to `#install`, `#render-a-3d-model-locally` and `#make-a-sprite-animation` in the README, and to `docs/`.
-- **`src/nanoodle/render3d_assets/`** has the same files as the `render3d-assets` folder of nanoodle-js.
+- **`src/nanoodle/render3d_assets/`** and **`src/nanoodle/page_assets/`** have the same files as the `render3d-assets` and `page-assets` folders of nanoodle-js. `conformance/sync.mjs` checks them. Do not edit them here.
 - Existing keys of the report, events and names in `nanoodle.__all__` are public. Add, do not rename.
 
 ## Release

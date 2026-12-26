@@ -3,6 +3,7 @@
 import json
 import math
 import threading
+import time
 from collections.abc import Callable, Mapping
 from typing import Any, Optional, Union
 
@@ -200,15 +201,16 @@ class Workflow(object):
         if cancel is not None and not callable(getattr(cancel, "is_set", None)):
             raise NanoodleError("cancel must be a threading.Event or an object with is_set()",
                                 code="invalid-setting")
+        deadline = None if limit is None else time.monotonic() + limit
         graph = self._copy_graph()
         order, wires = prepare(
             graph, specs=self.inputs, unlisted=self._unlisted_inputs, setting_specs=self.settings,
             inputs=self._normalize_inputs(inputs), settings=settings, catalog=self.catalog,
             can_pay=bool(self._api_key) or self._payment is not None, api_key=self._api_key,
-            base_url=self._make_engine(None).base_url)
+            base_url=self._make_engine(None).base_url, deadline=deadline, cancel=cancel)
         return GraphRun(graph, order, wires, self._make_engine, catalog=self.catalog,
                         prompt_caps=self._prompt_caps, on_progress=on_progress, timeout=limit,
-                        cancel=cancel, max_concurrency=max_concurrency).run()
+                        deadline=deadline, cancel=cancel, max_concurrency=max_concurrency).run()
 
     # ---- internals ------------------------------------------------------------
 

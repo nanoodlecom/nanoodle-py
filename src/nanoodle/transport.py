@@ -22,7 +22,8 @@ from urllib.parse import quote, urljoin, urlsplit
 from . import http_pool
 from .errors import NanoodleError
 from .http_pool import origin_of
-from .unset import js_trim
+from .unset import js_string, js_trim, well_formed
+from .web_address import is_local_link, web_address
 
 # Characters left as they are in a URL; the rest (spaces, accents) is escaped,
 # as a browser does. "%" is among them, so an escaped URL does not change.
@@ -82,12 +83,27 @@ def _ran_out(error, timeout):
     return isinstance(error, TimeoutError) and error.errno is None and timeout is not None
 
 
-def _read_response(resp, url, timeout, answered):
+def _read_in_pieces(resp, arrived):
+    pieces = []
+    while piece := resp.read1(65536):
+        pieces.append(piece)
+        arrived(piece)
+    if resp.length:     # the server said that there is more
+        raise IncompleteRead(b"".join(pieces), resp.length)
+    return b"".join(pieces)
+
+
+def _read_response(resp, url, timeout, answered, enough, arrived):
     status, headers = resp.status, dict((resp.headers or {}).items())
     if answered is not None:
         answered(HttpResponse(status, headers, None))
     try:
-        return HttpResponse(status, headers, resp.read())
+        if arrived and status < 300:
+            return HttpResponse(status, headers, _read_in_pieces(resp, arrived))
+        body = resp.read(enough)
+        if enough and len(body) < enough and resp.length:   # read(n) does not say that the body broke off
+            raise IncompleteRead(body, resp.length)
+        return HttpResponse(status, headers, body)
     except (HTTPException, OSError) as error:
         # A failed read can still carry the provider's charge in the headers.
         # Do not pass incomplete content off as a usable JSON or media body.
@@ -148,14 +164,14 @@ class _ProxyHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
         return self._open(http_pool.HttpsConnection, req, context=http_pool.tls_context())
 
 
-def _through_proxy(method, url, headers, body, timeout, whole, leaving, answered):
+def _through_proxy(method, url, headers, body, timeout, whole, leaving, answered, enough, arrived):
     """One request through the proxy the environment names, on its own connection."""
     handler = _ProxyHandler(timeout, leaving)
 
     def read(resp):
         if not whole:
             handler.conn.limit_each_read()
-        return _read_response(resp, url, timeout, answered)
+        return _read_response(resp, url, timeout, answered, enough, arrived)
 
     try:
         with urllib.request.build_opener(_NoRedirect(), handler).open(
@@ -185,13 +201,16 @@ def _exchange(conn, method, target, headers, body, may_retry):
     return conn.getresponse(), True
 
 
-def default_http(method, url, headers=None, body=None, timeout=None, *, whole=None, leaving=None, answered=None):
+def default_http(method, url, headers=None, body=None, timeout=None, *, whole=None, leaving=None, answered=None,
+                 enough=None, arrived=None):
     """Send one request and return its answer, a redirect included: whoever sends
     credentials decides where they may go (see ``send``).
 
     ``whole``: ``timeout`` limits the exchange with its body. The default is every method but GET.
     ``leaving()`` is called right before the first byte of the request leaves, and stops it by
-    raising. ``answered(response)`` is called with the status and the headers, before the body.
+    raising. ``answered(response)`` is called with the status and the headers, before the body, which
+    it stops by raising. After ``enough`` bytes the rest of the body is left. ``arrived(bytes)`` hears
+    each piece of the body of a 2xx answer, and gives up the rest by raising.
     """
     since = time.monotonic()
     if isinstance(body, str):
@@ -203,7 +222,7 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
     url = quote(url, safe=_URL_SAFE, errors="replace")
     headers = dict(headers or {})
     if http_pool.uses_proxy(url):
-        return _through_proxy(method, url, headers, body, timeout, whole, leaving, answered)
+        return _through_proxy(method, url, headers, body, timeout, whole, leaving, answered, enough, arrived)
     parts = urlsplit(url)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
     conn = http_pool.POOL.take(origin, http_pool.IDLE_GET_S if method == "GET" else http_pool.IDLE_POST_S)
@@ -233,7 +252,11 @@ def default_http(method, url, headers=None, body=None, timeout=None, *, whole=No
             raise
     if not whole:
         conn.limit_each_read()
-    result = _read_response(resp, url, timeout, answered)
+    try:
+        result = _read_response(resp, url, timeout, answered, enough, arrived)
+    except NanoodleError:       # answered() or arrived() stopped it
+        conn.close()
+        raise
     # Only a connection whose answer was read to its end can carry another request.
     if sent_whole and resp.status >= 200 and resp.isclosed() and not resp.will_close and result.complete:
         http_pool.POOL.put(origin, conn)
@@ -262,7 +285,27 @@ def same_origin(a, b):
     return a is not None and a == origin_of(b)
 
 
-def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow, leaving=None, answered=None):
+def ask_once(http, method, url, headers=None, body=None, timeout=None, *, leaving=None, answered=None, enough=None,
+             arrived=None):
+    """One request, without its redirects. The hooks are those of ``default_http``. Another transport cannot
+    say when a request leaves, so there ``leaving`` and ``answered`` come before and after its call. It always
+    gives the whole body, and ``arrived`` does not come.
+    """
+    given = {} if body is None else {"body": body}
+    if http is default_http:
+        hooks = {"leaving": leaving, "answered": answered, "enough": enough, "arrived": arrived}
+        given.update((name, hook) for name, hook in hooks.items() if hook)
+        leaving = answered = None
+    if leaving:
+        leaving()
+    resp = http(method, url, headers=headers, timeout=timeout, **given)
+    if answered:
+        answered(resp)
+    return resp
+
+
+def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow, leaving=None, answered=None,
+         arrived=None):
     """Send a request and follow the redirects ``may_follow(status, from_url, to_url)`` allows.
 
     Everything this library sends goes through here, because a redirect carries
@@ -270,20 +313,13 @@ def send(http, method, url, headers=None, body=None, timeout=None, *, may_follow
     nothing is sent to the new address. The answer, or the error, has the answers
     on the way in ``redirects``: they can say what the request cost.
 
-    ``leaving`` and ``answered`` as in ``default_http``, for each hop. Another transport cannot say
-    when a request leaves, so there they come before and after its call.
+    ``leaving``, ``answered`` and ``arrived`` as in ``ask_once``, for each hop.
     """
     hops = ()
-    ours = http is default_http
-    hooks = {name: hook for name, hook in (("leaving", leaving), ("answered", answered)) if ours and hook}
     try:
         for _ in range(MAX_REQUESTS):
-            opts = {} if body is None else {"body": body}
-            if leaving and not ours:
-                leaving()
-            resp = http(method, url, headers=headers, timeout=timeout, **opts, **hooks)
-            if answered and not ours:
-                answered(resp)
+            resp = ask_once(http, method, url, headers, body, timeout, leaving=leaving, answered=answered,
+                            arrived=arrived)
             if isinstance(resp, HttpResponse):
                 resp.redirects = hops
             target = redirect_target(resp, url)
@@ -312,9 +348,34 @@ def within_origin(_status, url, target):
     return same_origin(url, target)
 
 
-def to_any_host(_status, _url, target):
-    """Requests without credentials: any http(s) address."""
-    return origin_of(target) is not None
+DOWNLOAD_REDIRECTS = 20     # as many as a browser follows
+
+
+def follow_download(ask, url):
+    """The answer of ``ask(address)`` to a request without credentials for the file at ``url``, after its redirects.
+
+    A link to somebody else's server may not lead to this computer or its network, where whoever wrote the link
+    could choose what is read.
+    """
+    def refuse(why):
+        error = NanoodleError("the link to %s %s" % (shown_host(url), why), code="download")
+        error.url = url
+        return error
+
+    here, public = web_address(url), not is_local_link(url)
+    address = here.href if here and origin_of(url) is None else url     # "https:/host/a.png" opens in a browser too
+    for _ in range(DOWNLOAD_REDIRECTS + 1):
+        resp = ask(address)
+        location = resp.headers.get("location") if resp.status in (301, 302, 303, 307, 308) else None
+        if not location:
+            return resp
+        here = web_address(location, here)
+        if here is None:
+            raise refuse("redirected to no usable location")
+        if public and is_local_link(here.href):
+            raise refuse("leads to your own computer or network, so it was not followed. Use a public one")
+        address = here.href
+    raise refuse("redirected more than %d times" % DOWNLOAD_REDIRECTS)
 
 
 # Statuses worth asking again for something that is only read.
@@ -345,6 +406,17 @@ class SilentDownload(NanoodleError):
 _DOWNLOAD_ATTEMPTS = 30
 _DOWNLOAD_STALL_LIMIT = 3
 _CONTENT_RANGE_RE = re.compile(r"bytes (\d+)-(\d+)/(\d+|\*)")
+
+
+def _open_url(request, timeout):
+    """urlopen, but a redirect is an answer, without its body."""
+    try:
+        return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        if error.code >= 400:
+            raise
+        with error:
+            return HttpResponse(error.code, error.headers, None)
 
 
 def _content_length(resp):
@@ -433,7 +505,7 @@ def download_to_file(url, path, headers=None, timeout=None,
         raise ValueError("attempts must be positive")
     if sleep is None:
         sleep = time.sleep
-    if origin_of(url) is None:      # urllib would open a file: address
+    if web_address(url) is None:    # urllib would open a file: address
         raise NanoodleError("%s is not an http(s) address" % shown_url(url), code="download")
     dest_dir = os.path.dirname(os.path.abspath(path))
     fd, tmp_path = tempfile.mkstemp(dir=dest_dir, prefix=".nanoodle-dl-",
@@ -448,13 +520,14 @@ def download_to_file(url, path, headers=None, timeout=None,
     try:
         for attempt in range(1, attempts + 1):
             before = received
-            req = urllib.request.Request(url, method="GET", headers=headers or {})
+            asked = dict(headers or {})
             if received:
-                req.add_header("Range", "bytes=%d-" % received)
+                asked["Range"] = "bytes=%d-" % received
                 if validator:
-                    req.add_header("If-Range", validator[1])
+                    asked["If-Range"] = validator[1]
             try:
-                response = urllib.request.urlopen(req, timeout=timeout)
+                response = follow_download(lambda address: _open_url(
+                    urllib.request.Request(address, method="GET", headers=asked), timeout), url)
             except urllib.error.HTTPError as e:
                 status = e.code
                 e.close()
@@ -522,15 +595,16 @@ def download_to_file(url, path, headers=None, timeout=None,
 def encode_multipart(fields, file_field, filename, file_bytes, file_mime):
     """Build a multipart/form-data body. Returns (content_type, body_bytes).
 
-    ``fields`` are plain text form fields; the file part is named ``file_field``
-    (the NanoGPT transcription endpoint REQUIRES the name "file")."""
+    ``fields`` are plain text form fields, a list as several with the name and "[]". The file part is named
+    ``file_field`` (the NanoGPT transcription endpoint REQUIRES the name "file")."""
     boundary = "----nanoodle" + uuid.uuid4().hex
     lines = []
-    for name, value in fields.items():
+    for name, value in ((name + "[]" * isinstance(value, list), item) for name, value in fields.items()
+                        for item in (value if isinstance(value, list) else [value])):
         lines.append(b"--" + boundary.encode("ascii"))
         lines.append(('Content-Disposition: form-data; name="%s"' % name).encode("utf-8"))
         lines.append(b"")
-        lines.append(str(value).encode("utf-8"))
+        lines.append(well_formed(js_string(value)).encode("utf-8"))
     lines.append(b"--" + boundary.encode("ascii"))
     lines.append(('Content-Disposition: form-data; name="%s"; filename="%s"'
                   % (file_field, filename)).encode("utf-8"))

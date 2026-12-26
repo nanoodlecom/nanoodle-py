@@ -26,7 +26,7 @@ from nanoodle.cli.save import ResultSaver
 from nanoodle.decide import decide_run
 from nanoodle.engine import Engine
 from nanoodle.errors import LoadWarning
-from nanoodle.local_media import _last_picture_end
+from nanoodle.local_media import _end_of, _read_pictures
 from nanoodle.media import make_data_url
 from nanoodle.scheduler import GraphRun
 from nanoodle.transport import HttpResponse, RequestNotSent
@@ -377,9 +377,10 @@ class ValuesTest(unittest.TestCase):
             found = {"packets": [{"pts_time": at, **({"duration_time": length} if length else {})} for at, length in times],
                      "format": {"start_time": start}}
             with mock.patch("nanoodle.local_media._ffprobe", return_value=found):
-                return _last_picture_end("x", {})
+                return _end_of(_read_pictures("x", {})[1])
         self.assertAlmostEqual(packets(("0.0", "0.1"), ("0.2", "0.1"), ("0.1", "0.1")), 0.3)
         self.assertAlmostEqual(packets(("1.0", None), ("1.25", None), start="1.0"), 0.5)
+        self.assertAlmostEqual(packets(("0.0", "0.04"), ("0.2", "0.001")), 0.4, msg="1 ms is no length")
         self.assertIsNone(packets(("N/A", None)))
 
 

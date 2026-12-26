@@ -184,7 +184,7 @@ class PollLifecycleTest(unittest.TestCase):
         with mock.patch("nanoodle.engine.time") as clock, mock.patch.object(Engine, "sleep", sleep):
             clock.monotonic.side_effect = lambda: elapsed
             with self.assertRaisesRegex(NodeCancelled, "run timed out"):
-                list(engine._poll_statuses("/api/video/status", 0.125, 1.0))
+                list(engine.poll_job("/api/video/status", 0.125, 1.0, "job-1", "video"))
         self.assertEqual(calls, [0.125])
 
 

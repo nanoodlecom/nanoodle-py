@@ -18,7 +18,7 @@ from tests.test_cli import run_cli
 
 from nanoodle import NanoodleError, RunError
 from nanoodle.decide import (DECIDE_IMG_FALLBACK, DecideGateClosed, decide_image_limits,
-                             decide_merge_orders, decide_question_for, decide_run)
+                             decide_merge_orders, decide_outputs, decide_question_for, decide_run)
 from nanoodle.errors import GatedOutputError
 
 HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
@@ -115,6 +115,25 @@ class DecidePureTest(unittest.TestCase):
                        {"maxImages": 2, "maxDimension": 512, "maxEncodedBytes": 240000}, None, None)
         with self.assertRaisesRegex(NanoodleError, "nothing to judge"):
             decide_run({"mode": "yesno"}, "m", "", [], None, None, None)
+
+    def test_the_probabilities_of_the_levels_may_be_a_list(self):
+        for given in ([0.1, "0.7", None, 0.2], {"0": 0.1, "1": "0.7", "3": 0.2}):
+            out = decide_run({"mode": "score"}, "m", "an essay", [], None, lambda _b: {
+                "answers": {"answer": {"type": "score", "score": 1, "probabilities": given}}}, None)
+            self.assertEqual([(row["p"], row["win"]) for row in out["decision"]["rows"]],
+                             [(0.1, False), (0.7, True), (0, False), (0.2, False)])
+
+    def test_the_number_of_the_picked_picture_is_read_from_the_start_of_the_answer(self):
+        for choice, number in (("image_2", 2), ("2", 2), ("image_2 (sharper)", 2), ("the first", 1), ("image_9", 9)):
+            out = decide_outputs("pick", {"type": "choice", "choice": choice}, {"criteria": {"image_1": "", "image_2": ""}},
+                                 ["a", "b"], None, "m")
+            self.assertEqual((out["text"], out["image"]), ("image %d" % number, {1: "a", 2: "b"}.get(number, "")))
+
+    def test_a_number_as_the_answer_marks_its_label_as_the_winner(self):
+        out = decide_run({"mode": "choose", "options": "1\n2"}, "m", "judge", [], None, lambda body: {"answers": {"answer": {
+            "type": "choice", "choice": 2, "probabilities": {"1": 0.2, "2": 0.8}}}, "usage": usage(0.00001)}, None)
+        self.assertEqual(out["text"], "2")
+        self.assertEqual([(row["label"], row["win"]) for row in out["decision"]["rows"]], [("1", False), ("2", True)])
 
     def test_gate_raises_a_gate_not_a_failure(self):
         with self.assertRaises(DecideGateClosed) as cm:

@@ -4,22 +4,29 @@ Mirrors the loader semantics of the nanoodle editor (applyGraphData) and the
 exported-app runtime (play.html RUNTIME_JS runGraph step 1).
 """
 
-import json
+import itertools
 import math
 import re
 
-from .branches import PORTS as BRANCH_PORTS, potentially_skipped_nodes
+from .branches import is_branch_decider, plan_branches, potentially_skipped_nodes
 from .errors import LoadWarning, NanoodleError
-from .fields import is_true, number_of
-from .unset import js_string
+from .fields import is_true, number_of, strict_json
+from .models import RETIRED_DECIDE_MODELS, current_model
+from .public_link import saved_link
+from .texture_recipe import texture_recipe
+from .unset import js_string, js_trim
 
 # Dynamic input-port families (SPEC-engine execution step 4).
-IMG_PORT_RE = re.compile(r"^img\d*$")        # llm vision slots, decide candidates
-EDIT_IMG_RE = re.compile(r"^image\d*$")      # edit multi-reference: image, image2, ...
-VID_PORT_RE = re.compile(r"^vid\d*$")        # combine clips
-CLIP_PORT_RE = re.compile(r"^clip\d*$")      # combine clips (spec alias)
-REF_PORT_RE = re.compile(r"^ref\d*$")        # tvideo + vedit reference images
-VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)$")   # model3d: further views after image
+IMG_PORT_RE = re.compile(r"^img[0-9]*\Z")        # llm vision slots, decide candidates
+EDIT_IMG_RE = re.compile(r"^image[0-9]*\Z")      # edit multi-reference: image, image2, ...
+VID_PORT_RE = re.compile(r"^vid[0-9]*\Z")        # combine clips
+CLIP_PORT_RE = re.compile(r"^clip[0-9]*\Z")      # combine clips (spec alias)
+SOUND_PORT_RE = re.compile(r"^audio[0-9]*\Z")    # mixaudio sounds
+REF_PORT_RE = re.compile(r"^ref[0-9]*\Z")        # reference pictures of the video steps
+REF_VIDEO_PORT_RE = re.compile(r"^refvideo[0-9]*\Z")
+REF_AUDIO_PORT_RE = re.compile(r"^refaudio[0-9]*\Z")
+VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)\Z")   # model3d: further views after image
+MESH_PORT_RE = re.compile(r"^mesh[0-9]*\Z")      # a game's 3D models: `model` is the chat model
 MAX_FRAMES = 48
 _FRAME_PORT_INDEX = {"frame%d" % i: i for i in range(1, MAX_FRAMES + 1)}
 
@@ -41,10 +48,14 @@ def frame_count(fields, wires, node_id):
     return max(1, min(MAX_FRAMES, int(asked or 1)), wired_frames_floor(wires, node_id))
 
 
+_REFERENCES = [REF_PORT_RE, REF_VIDEO_PORT_RE, REF_AUDIO_PORT_RE]
+_PEOPLE = ["presenter_image", "presenter_audio", "guest_image", "guest_audio"]
+
 # Node type registry. outputs = [(port, kind)] with the PRIMARY port first.
 # extra_source_ports can be wired but don't change how terminal outputs are derived.
 # static = declared input port names; dynamic = port-name regexes.
 # network nodes need an API key.
+# A video step lists every input a model can add to it. Which of them a model takes is in video_reference.py.
 NODE_TYPES = {
     "text":       {"title": "Text",             "outputs": [("text", "text")]},
     "upload":     {"title": "Image input",      "outputs": [("image", "image")]},
@@ -53,8 +64,16 @@ NODE_TYPES = {
     "mupload":    {"title": "3D input",         "outputs": [("model", "model3d")]},
     "choice":     {"title": "Choice",           "outputs": [("text", "text")]},
     "join":       {"title": "Join",             "outputs": [("text", "text")], "static": ["a", "b"]},
-    "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio"],
+    "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video"],
                    "dynamic": [IMG_PORT_RE], "network": True},
+    # 🎮 Steps in which a chat model writes a program and repairs it (makers.py). The first output of a game is
+    # one web page. image, image2, …: pictures to use, or for the other two what it should look like.
+    "game":       {"title": "Game",             "outputs": [("game", "game"), ("image", "image"), ("map", "image"), ("cast", "image"), ("report", "text")],
+                   "static": ["game", "audio"], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
+    "draw2d":     {"title": "Draw 2D",          "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"), ("report", "text")],
+                   "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
+    "build3d":    {"title": "Build 3D",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
+                   "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
     "image":      {"title": "Image",            "outputs": [("image", "image")],
                    "extra_source_ports": ("images",), "network": True},
     "edit":       {"title": "Edit",             "outputs": [("image", "image")],
@@ -73,6 +92,14 @@ NODE_TYPES = {
                    "static": ["image"]},
     "composite":  {"title": "Composite images", "outputs": [("image", "image")],
                    "dynamic": [EDIT_IMG_RE]},
+    "mask":       {"title": "Mask",             "outputs": [("image", "image")],
+                   "static": ["image"]},
+    "qr":         {"title": "QR code",          "outputs": [("image", "image")],
+                   "static": ["image"]},
+    "lettering":  {"title": "Lettering",        "outputs": [("image", "image")],
+                   "static": ["material", "background"]},
+    "vlettering": {"title": "Video lettering",  "outputs": [("video", "video")],
+                   "static": ["video", "background", "audio", "material"]},
     "depthshift": {"title": "Depth Shift",      "outputs": [("video", "video")],
                    "static": ["image", "depth"]},
     "vision":     {"title": "Vision",           "outputs": [("text", "text")],
@@ -83,14 +110,16 @@ NODE_TYPES = {
                    "extra_source_ports": ("decision", "yes", "no"),
                    "static": ["text"], "dynamic": [IMG_PORT_RE], "network": True},
     "tvideo":     {"title": "Text→Video",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "dynamic": [REF_PORT_RE], "network": True},
+                   "static": [*_PEOPLE, "multi_prompt", "keyframes"], "dynamic": _REFERENCES, "network": True},
     "ivideo":     {"title": "Image→Video",      "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "static": ["image", "endframe"], "network": True},
-    # 🧊 3D: image + model ports are static; prompt is a field override. Output is a GLB.
-    "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("assets", "text")],
-                   "static": ["image", "model"], "dynamic": [VIEW_PORT_RE], "network": True},
+                   "static": ["image", "endframe", "multi_prompt", "element_list", "keyframes"],
+                   "dynamic": _REFERENCES, "network": True},
+    # 🧊 3D: the prompt is a field override. ``reference`` is a texture, style or mask picture.
+    "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("text", "text"), ("assets", "text")],
+                   "static": ["image", "model", "reference"], "dynamic": [VIEW_PORT_RE], "network": True},
     "vedit":      {"title": "Video edit",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "static": ["video", "image", "keyframe", "background"], "dynamic": [REF_PORT_RE], "network": True},
+                   "static": ["video", "image", "keyframe", "background", "endframe", "audio", *_PEOPLE],
+                   "dynamic": _REFERENCES, "network": True},
     "vframes":    {"title": "Video → frames",   "outputs": [("frame1", "image")],
                    "static": ["video"]},
     "combine":    {"title": "Combine videos",   "outputs": [("video", "video")],
@@ -98,13 +127,17 @@ NODE_TYPES = {
     "soundtrack": {"title": "Soundtrack",       "outputs": [("video", "video")],
                    "static": ["video", "audio"]},
     "lipsync":    {"title": "Avatar / lipsync", "outputs": [("video", "video")],
-                   "static": ["image", "audio"], "network": True},
+                   "static": ["image", "audio", "audio2"], "network": True},
     "music":      {"title": "Music",            "outputs": [("audio", "audio")], "network": True},
     "remix":      {"title": "Remix audio",      "outputs": [("audio", "audio")],
                    "static": ["audio"], "network": True},
     "tts":        {"title": "Speech",           "outputs": [("audio", "audio")], "network": True},
     "trim":       {"title": "Trim audio",       "outputs": [("audio", "audio")],
                    "static": ["audio"]},
+    "mixaudio":   {"title": "Mix audio",        "outputs": [("audio", "audio")],
+                   "dynamic": [SOUND_PORT_RE]},
+    "trimvideo":  {"title": "Trim video",       "outputs": [("video", "video")],
+                   "static": ["video"]},
     "extractaudio": {"title": "Extract audio",  "outputs": [("audio", "audio")],
                      "static": ["video"]},
     "transcribe": {"title": "Transcribe",       "outputs": [("text", "text")],
@@ -120,13 +153,17 @@ NODE_TYPES = {
     "comment":    {"title": "Comment",          "outputs": [], "note": True},
 }
 
+# The steps in which a chat model writes a program. They run two browsers as well.
+MAKER_TYPES = ("game", "draw2d", "build3d")
+
 # Field overrides consumed by the SDK runners. Keep their wireability independent
 # of stored values and modes: for example a Choice can set a downstream model.
 _LORA_FIELDS = ("loras", "loraUrl", "loraStrength")
 _IMAGE_FIELDS = ("model", "prompt", "size", "seed", "modelOpts", "customCivitaiAir", "aspect",
                  "negativePrompt", *_LORA_FIELDS)
-_VIDEO_FIELDS = ("model", "prompt", "resolution", "aspect", "duration", "fps", "modelOpts")
+_VIDEO_FIELDS = ("model", "prompt", "size", "resolution", "aspect", "duration", "fps", "num_samples", "modelOpts")
 _AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
+_MAKER_FIELDS = ("model", "prompt", "rounds", "reasoningEffort")
 _WIRE_FIELDS = {
     "text": ("text",),
     "upload": ("image", "optional"),
@@ -137,7 +174,8 @@ _WIRE_FIELDS = {
     "join": ("sep",),
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
-    "image": (*_IMAGE_FIELDS, "variations", "sel"),
+    **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
+    "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
     "edit": _IMAGE_FIELDS,
     "inpaint": _IMAGE_FIELDS,
     "slice-3d": ("preset", "clip", "frames", "slices", "resolution", "palette", "outline", "upAxis"),
@@ -147,7 +185,12 @@ _WIRE_FIELDS = {
     "sprite-stack-render": ("yaw", "pitch", "spacing", "scale", "turntable", "fps", "duration",
                             "yawStart", "yawEnd"),
     "resize": ("mode", "width", "height"),
-    "composite": ("layout", "gap", "background"),
+    "composite": ("layout", "scale", "x", "y", "gap", "background"),
+    "mask": ("from", "level", "grow", "invert"),
+    "qr": ("text", "look", "place"),
+    "lettering": ("text", "font", "finish", "color", "backgroundColor"),
+    "vlettering": ("text", "finish", "font", "color", "backgroundColor", "size", "place", "start", "ending", "aspect",
+                   "duration"),
     "depthshift": ("shiftX", "shiftY", "frames", "fps"),
     "vision": ("model", "q"),
     "decide": ("model", "mode", "question", "options", "levels", "gate"),  # branching is authored
@@ -158,13 +201,15 @@ _WIRE_FIELDS = {
     "model3d": ("model", "prompt", "modelOpts"),
     "vframes": ("frames", "gap", "dir", "stride", "startSec", "endSec"),
     "combine": ("dedup",),
-    "soundtrack": ("loop",),
-    "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "negative_prompt", "seed"),
-    "remix": (*_AUDIO_FIELDS, "lyrics", "duration"),
+    "soundtrack": ("loop", "keepSound", "videoVolume", "audioVolume"),
+    "mixaudio": ("mode",),
+    "trimvideo": ("start", "length", "size"),
+    "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
+    "remix": (*_AUDIO_FIELDS, "lyrics", "duration", "music_mode", "strength", "repainting_start", "repainting_end"),
     "tts": (*_AUDIO_FIELDS, "voice", "language", "speed", "instructions"),
     "trim": ("start", "length"),
     "extractaudio": ("start", "length"),
-    "transcribe": ("model", "language"),
+    "transcribe": ("model", "language", "output", "url"),
     "cleanvoice": ("model", "url"),
     "endpoint": ("model", "auth", "prompt", "system", "size"),
 }
@@ -174,13 +219,14 @@ UNSUPPORTED_TYPES = tuple(t for t, s in NODE_TYPES.items() if s.get("unsupported
 
 
 class Node(object):
-    __slots__ = ("id", "type", "fields", "name")
+    __slots__ = ("id", "type", "fields", "name", "typed")
 
     def __init__(self, id, type, fields, name=None):
         self.id = id
         self.type = type
         self.fields = fields
         self.name = name
+        self.typed = frozenset()        # the fields that held text before a run read them (inputs.tidy_fields)
 
     def spec(self):
         return NODE_TYPES.get(self.type, {})
@@ -276,12 +322,17 @@ def locked_node(node):
     return is_true(node.fields.get("locked"))
 
 
+def own_name(node):
+    """The author's own name for a step, trimmed, or None."""
+    return js_trim(str(node.name or "")) or None
+
+
 def display_name(node):
     """node.name (trimmed) -> type title -> type -> '?' (play.html displayName)."""
     if node is None:
         return "?"
-    if node.name and str(node.name).strip():
-        return str(node.name).strip()
+    if own_name(node):
+        return own_name(node)
     spec = NODE_TYPES.get(node.type)
     if spec and spec.get("title"):
         return spec["title"]
@@ -298,7 +349,8 @@ def output_ports(ntype, ports):
 
 
 def _wire_path(link):
-    return "wire %s.%s → %s.%s" % (link.from_node, link.from_port, link.to_node, link.to_port)
+    source, target = ("(missing)" if node is None else node for node in (link.from_node, link.to_node))
+    return "wire %s.%s → %s.%s" % (source, link.from_port, target, link.to_port)
 
 
 def is_input_port(node, port):
@@ -326,17 +378,13 @@ def wire_problem(graph, link):
     source, target = graph.node(link.from_node), graph.node(link.to_node)
     wire = _wire_path(link)
     if source is None:
-        return "missing-wire-node", '%s references missing source node "%s"' % (wire, link.from_node)
+        return "missing-wire-node", '%s references missing source node "%s"' % (wire, link.from_node or "")
     if target is None:
-        return "missing-wire-node", '%s references missing target node "%s"' % (wire, link.to_node)
+        return "missing-wire-node", '%s references missing target node "%s"' % (wire, link.to_node or "")
     if source.type in NODE_TYPES and not _is_source_port(source, link.from_port):
         return "invalid-source-port", ('%s uses undeclared source port "%s" on %s'
                                        % (wire, link.from_port, display_name(source)))
     port = link.to_port
-    if target.type == "llm" and port == "video":
-        return "unsupported-target-port", (
-            '%s uses %s input "%s", which the Python SDK cannot send. '
-            'Run the graph in the browser or remove the wire.' % (wire, display_name(target), port))
     if port == "onError" or (target.type == "decide" and port == "branch"):
         return "unsupported-target-port", (
             '%s feeds "%s" of %s, which decides how the graph runs and cannot come from a wire.'
@@ -369,7 +417,6 @@ def competing_input_issues(links):
 
 
 _OPTIONAL_OUTPUTS = {
-    "decide": BRANCH_PORTS,
     "edit": ("layers",),
     "inpaint": ("layers",),
     "sprite-stack-render": ("video",),
@@ -377,29 +424,62 @@ _OPTIONAL_OUTPUTS = {
 }
 
 
-def unconditional_competing_input_issues(graph):
-    """Validate guaranteed outputs. Branches and optional outputs resolve at run time."""
+def _always_brings(graph, link):
+    """Does the step before give this output whenever it runs? A wire from the yes or no of a Decide counts: on the
+    other route it is not there at all."""
+    source = graph.node(link.from_node)
+    # A step that is skipped when it fails can have a fallback on the same input.
+    if source.fields.get("onError") == "skip":
+        return False
+    if source.type == "model3d":
+        return link.from_port == "model"
+    if source.type in ("tvideo", "ivideo", "vedit"):
+        return link.from_port == "video"
+    # Endpoint output follows its route; indexed extraction can yield fewer frames.
+    return source.type not in ("endpoint", "vframes") and link.from_port not in _OPTIONAL_OUTPUTS.get(source.type, ())
+
+
+# With more Decides than this, a broken join is only found when the run gets there.
+_MAX_ROUTERS = 8
+
+
+def _broken_joins(graph, order, wires, sure):
+    """Two wires may share an input when a Decide runs only one of them. Steps where both are active
+    whatever is answered stop with "competing wires" once the steps before them are paid for. Each set of
+    answers is tried the way a run reads it. Steps behind a gate are left alone, because they may not run
+    at all. ``sure`` are the wires that always bring something."""
+    routers = [nid for nid in order if is_branch_decider(graph.node(nid))]
+    if len(routers) > _MAX_ROUTERS or not competing_input_issues(sure):
+        return []
+    behind_gate = potentially_skipped_nodes(graph, wires.links, routes=False)
+    stuck, fine = {}, set()
+    for answers in itertools.product(("no", "yes"), repeat=len(routers)):
+        given = {nid: {"decision": {"branch": answer}} for nid, answer in zip(reversed(routers), answers)}
+        branches = plan_branches(graph, order, wires)
+        if branches is None:
+            return []
+        for nid in order:
+            active = branches.active_links(nid, given.get)
+            if not active or not branches.is_routed(nid) or nid in behind_gate:
+                continue
+            issues = competing_input_issues(link for link in active if link in sure)
+            if issues:
+                stuck[nid] = issues[0]
+            else:
+                fine.add(nid)
+    return [issue for nid, issue in stuck.items() if nid not in fine]
+
+
+def unconditional_competing_input_issues(graph, order):
+    """Inputs that are sure to get two values. Branches and optional outputs resolve at run time."""
     links = [link for link in graph.valid_links()
              if graph.node(link.from_node).type in NODE_TYPES and graph.node(link.to_node).type in NODE_TYPES]
     if not competing_input_issues(links):
         return []
+    sure = {link for link in links if _always_brings(graph, link)}
     maybe_skipped = potentially_skipped_nodes(graph, links)
-
-    def guaranteed(link):
-        source = graph.node(link.from_node)
-        # A step that is skipped when it fails can have a fallback on the same input.
-        if source.fields.get("onError") == "skip":
-            return False
-        source_type = source.type
-        if source_type == "model3d" and link.from_port != "model":
-            return False
-        if source_type in ("tvideo", "ivideo", "vedit") and link.from_port != "video":
-            return False
-        # Endpoint output follows its route; indexed extraction can yield fewer frames.
-        return (link.to_node not in maybe_skipped and source_type not in ("endpoint", "vframes")
-                and link.from_port not in _OPTIONAL_OUTPUTS.get(source_type, ()))
-
-    return competing_input_issues(link for link in links if guaranteed(link))
+    return sorted([*competing_input_issues(link for link in sure if link.to_node not in maybe_skipped),
+                   *_broken_joins(graph, order, WireIndex(links), sure)])
 
 
 # Media fields hold a data: or http(s) URL (the editor writes data: URLs; hand-authored
@@ -416,18 +496,16 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
     # a file URL under that key, so only that node scrubs a prose placeholder.
     keys = _MEDIA_FIELD_KEYS + (("model",) if ntype == "mupload" else ())
     for key in keys:
-        v = fields.get(key)
-        if isinstance(v, str):
-            v = v.strip()
-            fields[key] = v
+        saved = fields.get(key)
+        v = js_trim(saved) if isinstance(saved, str) else saved
         # The editor serializes its built-in samples relative to its own origin.
         if isinstance(v, str) and re.fullmatch(r"examples/[A-Za-z0-9_./-]+", v) and ".." not in v:
             fields[key] = "https://nanoodle.com/" + v
             continue
-        if v is None or v == "" or (isinstance(v, str) and _MEDIA_URL_RE.match(v)):
+        if saved is None or saved == "" or (isinstance(v, str) and _MEDIA_URL_RE.match(v)):
             continue
         if isinstance(v, str):
-            shown = '"%s"' % (v if len(v) <= 60 else v[:57] + "…")
+            shown = '"%s"' % (saved if len(saved) <= 60 else saved[:57] + "…")
         else:
             shown = "a non-string value (%s)" % type(v).__name__
         fields[key] = ""
@@ -441,10 +519,8 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
 
 def parse_graph_json(data):
     """Parse a saved graph. Strict JSON, except that a leading byte-order mark is skipped."""
-    def refuse(name):
-        raise ValueError("%s is not valid JSON" % name)
     try:
-        return json.loads(data[1:] if data[:1] == "\ufeff" else data, parse_constant=refuse)
+        return strict_json(data[1:] if data[:1] == "\ufeff" else data)
     except RecursionError:
         raise NanoodleError("invalid workflow JSON — nested too deeply", code="invalid-json") from None
     except ValueError as error:
@@ -500,14 +576,14 @@ def materialize(data, warnings=None):
         if not isinstance(raw, dict):
             raise invalid("must be an object")
         nid = raw.get("id")
-        valid_id = ((isinstance(nid, str) and bool(nid.strip()))
+        valid_id = ((isinstance(nid, str) and bool(js_trim(nid)))
                     or (isinstance(nid, int) and not isinstance(nid, bool))
                     or (isinstance(nid, float) and math.isfinite(nid)))
         if not valid_id:
             raise invalid("has a missing or invalid id (expected a non-empty string or finite number)")
         nid = js_string(nid)
         ntype = raw.get("type")
-        if not isinstance(ntype, str) or not ntype.strip():
+        if not isinstance(ntype, str) or not js_trim(ntype):
             raise invalid("has a missing or invalid type (expected a non-empty string)")
         if ntype == "audio":  # legacy alias
             ntype = "tts"
@@ -527,8 +603,16 @@ def materialize(data, warnings=None):
         fields = dict(fields or {})
         if raw.get("type") == "decide-branch":
             fields["branch"] = True
+        if ntype == "decide" and js_trim(js_string(fields.get("model"))) in RETIRED_DECIDE_MODELS:
+            fields["model"] = current_model(ntype, js_string(fields["model"]))
         if ntype in NODE_TYPES:
             _scrub_media_placeholders(nid, fields, warnings, ntype)
+        linked = saved_link(ntype, fields)
+        recipe = texture_recipe(fields.get("texture")) if ntype == "upload" and not fields.get("image") else None
+        if linked:
+            fields[linked[0]] = linked[1]
+        elif recipe:    # the saved picture of the step, which is drawn when it runs
+            fields["image"] = recipe
         nodes[nid] = Node(nid, ntype, fields, _node_name(raw))
 
     graph = Graph(nodes, [], warnings)
@@ -546,17 +630,18 @@ def materialize(data, warnings=None):
             code, message = problem
             warnings.append(LoadWarning(message, code))
 
-    warnings.extend(LoadWarning(message, "competing-input-wires")
-                    for message in unconditional_competing_input_issues(graph))
     try:
-        topo_order(graph)
+        warnings.extend(LoadWarning(message, "competing-input-wires")
+                        for message in unconditional_competing_input_issues(graph, topo_order(graph)))
     except NanoodleError as error:   # it can still be inspected; run() refuses it
-        warnings.append(LoadWarning(str(error), error.code))
+        if error.code == "cycle":
+            warnings.append(LoadWarning(str(error), error.code))
     return graph
 
 
-def topo_order(graph):
-    """Kahn topological order over non-comment nodes; cycles raise naming the nodes.
+def topo_order(graph, links=None):
+    """Kahn topological order over non-comment nodes; cycles raise naming the nodes. ``links`` are the valid ones
+    when none are given.
 
     Every wire counts, also a second one between the same two nodes: that
     decides which of two equal output names gets the suffix, as in JavaScript.
@@ -564,7 +649,7 @@ def topo_order(graph):
     ids = [nid for nid, n in graph.nodes.items() if not n.spec().get("note")]
     indeg = {nid: 0 for nid in ids}
     down = {nid: [] for nid in ids}
-    for l in graph.valid_links():
+    for l in graph.valid_links() if links is None else links:
         if l.from_node in indeg and l.to_node in indeg:
             indeg[l.to_node] += 1
             down[l.from_node].append(l.to_node)
@@ -589,6 +674,13 @@ def topo_order(graph):
     return order
 
 
+def is_field_wire(node, link):
+    """Does this wire replace a field of the step? The others feed its inputs."""
+    # A text wire selects a 3D generator. A model wire supplies a mesh.
+    model_choice = node.type == "model3d" and link.to_port == "model" and link.from_port == "text"
+    return is_field_target(node, link.to_port) and (model_choice or not is_input_port(node, link.to_port))
+
+
 def classify_inbound(node, links):
     """Split a node's inbound links into media/text INPUT ports vs FIELD OVERRIDES.
 
@@ -598,12 +690,7 @@ def classify_inbound(node, links):
     as {port_or_field: (from_node, from_port)}.
     """
     inputs, overrides = {}, {}
-    for l in links:
-        port = l.to_port
-        # A text wire selects a 3D generator. A model wire supplies a mesh.
-        model_choice = node.type == "model3d" and port == "model" and l.from_port == "text"
-        if is_input_port(node, port) and not model_choice:
-            inputs[port] = (l.from_node, l.from_port)
-        elif is_field_target(node, port):
-            overrides[port] = (l.from_node, l.from_port)
+    for link in links:
+        found = overrides if is_field_wire(node, link) else inputs
+        found[link.to_port] = (link.from_node, link.from_port)
     return inputs, overrides

@@ -8,30 +8,37 @@ fetched: endpoint choice is by node TYPE only.
 import atexit
 import contextlib
 import json
-import os
 import re
 import sys
 import threading
 import time
 import urllib.parse
 import warnings as _warnings
+from concurrent.futures import Future, wait
 from functools import partial
 
 from . import audio_nodes, billing, chat_nodes, content, image_nodes, video_nodes
-from .audio_nodes import AUDIO_ENDPOINT, is_json_type
+from .audio_nodes import AUDIO_ENDPOINT, TRANSCRIBE_ENDPOINT, is_json_type
+from .chat_stream import ChatStream, is_chat_stream
 from .errors import NanoodleError
-from .fields import chosen_option, choice_options, json_text, number_of
-from .graph import CLIP_PORT_RE, EDIT_IMG_RE, VID_PORT_RE, display_name
-from .media import GENERIC_MIMES, MEDIA_INLINE_MAX, MODEL_FILE_MIMES, MediaRef, as_url, is_media_link
-from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait   # noqa: F401 - roles are public here
-from .steps import WAITING, as_dict, job_status, media_ports, port_number, text_field
-from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, default_http,
-                        download_to_file, may_pass, origin_of, send, shown_url, to_any_host, within_origin)
-from .video_nodes import VIDEO_SUBMIT, _asset_outputs, _parse_status_assets   # noqa: F401
+from .fields import chosen_option, choice_options, json_text, number_of, yes_no
+from .graph import CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, VID_PORT_RE, display_name
+from .media import (GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, inline_sizes, is_page_type, media_type,
+                    request_too_large, sniff_mime)
+from .model_settings import not_sent_message
+from .public_link import input_media
+from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait, mesh_source   # noqa: F401 - roles public
+from .result_files import ResultFiles
+from .steps import (WAITING, api_message, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
+                    text_field)
+from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, ask_once, default_http,
+                        download_to_file, follow_download, may_pass, send, shown_url, within_origin)
+from .video_nodes import VIDEO_SUBMIT
+from .wav import sound_for
 from .x402 import assert_payment_option, looks_like_result, parse_json, parse_nano_invoice
 
 # Not used here. These could be imported from this module in 0.9 and still can.
-from .audio_nodes import AUDIO_STATUS, TRANSCRIBE_ENDPOINT   # noqa: F401
+from .audio_nodes import AUDIO_STATUS   # noqa: F401
 from .chat_nodes import CHAT_ENDPOINT   # noqa: F401
 from .decide import DECIDE_ENDPOINT, DecideGateClosed, decide_image_limits, decide_run   # noqa: F401
 from .graph import IMG_PORT_RE, REF_PORT_RE, optional_node   # noqa: F401
@@ -40,6 +47,7 @@ from .media import TRANSCRIBE_MAX_BYTES, b64_image_mime, make_data_url, parse_da
 from .transport import encode_multipart   # noqa: F401
 from .unset import is_unset, js_number, js_trim   # noqa: F401 - the first two are public here
 from .video_nodes import VIDEO_STATUS   # noqa: F401
+from .web_address import web_address
 
 # Image→3D usually lands in a couple of minutes.
 MODEL3D_TIMEOUT_S = MODEL3D_DEADLINE_S = 25 * 60.0     # the second name is that of 0.9
@@ -125,7 +133,6 @@ class _X402CompletionError(NanoodleError):
     code = "x402"
 
     def __init__(self, invoice, response, detail):
-        self.response = response
         self.status_url = invoice.get("statusUrl")
         recovery = self.status_url or invoice.get("completeUrl") or "the original payment status"
         super().__init__(f"NanoGPT x402 completion {detail} (HTTP {response.status}). "
@@ -229,6 +236,7 @@ class Engine(object):
         self.poll_video = pi.get("video", 5.0)
         self.poll_model3d = pi.get("model3d", self.poll_video)
         self.poll_audio = pi.get("audio", 3.0)
+        self.poll_transcribe = pi.get("transcribe", 3.0)
         self.poll_x402 = pi.get("x402", 3.0)
         # video: no default deadline — NanoGPT jobs keep running server-side and long
         # renders routinely exceed 10 min. Pass timeouts={"video": N} (seconds) to cap
@@ -236,6 +244,7 @@ class Engine(object):
         self.timeout_video = to["video"] if "video" in to else None
         self.timeout_model3d = to.get("model3d", MODEL3D_TIMEOUT_S)
         self.timeout_audio = to.get("audio", 300.0)
+        self.timeout_transcribe = to.get("transcribe", 1800.0)      # NanoGPT asks to allow 30 minutes
         self.http_timeout = to.get("http", 120.0)     # one status check
         self.download_timeout = to.get("http", DOWNLOAD_IDLE_S)     # each wait of a download
         # Requests that can bill. A caller's own "http" limit covers them too, as it always did.
@@ -265,6 +274,11 @@ class Engine(object):
         self._bills = []        # a _Bill per request that can bill
         # What steps left out of their requests or sent otherwise (RunResult.notices).
         self.notices = []
+        self._lost_files = {}   # (node id, port) -> URL, see output_dropped
+        self.drawings = {}      # Texture maker recipe -> Future of its picture (page_drawing.py)
+        # A step's id -> the wires that take its results, as [(port, port of the step it leads to, that step's type)].
+        self.takers = lambda node_id: ()
+        self.foreign = ()       # the ids of the steps whose output a custom endpoint wrote, see WiredMedia
         # Which node the calling thread is executing, and that step's own time limit.
         self._tls = threading.local()
         # opt-in raw model catalogs (Workflow(catalog=...)) — data only, never fetched.
@@ -284,13 +298,16 @@ class Engine(object):
 
         Everything that waits asks _deadline_now(), so the nearer of the run's
         and the step's deadline always applies. The scheduler gives up on the
-        step by itself, so this only has to stop the thread soon after.
+        step by itself, so this only has to stop the thread soon after. A step
+        can set itself a nearer limit inside.
         """
-        self._tls.limit = (deadline, error) if deadline is not None else None
+        outer = self._step_limit_now()
+        if deadline is not None and (outer is None or deadline < outer[0]):
+            self._tls.limit = (deadline, error)
         try:
             yield
         finally:
-            self._tls.limit = None
+            self._tls.limit = outer
 
     def _step_limit_now(self):
         return getattr(self._tls, "limit", None)
@@ -492,15 +509,25 @@ class Engine(object):
             record["redeemed"] = True
 
     def local_fetcher(self):
-        """Adapter for local_media: callable(url) -> bytes (drops content-type).
+        """Adapter for local_media: callable(url) -> bytes of a picture, sound or video.
 
         Local media ops run INSIDE the run, so their downloads obey the run
-        deadline.
+        deadline. A page or nothing in place of a file is a failed download. A file
+        counts, whatever type the server gives it.
         """
         def fetch(url):
-            data, _ctype = self.fetch_media(url, run_bound=True)
+            data, ctype = self.fetch_media(url, run_bound=True)
+            if not data or (is_page_type(media_type(ctype)) and sniff_mime(data, None) is None):
+                error = NanoodleError("%s answered with %s instead of a file"
+                                      % (shown_url(url), "a page or message" if data else "nothing"), code="download")
+                error.url = url
+                raise error
             return data
         return fetch
+
+    def model_fetcher(self):
+        """The same for a 3D model. The step itself says when it got something else."""
+        return lambda url: self.fetch_media(url, run_bound=True)[0]
 
     def _local_opts(self):
         """Shared kwargs for local_media ops (fetcher + cancel/deadline)."""
@@ -509,6 +536,32 @@ class Engine(object):
             "cancel_check": self.check_cancel,
             "deadline": self._deadline_now(),
         }
+
+    @contextlib.contextmanager
+    def drawing_limit(self, step):
+        """All work of a step that draws in Chromium, downloads too, must fit into two minutes. Gives a
+        function that any thread can call to say that work goes on: from then on it has two more minutes."""
+        from .chromium import LIMIT_S
+        outer = self._step_limit_now()
+
+        def two_minutes(message):
+            own = time.monotonic() + LIMIT_S, NodeCancelled(step + message, code="timeout")
+            return own if outer is None or own[0] < outer[0] else outer
+
+        limit = self._tls.limit = list(two_minutes(" exceeded the two-minute limit"))
+
+        def alive():
+            limit[:] = two_minutes(": no new picture for two minutes")
+        try:
+            yield alive
+        finally:
+            self._tls.limit = outer
+
+    @contextlib.contextmanager
+    def chromium_opts(self, step):
+        """_local_opts for a step that draws in Chromium."""
+        with self.drawing_limit(step):
+            yield self._local_opts()
 
     # ---- transport helpers -------------------------------------------------
 
@@ -526,7 +579,11 @@ class Engine(object):
             return {"x-x402": "true"}
         return {"Authorization": "Bearer ", "x-api-key": ""}
 
-    def _paid_send(self, method, url, headers, body):
+    def pays_per_call(self):
+        """Whether each request is paid for by itself, with x402. Such an answer comes in one piece."""
+        return self._payment is not None and not self._api_key
+
+    def _paid_send(self, method, url, headers, body, arrived=None):
         """Send a request, settling HTTP 402 via x402 when running keyless with a
         payment callback: parse the Nano invoice → callback sends XNO (its own
         wallet/signer — this library never touches funds) → poll the complete
@@ -547,7 +604,7 @@ class Engine(object):
                 bill.unknown = True
 
         try:
-            resp = self._send_keyed(method, url, headers, body, timeout, leaving, self._note_stated)
+            resp = self._send_keyed(method, url, headers, body, timeout, leaving, self._note_stated, arrived)
         except RequestNotSent:
             self.settle_bill()
             raise
@@ -559,7 +616,7 @@ class Engine(object):
             raise (_maybe_billed(error) if error.code in ("timeout", "network") else error) from None
         if not getattr(resp, "complete", True) and resp.body_error.code == "timeout":
             resp.body_error = _maybe_billed(resp.body_error)
-        if resp.status != 402 or self._payment is None or self._api_key:
+        if resp.status != 402 or not self.pays_per_call():
             return resp
         if not getattr(resp, "redirects", ()):      # it costs nothing until the wallet is asked
             self.settle_bill()
@@ -675,7 +732,12 @@ class Engine(object):
                 self.sleep(self.poll_x402)
                 continue
             if 200 <= cr.status < 300:
-                replay = _x402_completion_response(cr, invoice, request_path)
+                try:
+                    replay = _x402_completion_response(cr, invoice, request_path)
+                except _X402CompletionError:
+                    # It can still carry a charge. The deposit stays traceable as unredeemed.
+                    self._tls.on_reply(*billing.cost_from_headers(cr))
+                    raise
                 return {"paymentId": invoice["paymentId"], "statusUrl": invoice.get("statusUrl"),
                         "response": replay}
             passing = cr.status == 402 or may_pass(cr.status)
@@ -686,10 +748,10 @@ class Engine(object):
                     "payment window expired before the Nano deposit was detected " + trace, code="x402-expired")
             self.sleep(self.poll_x402)   # wakes early on cancel/deadline
 
-    def _send_keyed(self, method, url, headers, body, timeout, leaving, answered):
+    def _send_keyed(self, method, url, headers, body, timeout, leaving, answered, arrived=None):
         """Every request that carries the key or a payment: it never leaves the host it was meant for."""
         return send(self.http, method, url, headers, body, timeout, may_follow=within_origin, leaving=leaving,
-                    answered=answered)
+                    answered=answered, arrived=arrived)
 
     def _raise_http(self, resp):
         body = _text_of(resp)
@@ -701,16 +763,19 @@ class Engine(object):
             raise NanoodleError("API key rejected (HTTP %d) — check your NanoGPT key / NANOGPT_API_KEY" % status,
                                 code="auth", status=status)
         # Some models report an empty balance with another status. A server error
-        # must say so in full: "load balancer" is not a balance.
-        if status == 402 or (_FUNDS_RE if status < 500 else _FUNDS_ON_5XX_RE).search(body):
+        # must say so in full: "load balancer" is not a balance. Nor does the field that states the balance say so.
+        if status == 402 or (_FUNDS_RE if status < 500 else _FUNDS_ON_5XX_RE).search(
+                body.replace('"remainingBalance"', "")):
             raise NanoodleError("out of balance — this run needs more credit. "
                                 "Top up at nano-gpt.com, then run again.", code="funds", status=status)
-        raise NanoodleError("%d: %s" % (status, body[:160]), code="http", status=status)
+        # The reason in full: how to go on can stand at its end. Anything else may be a whole page.
+        said = api_message(body)
+        raise NanoodleError("%d: %s" % (status, said[:1000] if said else body[:160]), code="http", status=status)
 
-    def _post(self, path, content_type, body):
+    def _post(self, path, content_type, body, arrived=None):
         """POST a generation once. Nothing here may send it a second time."""
         resp = self._paid_send("POST", self.base_url + path,
-                               {**self._auth_headers(), "Content-Type": content_type}, body)
+                               {**self._auth_headers(), "Content-Type": content_type}, body, arrived)
         if not (200 <= resp.status < 300):
             # A price was charged. Without one, only the statuses that refuse a request before
             # any work is done are known to be free. After a redirect the status speaks for the
@@ -728,8 +793,9 @@ class Engine(object):
 
     def _note_refused_job(self, path, resp):
         """The job an error answer names, which may have started all the same."""
-        answer = as_dict(parse_json(_text_of(resp))) if path in (VIDEO_SUBMIT, AUDIO_ENDPOINT) else {}
-        job = answer.get("runId") if answer.get("runId") is not None else answer.get("id")
+        starts_job = path in (VIDEO_SUBMIT, AUDIO_ENDPOINT, TRANSCRIBE_ENDPOINT)
+        answer = as_dict(parse_json(_text_of(resp))) if starts_job else {}
+        job = next((answer[key] for key in ("runId", "run_id", "id") if answer.get(key) is not None), None)
         node = getattr(self._tls, "node", None)
         if not isinstance(job, str) or not job:
             return None
@@ -753,23 +819,54 @@ class Engine(object):
             on_reply(usd, balance)
         return usd
 
-    def _post_json(self, path, body):
+    def _post_json(self, path, body, arrived=None):
         payload = json_text(body)
         if (len(payload) if payload.isascii() else len(payload.encode("utf-8"))) > MEDIA_INLINE_MAX:
-            raise NanoodleError(
-                "the request is too large (~4 MB limit) — nanoodle sends media "
-                "inline rather than uploading it; use smaller/shorter media", code="body-too-large")
-        return self._post(path, "application/json", payload)
+            raise request_too_large(inline_sizes(payload))
+        return self._post(path, "application/json", payload, arrived)
+
+    def as_this_step(self, work):
+        """``work`` as a function that another thread can call for the step of the calling one."""
+        step = dict(vars(self._tls))
+
+        def run(*args):
+            vars(self._tls).update(step)
+            return work(*args)
+        return run
+
+    def shared(self, found, key, make):
+        """What ``make()`` gives, made once for all steps of a run that ask for ``key``; ``found`` keeps it.
+
+        The work belongs to the step that asked first. When that one is stopped, a step that still waits
+        does it.
+        """
+        mine = Future()
+        while (first := found.setdefault(key, mine)) is not mine:
+            while not first.done():
+                self.check_cancel()
+                wait([first], timeout=0.1)
+            error = first.exception()
+            if error is None:
+                return first.result()
+            if found.get(key) is first:
+                raise NanoodleError(str(error), code=getattr(error, "code", None))
+        try:
+            mine.set_result(make())
+        except BaseException as error:
+            if self.cancelled():
+                del found[key]
+            mine.set_exception(error)
+            raise
+        return mine.result()
 
     def together(self, calls):
         """Make independent paid calls at the same time and return their results in
         order. All of them are waited for, so that when one fails the bill of the
         others is still counted; then the first failure is raised."""
         results, errors = [None] * len(calls), [None] * len(calls)
-        step = dict(vars(self._tls))
 
+        @self.as_this_step
         def call(i):
-            vars(self._tls).update(step)
             try:
                 results[i] = calls[i]()
             except BaseException as error:   # noqa: BLE001 - raised below, on the step's own thread
@@ -797,7 +894,7 @@ class Engine(object):
         self.check_cancel()
         return remaining
 
-    def _poll_statuses(self, path, interval, deadline, job=None):
+    def _poll_statuses(self, path, interval, deadline, job, body, answered, max_failures):
         """Yield status objects until the poll budget is spent or the run is cancelled.
 
         A check that fails says nothing about the job, which was paid for and
@@ -807,16 +904,21 @@ class Engine(object):
         if nearest is not None:
             deadline = min(deadline, nearest)
         url = self.base_url + path
-        failures = 0
+        failures, pause = 0, interval
+
+        def on_answer(resp):
+            nonlocal pause
+            pause = answered(resp)
         while (remaining := self._poll_time_left(deadline)) > 0:
-            self.sleep(min(interval or 0, remaining))
+            self.sleep(min(pause or 0, remaining))
             remaining = self._poll_time_left(deadline)
             if remaining <= 0:
                 return
             timeout = self.http_timeout
             if deadline != float("inf"):
                 timeout = remaining if timeout is None else min(timeout, remaining)
-            answer = self._poll_once(url, timeout, job)
+            pause = interval
+            answer = self._poll_once(url, timeout, job, body, answered and on_answer)
             # A socket timeout can be per read, and custom transports can return late.
             if self._poll_time_left(deadline) <= 0:
                 return
@@ -825,16 +927,18 @@ class Engine(object):
                 yield answer
                 continue
             failures += 1
-            if failures >= self.max_poll_failures:
+            if failures >= max_failures:
                 raise NanoodleError("gave up after %d failed status checks in a row — NanoGPT job %s "
                                     "may still finish and bill" % (failures, job), code="poll-timeout")
 
-    def _poll_once(self, url, timeout, job):
+    def _poll_once(self, url, timeout, job, body=None, answered=None):
         """One status check: the status object, or None when the check failed."""
         try:
             # A status is short, so the limit is for all of it: a slow drip is a failed check.
             http = partial(default_http, whole=True) if self.http is default_http else self.http
-            resp = send(http, "GET", url, self._auth_headers(), None, timeout, may_follow=within_origin)
+            ask = ("GET", url, self._auth_headers(), None) if body is None else (
+                "POST", url, {**self._auth_headers(), "Content-Type": "application/json"}, json_text(body))
+            resp = send(http, *ask, timeout, may_follow=within_origin, answered=answered)
             if 400 <= resp.status < 500 and not may_pass(resp.status):
                 self._raise_http(resp)
             value = json.loads(resp.text()) if 200 <= resp.status < 300 else None
@@ -849,17 +953,23 @@ class Engine(object):
             return None
         return value if isinstance(value, dict) else None
 
-    def poll_job(self, path, interval, limit, job, what):
+    def poll_job(self, path, interval, limit, job, what, *, body=None, answered=None, status_of=job_status,
+                 max_failures=None):
         """Yield (answer, status word, seconds waited) until the caller has seen the end of the
-        job. ``limit`` is in seconds, None for none; past it the step fails naming the job."""
+        job. ``limit`` is in seconds, None for none; past it the step fails naming the job.
+
+        A check is a POST when it has a ``body``. ``answered(response)`` hears every answer, also a refusal,
+        and gives the seconds until the next check, which are ``interval`` without it.
+        """
+        max_failures = self.max_poll_failures if max_failures is None else max_failures
         started = time.monotonic()
         deadline = float("inf") if limit is None else started + limit
         unknown = 0
-        for answer in self._poll_statuses(path, interval, deadline, job):
-            status = job_status(answer)
+        for answer in self._poll_statuses(path, interval, deadline, job, body, answered, max_failures):
+            status = status_of(answer)
             yield answer, status, time.monotonic() - started
             unknown = 0 if status in WAITING else unknown + 1
-            if unknown >= self.max_poll_failures:
+            if unknown >= max_failures:
                 raise NanoodleError("gave up after %d unknown statuses in a row (%s) — NanoGPT job %s "
                                     "may still finish and bill" % (unknown, status or "none", job), code="poll-timeout")
         # Out of the poll budget, unless it is the run or the step that ran out of time.
@@ -902,7 +1012,7 @@ class Engine(object):
             except NanoodleError as error:
                 if run_bound:
                     self.check_cancel()     # that is the reason, not the silence
-                if error.code == "redirect":
+                if error.code in ("redirect", "download", "body-too-large"):    # refused, and would be again
                     raise
                 if error.code == "timeout":     # asking again would wait as long once more
                     raise SilentDownload(url, timeout) from None
@@ -910,23 +1020,35 @@ class Engine(object):
                     raise NanoodleError(str(error), code="download") from None
             (self.sleep if run_bound else time.sleep)(delay)
 
-    def _read_public(self, url, run_bound):
-        """Any host's file, asked for without credentials."""
+    def _read_public(self, url, run_bound, **reading):
+        """Any host's file, asked for without credentials. ``reading``: as for ``send``."""
         headers = {"User-Agent": user_agent()}
         try:
-            return self._read(url, lambda timeout: send(self.http, "GET", url, headers, None, timeout,
-                                                        may_follow=to_any_host), run_bound)
+            return self._read(url, lambda timeout: follow_download(
+                lambda address: ask_once(self.http, "GET", address, headers, None, timeout, **reading), url), run_bound)
         except NanoodleError as error:
             if error.code == "download" and error.url is None:
                 error.url = url     # it can be signed, so the message does not have all of it
             raise
 
-    def read_media(self, url):
-        """(mime or None, bytes) of public media the run needs inline."""
-        if origin_of(url) is None:
+    def read_media(self, url, *, json=False, page=False, most=None, enough=None):
+        """(mime or None, bytes) of public media the run needs inline. ``json`` and ``page``: as in
+        ``content.media_of``. More than ``most`` bytes are refused as soon as that is known. After ``enough``
+        bytes the rest is left."""
+        def refuse(size):
+            if most and size > most:
+                raise NanoodleError("%s is too large" % shown_url(url), code="body-too-large")
+
+        def announced(resp):
+            length = resp.header("content-length") or ""
+            refuse(int(length) if length.isdecimal() else 0)
+        if web_address(url) is None:
             raise NanoodleError("media must be a data: or http(s) URL", code="invalid-input")
         try:
-            return content.media_of(self._read_public(url, True), url)
+            mime, data = content.media_of(self._read_public(
+                url, True, answered=announced, enough=enough or most and most + 1), url, json, page)
+            refuse(len(data))
+            return mime, data
         except NanoodleError as error:
             if error.code == "download" and error.url is None:
                 error.url = url     # it can be signed, so the message does not have all of it
@@ -937,6 +1059,19 @@ class Engine(object):
         self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node), "message": message})
         disclose("node %s: %s" % (node.id, message))
 
+    def note_percent(self, node, percent):
+        """Say how much of a long drawing is done."""
+        self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node),
+                        "message": "drawing… %d%%" % percent, "percent": percent})
+
+    def note_going(self, node, message):
+        """Say what a step that takes long is doing."""
+        self._progress({"type": "node-note", "node_id": node.id, "name": display_name(node), "message": message})
+
+    def note_live(self, node, info):
+        """Hand on how a program that a model writes is coming along."""
+        self._progress({"type": "node-live", "node_id": node.id, "name": display_name(node), **info})
+
     def sent_changed(self, node, code, message):
         """Say, also in the result, that something else went out than what was wired or set."""
         self.notices.append({"code": code, "message": message, "node_id": node.id, "name": display_name(node)})
@@ -946,12 +1081,28 @@ class Engine(object):
         """Say, also in the result, that wired media is left out because the model does not take it."""
         self.sent_changed(node, "input-dropped", message)
 
-    def output_dropped(self, node, message, url):
+    def own_settings(self, node, settings):
+        """The request keys of model_settings' answer, after saying, also in the result, which of the
+        step's settings its model does not use."""
+        send, not_sent = settings
+        for entry in not_sent:
+            self.sent_changed(node, "setting-dropped", not_sent_message(entry, model_of(node)))
+        return send
+
+    def output_dropped(self, node, message, url, port=None):
         """Say, also in the result, that the step worked but one of its files could not be collected.
-        ``url`` may be signed, so only the result has it."""
+        ``url`` may be signed, so only the result has it. ``port`` is the output that lacks it, "" when that is
+        not known, None when the output still has something."""
+        if port is not None:
+            self._lost_files[node.id, port] = url or ""
         self.notices.append({"code": "download", "message": message,
                              "node_id": node.id, "name": display_name(node), "url": url})
         self.note(node, message)
+
+    def lost_file(self, link):
+        """The URL of the file that ``link`` should bring and that got lost, None when nothing did."""
+        found = self._lost_files.get((link.from_node, link.from_port))
+        return self._lost_files.get((link.from_node, "")) if found is None else found
 
     def download_media(self, url, path, run_bound=False):
         """Stream an https media URL to a local file (fetch_media's disk twin).
@@ -966,15 +1117,20 @@ class Engine(object):
         return download_to_file(url, path, headers={"User-Agent": user_agent()},
                                 timeout=timeout)
 
+    def file_kind(self, link, **options):
+        """What kind of file is behind a link of the step that the calling thread runs, see ResultFiles.kind_of."""
+        return self._tls.files.kind_of(link, **options)
+
     def _media_ref(self, url, mime=None):
         # An injected HTTP transport must also own saves. Only the default
         # transport can stream directly through urllib.
         return MediaRef(url, mime=mime, fetcher=self.fetch_media,
                         downloader=self.download_media if self.http is default_http else None)
 
-    def resolve_content_url(self, url):
+    def resolve_content_url(self, url, json=False):
         """A media link anybody can open. NanoGPT's own content paths need the key, so
-        they are fetched here (see content.py); every other link comes back as it is."""
+        they are fetched here (see content.py); every other link comes back as it is.
+        ``json``: the file may be JSON."""
         if not isinstance(url, str) or not url:
             return url
         # On the API host only Authorization is needed, so x-api-key is not sent. Without a key
@@ -991,12 +1147,13 @@ class Engine(object):
             except Exception:
                 # Transport errors may contain signed URLs or credentials.
                 raise NanoodleError("could not fetch provider media %s" % shown_url(link), code="download") from None
-        return content.resolve(url, self.base_url, read)
+        return content.resolve(url, self.base_url, read, json)
 
     # ---- cost ---------------------------------------------------------------
 
-    def _billed_json(self, resp, on_cost, *, usage_cost=False):
-        """Record a billed response once, even if its JSON cannot be decoded."""
+    def _billed_json(self, resp, on_cost, *, usage_cost=False, priced_later=lambda body: False):
+        """Record a billed response once, even if its JSON cannot be decoded. When it names no price and
+        ``priced_later(body)``, nothing is recorded: the request stays one without a price until then."""
         pricing = None
         try:
             body = json.loads(resp.text())
@@ -1009,7 +1166,30 @@ class Engine(object):
         except ValueError:
             raise NanoodleError("the answer is not readable JSON", code="empty-result") from None
         finally:
-            on_cost(*billing.cost_of(pricing, resp))
+            usd, balance = billing.cost_of(pricing, resp)
+            if usd is not None or not (isinstance(pricing, dict) and priced_later(pricing)):
+                on_cost(usd, balance)
+
+    def _streamed_json(self, path, body, heard, on_cost):
+        """The JSON object of an answer that comes in pieces, billed once like _billed_json, however it
+        ends. ``heard`` as in ChatStream."""
+        stream = ChatStream(heard)
+
+        def arrived(piece):
+            self.check_cancel()
+            stream.feed(piece)
+
+        resp = self._post_json(path, body, arrived)
+        if not is_chat_stream(resp):
+            return self._billed_json(resp, on_cost)
+        broken = getattr(resp, "body_error", None)
+        if not stream.begun and not broken:     # another transport hands it over as a whole
+            stream.feed(resp.body)
+        answer, error = stream.answer(broken)
+        on_cost(*billing.cost_of(answer, resp))
+        if error:
+            raise error
+        return answer
 
     # ---- progress ----------------------------------------------------------
 
@@ -1029,7 +1209,9 @@ class Engine(object):
         fn = _EXECUTORS.get(node.type)
         if fn is None:
             raise NanoodleError("node type %r cannot be executed" % node.type, code="unknown-node-type")
-        check_step(node, [port for port, value in inp.items() if value], catalog=self.catalog)
+        filled = [port for port, value in inp.items() if value]
+        check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
+                   lists={port: len(value) for port, value in inp.items() if isinstance(value, list)})
 
         def on_reply(usd, balance):
             # The amount first: a run that is over does not take it, and must then still know
@@ -1042,30 +1224,15 @@ class Engine(object):
         self._tls.node_id, self._tls.node = node.id, node
         self._tls.on_reply = on_reply
         try:
-            if node.spec().get("network"):
-                # A link typed into a text step has not been through publish.
-                inp = {port: self._readable_link(port, value) if isinstance(value, str) and port != "text" else value
-                       for port, value in inp.items()}
-            return content.publish(self, node, inp, fn(self, node, inp, on_reply))
-        except _X402CompletionError as exc:
-            # A bad 2xx completion can still carry a charge. Keep the amount
-            # when known and leave the deposit traceable as unredeemed.
-            on_reply(*billing.cost_from_headers(exc.response))
-            raise
+            self._tls.files = ResultFiles(self, node)
+            return content.publish(self, node, inp, fn(self, node, inp, on_reply), self._tls.files)
         except NanoodleError as error:
             # Local steps only read, convert and draw media, in many modules.
             if error.code is None and node.type != "endpoint" and not node.spec().get("network"):
                 error.code = "media-failed"
             raise
         finally:
-            self._tls.node_id = self._tls.node = self._tls.on_reply = None
-
-    def _readable_link(self, port, value):
-        url = self.resolve_content_url(value)
-        if url and not is_media_link(url):
-            raise NanoodleError("the %s input takes media — the wire brings text that is neither a link nor a file"
-                                % port, code="invalid-input")
-        return url
+            self._tls.node_id = self._tls.node = self._tls.on_reply = self._tls.files = None
 
 
 # ---- local nodes --------------------------------------------------------------
@@ -1074,13 +1241,21 @@ def _run_text(engine, node, inp, on_cost):
     return {"text": text_field(node, "text")}
 
 
+def _run_mupload(engine, node, inp, on_cost):
+    source = mesh_source(node.fields)
+    return {"model": source if isinstance(source, MediaRef) or not source else engine._media_ref(source)}
+
+
 def _run_upload(field):
     def run(engine, node, inp, on_cost):
-        v = node.fields.get(field)
+        v = input_media(node.type, node.fields, field)
         if not v:
             # skipped optional input: yield an empty value and let the run continue.
             # Consumers drop empty media (_collect_ports filters falsy values).
             return {field: ""}
+        if isinstance(v, dict):     # a Texture maker recipe, see graph.materialize
+            from .page_drawing import draw_texture
+            return {field: engine._media_ref(draw_texture(engine, v))}
         url = as_url(v)
         # Resolve only the public input files shipped with the article examples.
         if re.fullmatch(r"examples/field-notes/media/\d{2}-[a-z0-9-]+\.(?:wav|mp3|mp4|jpg|png|webp)", url):
@@ -1102,8 +1277,47 @@ def _run_join(engine, node, inp, on_cost):
 
 def _run_render3d(engine, node, inp, on_cost):
     from .render3d import render
-    port, data = render(inp["model"], node.fields, **engine._local_opts())
+    with engine.chromium_opts("Render 3D") as opts:
+        port, data = render(inp["model"], node.fields, **{**opts, "fetcher": engine.model_fetcher()})
     return {port: engine._media_ref(data)}
+
+
+def _run_lettering(engine, node, inp, on_cost):
+    from .page_drawing import draw_lettering
+    pictures = {port: inp.get(port) for port in ("material", "background")}
+    with engine.chromium_opts("Lettering") as opts:
+        return {"image": engine._media_ref(draw_lettering(node.fields, pictures, **opts))}
+
+
+def _run_vlettering(engine, node, inp, on_cost):
+    from .vlettering import draw_film
+    with engine.drawing_limit("Video lettering") as alive:
+        return {"video": engine._media_ref(draw_film(
+            node.fields, inp, alive=alive, note=partial(engine.note, node),
+            percent=partial(engine.note_percent, node), **engine._local_opts()))}
+
+
+def _run_mask(engine, node, inp, on_cost):
+    from .mask import mask_image
+    f = node.fields
+    level = number_of(f.get("level"))
+    return {"image": engine._media_ref(mask_image(
+        as_url(inp["image"]), f.get("from"), 50 if level is None else level, number_of(f.get("grow")) or 0,
+        yes_no(f.get("invert")) is True, **engine._local_opts()))}
+
+
+def _run_qr(engine, node, inp, on_cost):
+    from .page_drawing import draw_qr, option
+    from .qr_code import or_plain, plain_qr
+    picture = as_url(inp.get("image"))
+    if option(node.fields, "look") == "plain":
+        return {"image": engine._media_ref(plain_qr(text_field(node, "text"), picture, option(node.fields, "place"),
+                                                    **engine._local_opts()))}
+    try:
+        with engine.chromium_opts("QR code") as opts:
+            return {"image": engine._media_ref(draw_qr(node.fields, picture, **opts))}
+    except NanoodleError as error:
+        raise or_plain(error) if error.code == "missing-tool" else error
 
 
 def _run_sprite(engine, node, inp, on_cost):
@@ -1123,9 +1337,10 @@ def _run_resize(engine, node, inp, on_cost):
 def _run_composite(engine, node, inp, on_cost):
     from .pictures import composite_images
     f = node.fields
+    place = [number_of(f.get(name)) for name in ("scale", "x", "y")]
     return {"image": engine._media_ref(composite_images(
         media_ports(inp, EDIT_IMG_RE), f.get("layout") or "over", number_of(f.get("gap")) or 0,
-        f.get("background"), **engine._local_opts()))}
+        f.get("background"), [50 if value is None else value for value in place], **engine._local_opts()))}
 
 
 def _run_depthshift(engine, node, inp, on_cost):
@@ -1157,33 +1372,44 @@ def _run_combine(engine, node, inp, on_cost):
 
 
 def _run_soundtrack(engine, node, inp, on_cost):
+    from .audio_mix import loudness
     from .local_media import mux_soundtrack
-    loop = str(node.fields.get("loop")).strip().lower() in ("true", "1")
+    f = node.fields
+    loop, keep = (str(f.get(name)).strip().lower() in ("true", "1") for name in ("loop", "keepSound"))
+    volumes = (loudness(f.get("videoVolume")), loudness(f.get("audioVolume"))) if keep else None
     return {"video": engine._media_ref(mux_soundtrack(
-        as_url(inp["video"]), as_url(inp["audio"]), loop=loop, **engine._local_opts()))}
+        as_url(inp["video"]), as_url(inp["audio"]), loop=loop, volumes=volumes, **engine._local_opts()))}
+
+
+def _run_mixaudio(engine, node, inp, on_cost):
+    from .audio_mix import loudness, mix_sounds, start_of
+    f = node.fields
+    sounds = [(url, loudness(f.get(port.replace("audio", "volume"))), start_of(f.get(port.replace("audio", "start"))))
+              for port in sound_ports(inp) for url in port_media(inp[port])]
+    return {"audio": engine._media_ref(mix_sounds(sounds, f.get("mode") == "sequence", **engine._local_opts()))}
+
+
+def _run_trimvideo(engine, node, inp, on_cost):
+    from .video_trim import trim_video
+    f = node.fields
+    return {"video": engine._media_ref(trim_video(
+        as_url(inp["video"]), f.get("start"), f.get("length"), f.get("size"), **engine._local_opts()))}
+
+
+def _cut_sound(engine, node, cut, source):
+    sound = sound_for([ntype for _out, _into, ntype in engine.takers(node.id)])
+    return {"audio": engine._media_ref(cut(as_url(source), node.fields.get("start"), node.fields.get("length"), sound,
+                                           **engine._local_opts()))}
 
 
 def _run_trim(engine, node, inp, on_cost):
     from .local_media import trim_audio_to_wav
-    return {"audio": engine._media_ref(trim_audio_to_wav(
-        as_url(inp["audio"]), node.fields.get("start"), node.fields.get("length"), **engine._local_opts()))}
+    return _cut_sound(engine, node, trim_audio_to_wav, inp["audio"])
 
 
 def _run_extractaudio(engine, node, inp, on_cost):
     from .local_media import extract_audio_to_wav
-    return {"audio": engine._media_ref(extract_audio_to_wav(
-        as_url(inp["video"]), node.fields.get("start"), node.fields.get("length"), **engine._local_opts()))}
-
-
-def _run_mupload(engine, node, inp, on_cost):
-    v = node.fields.get("model")
-    if not v:   # skipped optional input
-        return {"model": ""}
-    ref = v if isinstance(v, MediaRef) else engine._media_ref(as_url(v))
-    if not ref.mime:
-        path = urllib.parse.urlsplit(ref.url).path
-        ref.mime = MODEL_FILE_MIMES.get(os.path.splitext(path)[1].lower(), "model/gltf-binary")
-    return {"model": ref}
+    return _cut_sound(engine, node, extract_audio_to_wav, inp["video"])
 
 
 def _run_endpoint(engine, node, inp, on_cost):
@@ -1191,7 +1417,7 @@ def _run_endpoint(engine, node, inp, on_cost):
     target = ep.endpoint_resolve_target(node, inp)
     url = ep.endpoint_url(target["url"])
     engine.check_cancel()
-    body = ep.endpoint_request_body(target["mode"], node, inp, partial(chat_nodes.audio_input, engine))
+    body = ep.endpoint_request_body(target["mode"], node, inp, partial(chat_nodes.endpoint_audio, engine))
     headers = ep.endpoint_headers(node.fields.get("auth"))
     try:
         resp = send(engine.http, "POST", url, headers, json_text(body),
@@ -1212,6 +1438,11 @@ def _run_endpoint(engine, node, inp, on_cost):
     return ep.endpoint_parse_response(target["mode"], resp, engine, url)
 
 
+def _run_maker(engine, node, inp, on_cost):
+    from .makers import run_maker       # it needs the optional browser
+    return run_maker(engine, node, inp, on_cost)
+
+
 _EXECUTORS = {
     "text": _run_text,
     "upload": _run_upload("image"),
@@ -1223,17 +1454,24 @@ _EXECUTORS = {
     "slice-3d": _run_sprite,
     "sprite-stack-render": _run_sprite,
     "render3d": _run_render3d,
+    "lettering": _run_lettering,
+    "vlettering": _run_vlettering,
+    "mask": _run_mask,
+    "qr": _run_qr,
     "resize": _run_resize,
     "composite": _run_composite,
     "depthshift": _run_depthshift,
     "vframes": _run_vframes,
     "combine": _run_combine,
     "soundtrack": _run_soundtrack,
+    "mixaudio": _run_mixaudio,
+    "trimvideo": _run_trimvideo,
     "trim": _run_trim,
     "extractaudio": _run_extractaudio,
     "llm": chat_nodes.run_llm,
     "vision": chat_nodes.run_vision,
     "decide": chat_nodes.run_decide,
+    **dict.fromkeys(MAKER_TYPES, _run_maker),
     "image": image_nodes.run_image,
     "edit": image_nodes.run_edit,
     "inpaint": image_nodes.run_inpaint,

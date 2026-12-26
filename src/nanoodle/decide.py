@@ -11,9 +11,9 @@ import re
 from functools import partial
 
 from .errors import NanoodleError
-from .fields import is_true, number_of
+from .fields import is_true, is_word, number_of
 from .steps import as_dict
-from .unset import js_string
+from .unset import js_number, js_string, js_trim
 
 DECIDE_ENDPOINT = "/api/v1/decisions"
 DECIDE_DEFAULT_MODEL = "perplexity/pplx-decider-v1.2"
@@ -48,24 +48,19 @@ def _js_round(x):
 
 def _num(v):
     """JS +v || 0 for probabilities/scores."""
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return 0.0
-    except OverflowError:       # a whole number no float can hold
-        return math.inf if v > 0 else -math.inf
+    f = js_number(v)
     return f if f == f else 0.0
 
 
 def decide_mode(f):
     if (f or {}).get("branch") is True:
         return "yesno"
-    m = (f or {}).get("mode")
-    return m if m in ("choose", "score", "yesno") else "pick"
+    saved = (f or {}).get("mode")
+    return next((mode for mode in ("choose", "score", "yesno") if is_word(saved, mode)), "pick")
 
 
 def decide_lines(s):
-    return [x.strip() for x in str("" if s is None else s).split("\n") if x.strip()]
+    return list(filter(None, map(js_trim, str("" if s is None else s).split("\n"))))
 
 
 def decide_default_question(mode):
@@ -94,7 +89,7 @@ def decide_image_limits(di, known):
 def decide_question_for(mode, f, n_imgs):
     """The one typed question this node asks. Raises (before any request) on an unanswerable setup."""
     f = f or {}
-    q = str(f.get("question") or "").strip() or decide_default_question(mode)
+    q = js_trim(str(f.get("question") or "")) or decide_default_question(mode)
     if mode == "pick":
         if n_imgs < 2:
             raise NanoodleError("pick needs at least two images — wire 2 or more into the image ports",
@@ -109,11 +104,11 @@ def decide_question_for(mode, f, n_imgs):
         if len(labels) < 2:
             raise NanoodleError("add at least two labels to choose from (one per line)", code="missing-input")
         if len(labels) > 255:
-            raise NanoodleError("too many labels — 255 at most", code="invalid-input")
+            raise NanoodleError("too many labels — 255 at most", code="invalid-setting")
         return {"type": "choice", "instructions": q, "criteria": {x: None for x in labels}}
     if mode == "score":
         raw = f.get("levels")
-        lv = decide_lines(raw if (raw is not None and str(raw).strip()) else DECIDE_SCALE_DEFAULT)
+        lv = decide_lines(raw if (raw is not None and js_trim(str(raw))) else DECIDE_SCALE_DEFAULT)
         if len(lv) < 2 or len(lv) > 10:
             raise NanoodleError("the scale needs 2 to 10 levels, worst first (one per line)",
                                 code="missing-input" if len(lv) < 2 else "invalid-setting")
@@ -169,30 +164,30 @@ def decide_outputs(mode, ans, q, imgs, usage, model):
     d = {"mode": mode, "model": model,
          "cost": cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
          "rows": []}
-    probs = as_dict(ans.get("probabilities"))
+    probs = ans.get("probabilities")
+    probs = {str(i): p for i, p in enumerate(probs)} if isinstance(probs, list) else as_dict(probs)
+    stated = {"confidence": ans["confidence"]} if "confidence" in ans else {}
     first = imgs[0] if imgs else ""
     if mode == "pick":
-        k = str(ans.get("choice") or "")
-        try:
-            idx = int(re.sub(r"^image_", "", k)) or 1
-        except ValueError:
-            idx = 1
+        k = js_string(ans.get("choice") or "")
+        number = re.match("(?:image_)?([0-9]{1,15})", k)
+        idx = number and int(number[1]) or 1
         d["pick"] = idx
-        d["confidence"] = ans.get("confidence")
+        d.update(stated)
         d["rows"] = [{"label": "image %d" % (i + 1), "p": _num(probs.get(key)), "win": key == k}
                      for i, key in enumerate(q["criteria"])]
         return {"text": "image %d" % idx, "image": imgs[idx - 1] if 0 < idx <= len(imgs) else "",
                 "decision": d}
     if mode == "choose":
-        d["confidence"] = ans.get("confidence")
-        d["rows"] = [{"label": key, "p": _num(probs.get(key)), "win": key == ans.get("choice")}
+        d.update(stated)
+        d["rows"] = [{"label": key, "p": _num(probs.get(key)), "win": key == js_string(ans.get("choice"))}
                      for key in q["criteria"]]
-        return {"text": str(ans.get("choice") or ""), "image": first, "decision": d}
+        return {"text": js_string(ans.get("choice") or ""), "image": first, "decision": d}
     if mode == "score":
         sc = _num(ans.get("score")) + 1  # 1 = the first (worst) level
         d["score"] = sc
         d["levels"] = len(q["criteria"])
-        d["confidence"] = ans.get("confidence")
+        d.update(stated)
         top = 0
         for i in range(len(q["criteria"])):
             if _num(probs.get(str(i))) > _num(probs.get(str(top))):
@@ -255,11 +250,11 @@ def decide_run(f, model, text, imgs, lim, send, fit, together=_one_by_one):
     together(calls) makes independent calls and returns their results in order."""
     f = f or {}
     mode = decide_mode(f)
-    text = str("" if text is None else text).strip()
+    text = js_trim(str("" if text is None else text))
     imgs = [u for u in (imgs or []) if u]
     check_decide_images(len(imgs), lim)
     q = decide_question_for(mode, f, len(imgs))
-    if not text and not imgs and not str(f.get("question") or "").strip():
+    if not text and not imgs and not js_trim(str(f.get("question") or "")):
         raise NanoodleError("nothing to judge — wire text or an image into Decide", code="missing-input")
     sent = []
     if imgs:
@@ -287,6 +282,8 @@ def decide_run(f, model, text, imgs, lim, send, fit, together=_one_by_one):
     if branching:
         branch = out["text"]
         out["decision"]["branch"] = branch
+        if not text:
+            out["decision"]["bare"] = True      # its yes or no port has only the answer to pass on (quiet_wires.py)
         out[branch] = text or branch
         return out
     if mode == "yesno" and is_true(f.get("gate")) and out["decision"]["yes"] < 0.5:

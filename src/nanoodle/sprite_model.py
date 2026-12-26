@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 
 from .errors import NanoodleError
 from .media import parse_data_url
-from .sprite_gltf_tracks import animation_selection, compile_tracks, unit_quat
+from .sprite_gltf_tracks import animation_selection, compile_tracks, scaled_norm, unit_quat
 
 
 @dataclass(slots=True)
@@ -375,7 +375,9 @@ class _Scene:
             if i in animated:
                 ch = animated[i]
                 if any(path != "weights" for path in ch):
-                    local = _trs(ch.get("translation", t), ch.get("rotation", r), ch.get("scale", s))
+                    # A second time, as in JavaScript: the last digits of the layout are then the same.
+                    turned = unit_quat(ch["rotation"]) if "rotation" in ch else r
+                    local = _trs(ch.get("translation", t), turned, ch.get("scale", s))
             worlds[i] = _multiply(worlds[parent], local)
         palettes = {i: [_multiply(worlds[j], bind) for j, bind in zip(joints, inverse)]
                     for i, (joints, inverse) in self.skins.items()}
@@ -439,22 +441,6 @@ def _ply_rows(data, offset, count, encoding, properties, keys):
             yield tuple(fields[i] for i in order)
 
 
-def _scaled_norm(values):
-    # Scale first to preserve tiny and very large rotations. Matching the JS
-    # operation order also keeps Gaussian bounds stable across executors.
-    largest = max(map(abs, values))
-    if largest == 0:
-        return 0.0
-    total = compensation = 0.0
-    for v in values:
-        ratio = v / largest
-        term = ratio * ratio - compensation
-        next_total = total + term
-        compensation = (next_total - total) - term
-        total = next_total
-    return math.sqrt(total) * largest
-
-
 def _splats(data, check_cancel):
     end = re.search(br"^end_header\r?\n", data[:65536], re.MULTILINE)
     if not end:
@@ -502,12 +488,12 @@ def _splats(data, check_cancel):
             scales = tuple(map(math.exp, values[3:6]))
         except OverflowError:
             raise NanoodleError("Invalid Gaussian scale or rotation.") from None
-        norm = _scaled_norm(values[6:10])
+        norm = scaled_norm(values[6:10])
         if not norm or not all(scales) or not math.isfinite(norm):
             raise NanoodleError("Invalid Gaussian scale or rotation.")
         w, x, y, z = (v / norm for v in values[6:10])
         rotation = _trs((0, 0, 0), (x, y, z, w), (1, 1, 1))
-        extent = tuple(3 * _scaled_norm((rotation[k]*scales[0], rotation[k+4]*scales[1],
+        extent = tuple(3 * scaled_norm((rotation[k]*scales[0], rotation[k+4]*scales[1],
                                          rotation[k+8]*scales[2])) for k in range(3))
         opacity = values[10]
         alpha = 0.0 if opacity < -709.78 else 1 / (1 + math.exp(-opacity))

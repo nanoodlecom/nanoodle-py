@@ -83,6 +83,8 @@ class ParseInvoiceTest(unittest.TestCase):
         self.assertTrue(looks_like_result(CHAT_OK))
         self.assertTrue(looks_like_result({"data": [{"b64_json": "x"}]}))
         self.assertTrue(looks_like_result({"answers": {"answer": {"noul": 0.9}}, "usage": {"cost": 0.002}}))
+        # A transcription that answers later.
+        self.assertTrue(looks_like_result({"status": "pending", "run_id": "f2c1", "request_id": "f2c1"}))
         self.assertFalse(looks_like_result({"status": "completed", "paymentId": PAYMENT_ID}))
         self.assertFalse(looks_like_result(None))
 

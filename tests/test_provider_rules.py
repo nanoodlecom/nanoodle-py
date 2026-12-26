@@ -267,12 +267,12 @@ class MaskTest(unittest.TestCase):
         self.assertEqual((done.mode, done.getextrema()), ("RGB", ((0, 0),) * 3))
 
     def test_a_half_transparent_mask_is_scaled_as_a_canvas_does_it(self):
-        # Colour and opacity are blended apart, then drawn on black. The JavaScript version sends the same.
+        # Colours count by their opacity, then it is drawn on black. The JavaScript version sends the same.
         image, out = Image.new("RGBA", (2, 1), (0, 0, 0, 0)), io.BytesIO()
         image.putpixel((0, 0), (255, 255, 255, 255))
         image.save(out, "PNG")
         done = self.mask(make_data_url(out.getvalue(), "image/png"), picture((4, 1)))
-        for x, expected in enumerate((255, 143, 16, 0)):
+        for x, expected in enumerate((255, 191, 64, 0)):
             self.assertAlmostEqual(done.getpixel((x, 0))[0], expected, delta=2)
 
     def test_a_hosted_source_is_read_for_its_size(self):
