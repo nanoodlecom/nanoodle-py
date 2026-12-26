@@ -13,26 +13,32 @@ from .content import lost_file
 from .endpoint import endpoint_resolve_target
 from .errors import NanoodleError
 from .fields import is_blank
-from .graph import EDIT_IMG_RE, IMG_PORT_RE, MESH_PORT_RE, display_name
+from .graph import MESH_PORT_RE, display_name
 from .media import as_url, is_media_link, make_data_url, sniff_mime
 from .own_links import LINKED_SOUND_STEPS, closed_link, is_users_link, written_link
+from .picture_lists import takes_list
 from .transport import shown_url
 from .unset import js_string, js_trim
 from .web_address import is_local_link
 
-# The ports that take a whole list of pictures.
-_LIST_PORTS = {"edit": EDIT_IMG_RE, "llm": IMG_PORT_RE, "decide": IMG_PORT_RE}
 _USUAL_TYPE = {"image": "image/png", "video": "video/mp4", "audio": "audio/mpeg", "model": "model/gltf-binary",
                "text": "text/html"}
 
 
 def _kind_of_port(port):
     """What a file has to be for a port that takes one: the first part of its type."""
-    if "audio" in port:
+    if "audio" in port or "music" in port:
         return "audio"
-    if "vid" in port:
+    if "vid" in port or port == "top":
         return "video"
     return "model" if port == "model" or MESH_PORT_RE.match(port) else "text" if port == "game" else "image"
+
+
+def no_file(port, source):
+    """The error for a value on an input that takes media which is neither a link nor a file. ``source``: the step that
+    brings it."""
+    return NanoodleError("the %s port needs a link to a file or the file itself, but %s gave something else"
+                         % (port, display_name(source)), code="invalid-input")
 
 
 def file_of_kind(engine, link, kind):
@@ -78,14 +84,14 @@ class WiredMedia(object):
         self.at_home = set()    # the custom endpoints with an address on this computer or its network
         self.files = {}         # (kind, link) -> Future of the file, read once for all steps
 
-    def bring(self, node, port, source, value):
+    def bring(self, node, port, source, value, catalog):
         """What the wire from the step ``source`` brings to ``port``: the URL of the media, "" for none. A
-        list of pictures goes on whole to the steps that take several; the others get the first."""
+        list of pictures goes on whole to the inputs that take several (picture_lists.py); the others get the first."""
         if not isinstance(value, list):
             return self._read(node, port, source, value)
         several = [item for item in value if not is_blank(as_url(item))]
-        takes_list = node.type == "endpoint" or (node.type in _LIST_PORTS and _LIST_PORTS[node.type].match(port))
-        if not takes_list or len(several) < 2:
+        # A server of its own always gets the list as one.
+        if len(several) < (1 if node.type == "endpoint" else 2) or not takes_list(node, port, catalog):
             return self._read(node, port, source, several[0] if several else "")
         return [self._read(node, port, source, item) for item in several]
 
@@ -104,8 +110,9 @@ class WiredMedia(object):
             raise NanoodleError("a custom endpoint's answer is wired in as media, but it is not a web link or a file",
                                 code="invalid-input")
         if url is None or not is_media_link(url):
-            raise NanoodleError("the %s port needs a link to a file or the file itself, but %s gave something else"
-                                % (port, display_name(self.graph.node(source))), code="invalid-input")
+            if url is not None and node.type == "endpoint":
+                return url      # a server of its own can know the file by a name
+            raise no_file(port, self.graph.node(source))
         opened = self.open(node, port, source, url)
         return item if opened == getattr(item, "url", None) else opened
 

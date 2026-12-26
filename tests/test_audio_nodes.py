@@ -85,12 +85,15 @@ class TtsTest(MockedTest):
 
 
 class SplitSongTest(unittest.TestCase):
-    def test_a_job_without_a_sound_that_can_be_opened_brings_none(self):
-        for first, files, made in ((None, [["x"], {"stem": "vocals"}, {"stem": "drums", "url": 5}], {}),
-                                   ("https://cdn/v.mp3", [None], {"vocals": "https://cdn/v.mp3"}),
-                                   (None, [{"stem": "bass", "url": "https://cdn/b.mp3"}], {"bass": "https://cdn/b.mp3"})):
-            with self.subTest(files=files), mock.patch("nanoodle.linked_sound.linked_seconds", return_value=9):
-                self.assertEqual(split_song(None, "https://cdn/s.mp3", lambda extra: (first, files)), made)
+    def test_the_parts_of_a_song_are_those_with_a_link(self):
+        def split(first, files):
+            with mock.patch("nanoodle.linked_sound.linked_seconds", return_value=9):
+                return split_song(None, "https://cdn/s.mp3", lambda extra: (first, files))
+        self.assertEqual(split("https://cdn/v.mp3", [None]), {"vocals": "https://cdn/v.mp3"})
+        self.assertEqual(split(None, [{"stem": "bass", "url": "https://cdn/b.mp3"}]), {"bass": "https://cdn/b.mp3"})
+        with self.assertRaises(NanoodleError) as ctx:
+            split(None, [["x"], {"stem": "vocals"}, {"stem": "drums", "url": 5}])
+        self.assertEqual(ctx.exception.code, "empty-result")
 
 
 class MusicPollTest(MockedTest):

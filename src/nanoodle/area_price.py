@@ -30,6 +30,22 @@ def held_size(fields):
         return None
 
 
+# Ideogram 4.6 gives an edit the size of its picture, and a picture of more pixels than this costs what the largest listed
+# size does.
+_SOURCE_SIZED, _SOURCE_PIXELS, _LARGEST = "ideogram/v4.6", 2048 * 2048, "4096x4096"
+
+
+def priced_size(model, ntype, size, size_of):
+    """The size in the price list that counts for a picture sent with ``size``. ``size_of()``: the (width, height) of its
+    source, None when it is not known."""
+    if model.get("id") != _SOURCE_SIZED or ntype == "image" or size != "auto":
+        return size
+    source = size_of()
+    if not source:
+        _guess("the price follows the size of the picture, which is not known: this is the least")
+    return _LARGEST if source and source[0] * source[1] > _SOURCE_PIXELS else size
+
+
 def _sent_pixels(model, fields, size):
     """The pixels of the source as it goes out: within the model's limit. None when they are not known."""
     if not size:
@@ -69,7 +85,7 @@ def block_price(model, rows, fields, size):
         if target is None:
             own, area = _key(row, chosen), pixels
             if area is not None and own is row.get("scale"):
-                area *= upscale_factor(_dict(model.get("supported_parameters")), fields) ** 2
+                area *= upscale_factor(model, fields) ** 2
             return usd(_first(own, row.get("source")), area)
         full, scaled = usd(row.get("target"), target * unit), usd(row.get("scale"), target * unit)
         # A target of exactly 1, 2, 3 or 4 times the picture bills as that scale.
@@ -95,6 +111,20 @@ def block_price(model, rows, fields, size):
         _guess('the catalog lists no price for the algorithm "%s"' % algorithm if algorithm
                else "the step names no algorithm, and they have different prices")
     return max(prices)
+
+
+def band_price(model, fields, size):
+    """The price of one picture by the size of the result, for a list of bands (Bria Upscale Exact). The least when nobody
+    knows the size."""
+    pricing, pixels = model["pricing"], _sent_pixels(model, fields, size)
+    bands, least = pricing.get("bands"), pricing.get("starting_at")
+    if pixels is not None:
+        made = pixels * upscale_factor(model, fields) ** 2 / 1e6
+        band = next((band for band in map(_dict, bands) if made <= (_num(band.get("max_output_megapixels")) or 0)), None)
+        if band:
+            return _above(band.get("usd_per_image"))
+    _guess("the price follows the size of the picture, which is not known: this is the least")
+    return _above(least)
 
 
 def megapixel_price(model, fields, size):

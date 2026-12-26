@@ -30,7 +30,7 @@ from .endpoint import endpoint_out_port   # noqa: F401
 from .errors import GatedOutputError, RunError, UnsupportedNodeError   # noqa: F401
 from .graph import (NODE_TYPES, display_name, locked_node, topo_order, wire_issue,   # noqa: F401
                     wired_frames_floor)
-from .input_wires import competing_input_issues, unconditional_competing_input_issues   # noqa: F401
+from .input_wires import competing_input_issues   # noqa: F401
 from .iodef import resolve_input_key, resolve_setting_key   # noqa: F401
 from .media import MEDIA_INLINE_MAX, MediaRef, make_data_url   # noqa: F401
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt   # noqa: F401

@@ -7,29 +7,20 @@ from .catalog import catalog_item, image_limit, takes_no_prompt
 from .errors import NanoodleError
 from .fields import number_of
 from .graph import EDIT_IMG_RE
+from .image_options import image_model_opts
 from .inline_images import inline_length, mask_to_source, model_pictures, picture_size, send_pictures, text_length
 from .lora import air_params, lora_params
+from .mask import turned_mask
 from .media import as_url, b64_image_mime
 from .model_settings import image_settings
-from .picture_sets import pictures_asked
+from .own_mask import OWN_MASK, name_mask
+from .picture_lists import takes_list
+from .picture_sets import first_of_each, pictures_asked
+from .reply import first_link
 from .steps import media_ports, model_of, prompt_of, text_field
-from .unset import js_string, js_trim
+from .unset import js_trim
 
 IMG_ENDPOINT = "/v1/images/generations"          # note: NOT /api/v1
-
-# Model options may tune a generation, but not replace what the step owns or
-# carry routing and authentication settings.
-_PROTECTED_OPT_RE = re.compile(
-    r"(?:model|prompt|size|n|responseformat|image|images|imageurl|imagedataurl|mask|maskurl|maskdataurl|key|apikey"
-    r"|xapikey|token|accesstoken|authorization|auth|headers|url|endpoint|baseurl|method|body|credentials|proxy|runid"
-    r"|requestid|isapirequest|paymentsource|paymentid|tojson|proto|prototype|constructor)", re.I | re.ASCII)
-
-
-def image_model_opts(opts):
-    if not isinstance(opts, dict):
-        return {}
-    return {k: v for k, v in opts.items() if not _PROTECTED_OPT_RE.fullmatch(re.sub(r"[_-]", "", js_string(k)))}
-
 
 # How long the link to a picture may take to show its shape.
 _LOOK_S = 10
@@ -78,7 +69,7 @@ def _images(answer):
         b64, url = item.get("b64_json"), item.get("url")
         if isinstance(b64, str) and _BASE64_START.match(b64):
             url = "data:%s;base64,%s" % (b64_image_mime(b64), b64)
-        if isinstance(url, str) and url:
+        if first_link(url):
             found.append((url, item.get("layer")))
     if not found:
         raise NanoodleError("no image in response", code="empty-result")
@@ -93,6 +84,8 @@ def _generate(engine, node, on_cost, prompt, own, **sources):
         body["prompt"] = prompt  # omit when blank — upscalers run with no instruction
     body.update(sources)
     body.update(own)
+    if "maskDataUrl" in sources and model_of(node) in OWN_MASK:
+        body = name_mask(body)
     return _images(engine._billed_json(engine._post_json(IMG_ENDPOINT, body), on_cost))
 
 
@@ -120,7 +113,7 @@ def run_image(engine, node, inp, on_cost):
 
 
 def run_edit(engine, node, inp, on_cost):
-    images = media_ports(inp, EDIT_IMG_RE)
+    images = media_ports(inp if takes_list(node, "image", engine.catalog) else first_of_each(inp), EDIT_IMG_RE)
     most = image_limit(catalog_item(engine.catalog, "image", model_of(node)), "max_input_images")
     if most is not None and len(images) > most:
         # A graph can hold more references than the model it was switched to takes.
@@ -142,8 +135,11 @@ def run_inpaint(engine, node, inp, on_cost):
     (source, what), = model_pictures(engine, node, [(original, "source image")])
     own = _settings(engine, node, original)
 
+    turns = OWN_MASK.get(model_of(node), {}).get("black")
+
     def mask_for(picture):
-        return mask_to_source(brushed, picture, **engine._local_opts())
+        mask = mask_to_source(brushed, picture, **engine._local_opts())
+        return turned_mask(mask, **engine._local_opts()) if turns else mask
 
     def paint(picture, mask):
         return _generate(engine, node, on_cost, prompt, own, imageDataUrl=picture, maskDataUrl=mask)

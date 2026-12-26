@@ -13,6 +13,7 @@ from .media import as_url, is_data_url, media_bytes
 from .sound_files import held_seconds, stated_seconds
 from .steps import as_dict, model_of
 from .unset import js_string, js_truthy
+from .video_jobs import described, is_sound_job, params_of, video_job_row
 
 # Encoders round a length up a little.
 _SPARE_SECONDS = 0.2
@@ -30,13 +31,17 @@ def _text(value):
 
 
 def _longest_sound(row):
-    """The limit in seconds that a catalog row states, or None. maximum_billable_duration is none: a longer sound runs and
-    costs no more."""
+    """The limit in seconds that a catalog row states, or None. maximum_billable_duration is none for a plain avatar: a longer
+    sound runs and costs no more. A model that also makes plain clips refuses it."""
     row = as_dict(row)
     if not js_truthy(as_dict(row.get("capabilities")).get("audio_input")):
         return None
     listed = as_dict(row.get("supported_parameters"))
-    params = as_dict(listed["parameters"]) if js_truthy(listed.get("parameters")) else listed
+    params, job = params_of(row), video_job_row("lipsync", row, {})
+    if job is not row:
+        billed = number_of(as_dict(job.get("pricing")).get("maximum_billable_duration"))
+        if (billed or 0) > 0:
+            return billed
     for key, value in (*as_dict(row.get("pricing")).items(), *listed.items()):
         if _LIMIT_KEY.fullmatch(key) and (number_of(value) or 0) > 0:
             return number_of(value)
@@ -52,9 +57,11 @@ def _longest_sound(row):
 
 def _limited(node, inp, catalog):
     """(the limit for this step, the sounds that it holds for): the voices of an avatar and the sound of a video, but no
-    references."""
-    limit = (_longest_sound(catalog_item(catalog, "video", model_of(node)))
-             if node.type in ("tvideo", "ivideo", "vedit", "lipsync") else None)
+    references. New lips for a clip end with the shorter of the two, so their sound can be longer."""
+    row = (catalog_item(catalog, "video", model_of(node))
+           if node.type in ("tvideo", "ivideo", "vedit", "lipsync") else None)
+    new_lips = node.type == "vedit" and is_sound_job(as_dict(node.fields.get("modelOpts")), described(row))
+    limit = None if new_lips else _longest_sound(row)
     if not limit:
         return None, []
     ports = dict.fromkeys([*(["audio"] if node.type == "lipsync" else []), *sent_sounds(node, inp, catalog)])

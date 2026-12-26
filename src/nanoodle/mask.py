@@ -88,6 +88,16 @@ def mask_of(image, by=None, level=50, grow=0, invert=False, cancel_check=lambda:
     return white
 
 
+def turned_mask(url, *, fetcher=None, **limits):
+    """A mask with black and white turned round, for a model that changes the black part."""
+    from .pictures import _png_url, load_picture
+    limits["cancel_check"]()
+    image = load_picture(url, fetcher, **limits)[0].convert("RGBA")
+    *colors, alpha = image.split()
+    from PIL import Image
+    return _png_url(Image.merge("RGBA", [*(color.point(_SWAPPED) for color in colors), alpha]))
+
+
 def mask_image(url, by=None, level=50, grow=0, invert=False, *, fetcher=None, **limits):
     """The mask of a picture as a PNG of the same size."""
     from .pictures import _png_url, load_picture

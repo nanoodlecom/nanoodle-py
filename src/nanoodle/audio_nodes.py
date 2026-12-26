@@ -17,9 +17,11 @@ from .media import (MAKE_SMALLER, MEDIA_INLINE_MAX, as_url, is_data_url, is_page
                     parse_data_url)
 from .model_settings import audio_settings, track_modes
 from .models import AUDIO_URL_MODELS, SONG_COUNT_RE, audio_dropped_keys
+from .music_files import with_music_files
 from .prompt_caps import SHORTEST_SPEECH, utf16_len
+from .reply import first_link
 from .speech_parts import speak_in_parts, texts_to_speak
-from .steps import DONE, FAILED, as_dict, failure_reason, first_text, job_status, model_of, prompt_of, text_field
+from .steps import DONE, FAILED, as_dict, failure_reason, job_status, model_of, prompt_of, text_field
 from .transcript import output_of, transcript_fields, transcript_job, transcript_source, transcript_text
 from .transport import encode_multipart
 from .unset import js_parse_float, js_string, js_trim, js_truthy, well_formed
@@ -56,11 +58,10 @@ def extra_json(node):
     return parsed
 
 
-def audio_params(engine, node):
-    """What a Music, Speech or Remix request sends: the step's own settings, and the advanced
-    parameters over them."""
-    extra, row = extra_json(node), catalog_item(engine.catalog, "audio", model_of(node))
-    send, not_sent = audio_settings(node, row)
+def _settings(node, row):
+    """(what a Music, Speech or Remix request sends: the step's own settings, and the advanced parameters over them;
+    the entries of not_sent)."""
+    extra, (send, not_sent) = extra_json(node), audio_settings(node, row)
     body, dropped = {**send, **extra}, ()
     if node.type != "tts":
         # The step keeps one track, so more must never be ordered: without a count
@@ -73,9 +74,13 @@ def audio_params(engine, node):
             body["music_mode"] = modes[0]
         if body.get("music_mode") == "cover":       # it takes the whole track
             dropped = ("repainting_start", "repainting_end")
-    engine.own_settings(node, ({}, [entry for entry in not_sent
-                                    if entry.get("key", entry["field"]) not in (*extra, *dropped)]))
-    return {k: v for k, v in body.items() if k not in dropped}
+    return {k: v for k, v in body.items() if k not in dropped}, [
+        entry for entry in not_sent if entry.get("key", entry["field"]) not in (*extra, *dropped)]
+
+
+def _audio_params(engine, node):
+    """The request keys of a Speech or Remix step."""
+    return engine.own_settings(node, _settings(node, catalog_item(engine.catalog, "audio", model_of(node))))
 
 
 def opens_track(node, row):
@@ -112,9 +117,8 @@ def _request_body(model, text, extra):
     return {k: v for k, v in body.items() if k not in dropped}
 
 
-def _audio_url(answer):
-    data = as_dict(answer.get("data"))
-    return first_text(answer.get("audioUrl"), answer.get("url"), data.get("audioUrl"), data.get("url"))
+def _audio_url(answer, *names):
+    return first_link(*(held.get(name) for held in (answer, as_dict(answer.get("data"))) for name in names))
 
 
 def _poll(engine, node, model, submitted):
@@ -133,7 +137,7 @@ def _poll(engine, node, model, submitted):
     for answer, status, seconds in engine.poll_job(path, engine.poll_audio, engine.timeout_audio, job, "audio"):
         engine.note_poll(node, job, status.lower(), seconds, queue=answer.get("queuePosition"))
         if status in DONE:
-            url, files = _audio_url(answer), answer.get("audioOutputs")
+            url, files = _audio_url(answer, "audioUrl", "url"), answer.get("audioOutputs")
             files = files if node.type == "splitsong" and isinstance(files, list) else []
             if not url and not files:
                 raise NanoodleError("completed but no audio url", code="empty-result")
@@ -157,7 +161,7 @@ def _generate_all(engine, node, on_cost, text, extra, job=None):
     mime = media_type(resp.header("content-type"))
     if is_json_type(mime):
         answer = as_dict(engine._billed_json(resp, on_cost))
-        url = _audio_url(answer)
+        url = _audio_url(answer, "url", "audioUrl")
         if not url and (answer.get("runId") or answer.get("id")):
             return _poll(engine, node, model, answer)
         if not url:
@@ -173,13 +177,14 @@ def _generate_all(engine, node, on_cost, text, extra, job=None):
 
 
 def run_music(engine, node, inp, on_cost):
-    return {"audio": engine._media_ref(_generate(engine, node, on_cost, prompt_of(node, "no text"),
-                                                 audio_params(engine, node)))}
+    row = catalog_item(engine.catalog, "audio", model_of(node))
+    body = engine.own_settings(node, with_music_files(inp, *_settings(node, row), row))
+    return {"audio": engine._media_ref(_generate(engine, node, on_cost, prompt_of(node, "no text"), body))}
 
 
 def run_tts(engine, node, inp, on_cost):
     text = prompt_of(node, "no text")
-    body = with_voice_sample(engine, node, as_url(inp.get("audio")), audio_params(engine, node))
+    body = with_voice_sample(engine, node, as_url(inp.get("audio")), _audio_params(engine, node))
     row = (engine.find_row(node) if utf16_len(text) > SHORTEST_SPEECH
            else catalog_item(engine.catalog, "audio", model_of(node)))
 
@@ -192,7 +197,7 @@ def run_tts(engine, node, inp, on_cost):
 
 def run_remix(engine, node, inp, on_cost):
     text = prompt_of(node, "no prompt — describe the cover / extension first")
-    body = audio_params(engine, node)
+    body = _audio_params(engine, node)
     body.pop("audio", None)
     body.update(remix_track(node, as_url(inp["audio"]), catalog_item(engine.catalog, "audio", model_of(node))))
     return {"audio": engine._media_ref(_generate(engine, node, on_cost, text, body))}

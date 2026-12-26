@@ -212,7 +212,7 @@ class PaidPartsTest(unittest.TestCase):
             is_over.set()
             again = attempt(lambda wf=wf, hear=hear: wf.run(on_progress=hear))
             self.assertEqual((again.result if isinstance(again, RunError) else again).nodes["s"].run_id, "r2")
-            self.assertEqual(begun, ["r2"], "the second run only waits for the job")
+            self.assertEqual(begun, ["r2", "r2"], "the second run names the job that it goes on with")
             again = wf.run() if isinstance(again, RunError) else again
             self.assertEqual(len(provider.sent), requests)
             self.assertEqual(len(levels(again)), 3)

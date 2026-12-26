@@ -12,6 +12,7 @@ from .inline_images import inline_length, send_pictures, text_length
 from .media import MediaRef, as_url, check_inline_clip, clip_type, is_data_url, make_data_url, sound_format
 from .model_settings import chat_settings
 from .models import FIXED_SAMPLING_MODELS
+from .reply import reply_text
 from .steps import as_dict, media_ports, model_of, prompt_of, text_field
 from .unset import js_trim
 
@@ -62,26 +63,15 @@ def _image_part(url):
     return {"type": "image_url", "image_url": {"url": url}}
 
 
-def _joined(value):
-    """Text given as text or as a list of texts or {"text"} parts; other parts are skipped.
-    None when it is neither."""
-    if isinstance(value, str):
-        return value
-    if not isinstance(value, list):
-        return None
-    parts = (part.get("text") if isinstance(part, dict) else part for part in value)
-    return "".join(part for part in parts if isinstance(part, str))
-
-
 def _reply(answer):
     """(the assistant's text, its reasoning or None). An empty reply is a result: it was billed and it is
     what was said."""
     choices = as_dict(answer).get("choices")
     message = as_dict(as_dict(choices[0]).get("message")) if isinstance(choices, list) and choices else {}
-    text = _joined(message.get("content"))
+    text = reply_text(message.get("content"))
     if text is None:
         raise NanoodleError("no text in response", code="empty-result")
-    return text, _joined(message.get("reasoning"))
+    return text, reply_text(message.get("reasoning"))
 
 
 def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, model=None, heard=None,

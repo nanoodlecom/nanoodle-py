@@ -48,9 +48,9 @@ def _files_of(node, inp, catalog):
         return _Files(["audio"], [], _inline(inp.get("image")) + _inline(inp.get("video")))
     entry = video_entry(catalog, model_of(node))
     options = video_job_opts(node.type, entry, as_dict(node.fields.get("modelOpts")), video_filled(inp))
-    wires = video_wires(node.type, entry, options, inp, lambda message: None)
-    own = {"tvideo": (), "vedit": ("image", "keyframe")}.get(node.type, ("image",))
-    pictures = [_inline(inp.get(port)) for port in own] + [_inline(w.value) for w in wires if w.kind == "image"]
+    wires = video_wires(node.type, entry, options, inp, node.fields, lambda message: None)
+    own = [] if node.type == "tvideo" else [_inline(inp.get("image"))]
+    pictures = own + [_inline(wire.value) for wire in wires if wire.kind == "image"]
     return _Files([wire.port for wire in wires if wire.kind == "audio"], [size for size in pictures if size],
                   (_inline(inp.get("video")) if node.type == "vedit" else 0)
                   + sum(_inline(wire.value) for wire in wires if wire.kind == "video"))

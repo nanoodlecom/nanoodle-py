@@ -11,6 +11,8 @@ from collections import namedtuple
 
 from .errors import NanoodleError
 from .fields import number_of, round_half_up, tidy_number, yes_no
+from .image_options import suits_step
+from .media import holds_file
 from .model_settings import choices_of
 from .setting_kit import Setting
 from .setting_ports import OPTION_STEPS, option_key
@@ -36,9 +38,10 @@ _CLOCK = re.compile(r" ?([0-9]{1,2})(?::([0-5][0-9])| ?m(?:in[a-z]*)?\.? ?([0-9]
 _NUMBER = re.compile(r"[0-9]+(?:[.,][0-9]+)*")
 
 
-def number_in(text, time=False):
+def number_in(text, time=False, percent=False):
     """The one number in a text: "8", "8 seconds", "about 8s", ".5". With ``time``, minutes count too ("1:30", "2 min").
-    None when there is none, more than one, or one of something else: "3 shots" is no length."""
+    None when there is none, more than one, or one of something else: "3 shots" is no length. "30%" counts with
+    ``percent`` only."""
     text = text.lower()
     clock = _CLOCK.fullmatch(text) if time else None
     if clock:
@@ -53,10 +56,12 @@ def number_in(text, time=False):
     head = re.sub(r"(^|[^\w.,])[.,]\Z", r"\1", before, flags=re.A)
     whole = re.fullmatch("[0-9]{1,3}(?:,[0-9]{3})+", digits)
     x = js_number("." + digits if head != before else digits.replace(",", "") if whole else digits.replace(",", ".", 1))
-    if not math.isfinite(x) or re.match(" ?%", rest):
+    if not math.isfinite(x):
         return None
     if re.search(r"(?:^|[^\w.])[-−–]\Z", head, re.A):
         x = -x
+    if re.match(" ?%", rest):
+        return x if percent else None
     unit = re.match(" ?-?([a-zà-ÿ秒分]+)", rest) if time else None
     unit = unit[1] if unit else "s"
     if re.fullmatch("s|se[ckg].*|秒.*", unit):
@@ -205,7 +210,8 @@ def _choice_for(text, setting):
 
 # ---- the settings of a step ---------------------------------------------------------
 
-# Options that have a port of their own, or that follow from what is wired in.
+# Options that have a port of their own, or that follow from what is wired in. In the table of image_options.py, such a name
+# is something else.
 _NO_OPTION_WIRE = re.compile(
     r"(?:task|duration|seconds|aspect_ratio|resolution|resolution_ratio|size|orientation|fps|frames_per_second"
     r"|num_frames)\Z|lora(?:_|\Z)")
@@ -215,8 +221,8 @@ def _option_setting(kit, key, port=None, saved=None):
     """What a wire can put into an option of the model, as a Setting: its choices, a number, or on and off. None for a
     set, a free text and those above."""
     param = kit.entry.params.get(key)
-    if (not isinstance(param, dict) or js_truthy(param.get("hidden")) or _NO_OPTION_WIRE.match(key)
-            or key in (kit.entry.pricing.get("multiplier_parameter"), kit.job_key)):
+    if (not isinstance(param, dict) or js_truthy(param.get("hidden"))
+            or (_NO_OPTION_WIRE.match(key) and not param.get("more")) or key in (kit.entry.pricing.get("multiplier_parameter"), kit.job_key)):
         return None
     setting, kind = Setting(port, _option_label(kit, key), saved=saved), param.get("type")
     if kind in ("number", "integer"):
@@ -224,7 +230,7 @@ def _option_setting(kit, key, port=None, saved=None):
     if kind in ("switch", "boolean"):
         return setting._replace(onoff=True)
     options = choices_of(param) if kind in ("select", "string", "text") else None
-    return setting._replace(options=options) if options else None
+    return setting._replace(options=options, numeric=bool(param.get("numeric"))) if options else None
 
 
 def option_choices(port, kit):
@@ -247,13 +253,13 @@ def check_option_wire(port, kit):
         raise _refusal("A wire can’t set “%s” on this model. Remove that wire from the workflow." % _option_label(kit, key))
 
 
-def check_switch_wire(port, kit, fields):
+def check_switch_wire(ntype, port, kit, fields):
     """Refuse a wire from the yes or no of a step into a switch, before anything is paid. It brings the text that was
     judged, and on the other answer the step does not run at all."""
     key = option_key(port)
     setting = _option_setting(kit, key) if key else next(
         (own for own in kit.settings(fields) if own.port == port), None)
-    if setting and setting.onoff:
+    if setting and setting.onoff and (not key or suits_step(kit.entry.params[key], ntype)):
         raise _refusal("A yes or no only decides whether a step runs, so it can’t turn “%s” on or off. Connect it to "
                        "“run only if” instead." % setting.label)
 
@@ -333,7 +339,8 @@ def fill_wired_settings(ntype, saved, texts, kit):
         settings = kit.settings(fields)
         if key:
             setting = _option_setting(kit, key, port, opts.get(key))
-            if setting and (len(setting.options or ()) == 1 or not kit.applies(show_when(key), fields)):
+            if setting and (len(setting.options or ()) == 1 or not suits_step(kit.entry.params[key], ntype)
+                            or not kit.applies(show_when(key), fields)):
                 setting = None
         else:
             setting = next((found for found in settings if found.port == port), None)
@@ -350,6 +357,8 @@ def fill_wired_settings(ntype, saved, texts, kit):
                 setting = other
         if not setting or setting.locked:
             continue
+        if holds_file(raw):     # a file is no text, but its base64 can hold a number or a shape by chance
+            raise _misfit(setting, raw)
         if setting.match is not None and from_source:
             fields["matchSource"] = True
             if setting.match:
@@ -365,7 +374,7 @@ def fill_wired_settings(ntype, saved, texts, kit):
             if value is None and (setting.free or (setting.own and setting.own(text))):
                 value = text
         elif text:
-            value = number_in(text, setting.time)
+            value = number_in(text, setting.time, setting.percent)
             if value is not None:
                 value = _within_limits(value, setting)
         if value is None:
@@ -377,7 +386,7 @@ def fill_wired_settings(ntype, saved, texts, kit):
         elif value == "":
             opts.pop(key, None)
         else:
-            opts[key] = value
+            opts[key] = number_of(value) if setting.numeric else value
         if setting.port == "language":
             fields["languagePicked"] = value        # a wired language is a choice (audio_settings)
         if step is not None:

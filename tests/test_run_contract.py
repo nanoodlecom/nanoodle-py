@@ -526,15 +526,12 @@ class ViewsTest(RunCase):
         self.assertEqual(body["images"], [IMG, IMG])
         self.assertNotIn("image_url", body)
         self.assertNotIn("imageDataUrl", body)
-        for params, message in ((listed, "takes at most 2 pictures"), ({}, "takes one picture, and 3 are wired")):
+        sides = {"images": {"type": "array", "description": "Ordered views: front, left, back."}}
+        for params, ports, message in ((listed, ["image", "image2", "image3"], "takes at most 2 pictures"),
+                                       ({}, ["image", "image2", "image3"], "takes one picture, and 3 are wired"),
+                                       (sides, ["image2"], "connect the front view to the image port too")):
             with self.assertRaisesRegex(NanoodleError, message):
-                self.run_views(params, ["image", "image2", "image3"])
-
-    def test_views_need_the_first_one(self):
-        with self.assertRaisesRegex(NanoodleError, "missing required input: Image"):
-            self.workflow([step("u", "upload", image=IMG), step("m", "model3d", model="tripo3d/v2.5")],
-                          [link("u", "image", "m", "image2")]).run()
-
+                self.run_views(params, ports)
 
 
 class StoppedRunTest(RunCase):
@@ -848,7 +845,8 @@ class ListOfPicturesTest(RunCase):
         nodes = [step("u", "upload", image=IMG), step("i", "edit", model="m", prompt="p"), step("x", ntype, **fields)]
         links = [link("u", "image", "i", "image"), link("i", source, "x", port)]
         try:
-            Workflow.from_dict({"nodes": nodes, "links": links}, api_key="k", http=http).run()
+            Workflow.from_dict({"nodes": nodes, "links": links}, api_key="k", http=http,
+                               catalog={"model3d": [{"id": "tripo"}]}).run()
         except RunError as error:
             return error.result.nodes["x"]
         return self.http.bodies[-1]

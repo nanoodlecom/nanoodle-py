@@ -68,6 +68,14 @@ def _absolute(link, base_url):
     return url
 
 
+def absolute_link(link, base_url):
+    """A result's link as an address anybody can place: a relative one belongs to the provider."""
+    try:
+        return _absolute(link, base_url) if re.match("https?:|/", link, re.I) else link
+    except NanoodleError:
+        return link
+
+
 def _file_id(url):
     """The id in a content link, for a message that must leave the rest of the query out. It is
     all that is left to find the file by when the answer named no job."""
