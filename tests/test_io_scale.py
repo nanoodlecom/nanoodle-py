@@ -13,7 +13,8 @@ import unittest
 
 from nanoodle import NanoodleError, Workflow
 from nanoodle.graph import display_name, materialize, topo_order
-from nanoodle.iodef import _norm, derive_inputs, derive_outputs, derive_settings
+from nanoodle.iodef import derive_inputs, derive_outputs, derive_settings
+from nanoodle.unset import folded
 
 N = 7000
 
@@ -75,17 +76,17 @@ class ScaleTest(unittest.TestCase):
 
 # The old allocator, verbatim: try each suffix in turn.
 def old_reserve_key(reserved, key, owner):
-    key = _norm(key)
+    key = folded(key)
     reserved[key] = owner if reserved.get(key, owner) == owner else None
 
 
 def old_unique_key(base, used, reserved, owner):
     key = base
-    normalized = _norm(key)
+    normalized = folded(key)
     suffix = 2
     while normalized in used or reserved.get(normalized, owner) != owner:
         key = f"{base} {suffix}"
-        normalized = _norm(key)
+        normalized = folded(key)
         suffix += 1
     used.add(normalized)
     return key

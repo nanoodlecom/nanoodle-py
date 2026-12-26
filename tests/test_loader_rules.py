@@ -5,6 +5,7 @@ import json
 import unittest
 
 from nanoodle import NanoodleError, Workflow
+from nanoodle.fields import choice_options
 from nanoodle.graph import materialize, parse_graph_json, topo_order
 from nanoodle.inputs import setting_value
 from nanoodle.steps import port_number
@@ -53,6 +54,20 @@ class LoadTest(unittest.TestCase):
         wf = Workflow.from_dict({"nodes": [text("a", name=5), text("b", name={"x": 1})]}, api_key="")
         self.assertEqual([o.key for o in wf.outputs], ["5", "Text"])
 
+    def test_a_name_is_trimmed_as_javascript_does(self):
+        for name, key in (("\ufeffTitle ", "Title"), ("Title\x1c", "Title\x1c"), ("\ufeff", "Text")):
+            with self.subTest(name=name):
+                wf = Workflow.from_dict({"nodes": [text("t", name=name)]}, api_key="")
+                self.assertEqual([wf.inputs[0].key, wf.outputs[0].key], [key, key])
+                self.assertEqual(wf.run({"\ufeff" + key: "yo"})["\ufeff" + key.lower()], "yo")
+        self.refuse("invalid-node-record", {"nodes": [text("\ufeff")]})
+
+    def test_a_choice_without_a_list_of_options(self):
+        for options in (False, 0, ["a"], {"a": 1}):
+            with self.subTest(options=options):
+                graph = materialize({"nodes": [{"id": "c", "type": "choice", "fields": {"options": options}}]})
+                self.assertEqual(choice_options(graph.node("c").fields["options"]), [])
+
     def test_order_counts_every_wire(self):
         graph = materialize({"nodes": [text("t"), {"id": "p", "type": "llm"}, {"id": "q", "type": "llm"}],
                              "links": [link("t", "p", "prompt"), link("t", "q", "prompt"), link("t", "p", "system")]})
@@ -94,6 +109,15 @@ class InterfaceTest(unittest.TestCase):
             wf.run()
         self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("invalid-input", "c"))
 
+    def test_a_list_as_the_saved_game_is_refused_before_the_run_also_under_a_wire(self):
+        wf = Workflow.from_dict({"nodes": [
+            {"id": "t", "type": "text", "fields": {"text": "", "optional": True}},
+            {"id": "g", "type": "game", "fields": {"model": "m", "prompt": "faster", "game": ["<p>"]}},
+        ], "links": [link("t", "g", "game")]}, api_key="k")
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run()
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("invalid-input", "g"))
+
     def test_old_inpaint_label_still_works(self):
         wf = Workflow.from_dict({"nodes": [{"id": "n", "type": "inpaint", "fields": {"model": "m", "prompt": "p"}}]},
                                 api_key="")
@@ -107,6 +131,8 @@ class InterfaceTest(unittest.TestCase):
             {"id": "l", "type": "llm", "fields": {"model": "m", "prompt": "p", "temperature": "warm"}}]}, api_key="k")
         spec = next(s for s in wf.settings if s.field == "temperature")
         self.assertEqual(setting_value(spec, "warm", "warm"), "warm")   # what is stored may be sent back
+        self.assertEqual(setting_value(spec, " 7 ", 7), " 7 ")
+        self.assertEqual(setting_value(spec, 7, 7), "7")    # as the editor saves it
         self.assertEqual(setting_value(spec, "", "warm"), "")
         for value in ("1_0", "nan", float("inf"), True, [1], {"a": 1}, b"1"):
             with self.subTest(value=value), self.assertRaises(NanoodleError) as ctx:
@@ -119,6 +145,13 @@ class InterfaceTest(unittest.TestCase):
         with self.assertRaises(NanoodleError) as ctx:
             wf.run(settings={"l.temperature": 1})
         self.assertEqual(ctx.exception.code, "locked")
+
+    def test_the_picture_of_a_locked_3d_step_is_locked_although_it_is_not_listed(self):
+        wf = Workflow.from_dict({"nodes": [
+            {"id": "m", "type": "model3d", "fields": {"model": "tripo", "prompt": "p", "locked": True}}]}, api_key="k")
+        with self.assertRaises(NanoodleError) as ctx:
+            wf.run({"m.image": "https://example.com/a.png"})
+        self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("locked", "m"))
 
 
 if __name__ == "__main__":

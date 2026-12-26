@@ -29,6 +29,7 @@ REF_PORT_RE = re.compile(r"^ref[0-9]*\Z")        # reference pictures of the vid
 REF_VIDEO_PORT_RE = re.compile(r"^refvideo[0-9]*\Z")
 REF_AUDIO_PORT_RE = re.compile(r"^refaudio[0-9]*\Z")
 VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)\Z")   # model3d: further views after image
+MESH_PORT_RE = re.compile(r"^mesh[0-9]*\Z")      # a game's 3D models: `model` is the chat model
 MAX_FRAMES = 48
 _FRAME_PORT_INDEX = {"frame%d" % i: i for i in range(1, MAX_FRAMES + 1)}
 
@@ -71,6 +72,14 @@ NODE_TYPES = {
     "split":      {"title": "Split text",       "outputs": [], "static": ["text"]},
     "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video", "document"],
                    "dynamic": [IMG_PORT_RE], "network": True},
+    # 🎮 Steps in which a chat model writes a program and repairs it (makers.py). The first output of a game is
+    # one web page. image, image2, …: pictures to use, or for the other two what it should look like.
+    "game":       {"title": "Game",             "outputs": [("game", "game"), ("image", "image"), ("map", "image"), ("cast", "image"), ("report", "text")],
+                   "static": ["game", "audio"], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
+    "draw2d":     {"title": "Draw 2D",          "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"), ("report", "text")],
+                   "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
+    "build3d":    {"title": "Build 3D",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
+                   "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
     "image":      {"title": "Image",            "outputs": [("image", "image")],
                    "extra_source_ports": ("images",), "network": True},
     "edit":       {"title": "Edit",             "outputs": [("image", "image")],
@@ -151,6 +160,9 @@ NODE_TYPES = {
     "comment":    {"title": "Comment",          "outputs": [], "note": True},
 }
 
+# The steps in which a chat model writes a program. They run two browsers as well.
+MAKER_TYPES = ("game", "draw2d", "build3d")
+
 # Field overrides consumed by the SDK runners. Keep their wireability independent
 # of stored values and modes: for example a Choice can set a downstream model.
 _LORA_FIELDS = ("loras", "loraUrl", "loraStrength")
@@ -158,6 +170,7 @@ _IMAGE_FIELDS = ("model", "prompt", "size", "seed", "modelOpts", "customCivitaiA
                  "negativePrompt", *_LORA_FIELDS)
 _VIDEO_FIELDS = ("model", "prompt", "size", "resolution", "aspect", "duration", "fps", "num_samples", "modelOpts")
 _AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
+_MAKER_FIELDS = ("model", "prompt", "rounds", "reasoningEffort")
 _WIRE_FIELDS = {
     "text": ("text",),
     "upload": ("image", "optional"),
@@ -170,6 +183,7 @@ _WIRE_FIELDS = {
     "split": ("missing",),
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
+    **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
     "edit": _IMAGE_FIELDS,
     "inpaint": _IMAGE_FIELDS,
@@ -316,12 +330,17 @@ def locked_node(node):
     return is_true(node.fields.get("locked"))
 
 
+def own_name(node):
+    """The author's own name for a step, trimmed, or None."""
+    return js_trim(str(node.name or "")) or None
+
+
 def display_name(node):
     """node.name (trimmed) -> type title -> type -> '?' (play.html displayName)."""
     if node is None:
         return "?"
-    if node.name and str(node.name).strip():
-        return str(node.name).strip()
+    if own_name(node):
+        return own_name(node)
     spec = NODE_TYPES.get(node.type)
     if spec and spec.get("title"):
         return spec["title"]
@@ -503,7 +522,7 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
     # a file URL under that key, so only that node scrubs a prose placeholder.
     for key in (*_MEDIA_FIELD_KEYS, *{"mupload": ("model",), "dupload": ("document",)}.get(ntype, ())):
         saved, is_document = fields.get(key), key == "document"
-        v = saved.strip() if isinstance(saved, str) else saved
+        v = js_trim(saved) if isinstance(saved, str) else saved
         # The editor serializes its built-in samples relative to its own origin.
         if not is_document and isinstance(v, str) and re.fullmatch(r"examples/[A-Za-z0-9_./-]+", v) and ".." not in v:
             fields[key] = "https://nanoodle.com/" + v
@@ -585,14 +604,14 @@ def materialize(data, warnings=None):
         if not isinstance(raw, dict):
             raise invalid("must be an object")
         nid = raw.get("id")
-        valid_id = ((isinstance(nid, str) and bool(nid.strip()))
+        valid_id = ((isinstance(nid, str) and bool(js_trim(nid)))
                     or (isinstance(nid, int) and not isinstance(nid, bool))
                     or (isinstance(nid, float) and math.isfinite(nid)))
         if not valid_id:
             raise invalid("has a missing or invalid id (expected a non-empty string or finite number)")
         nid = js_string(nid)
         ntype = raw.get("type")
-        if not isinstance(ntype, str) or not ntype.strip():
+        if not isinstance(ntype, str) or not js_trim(ntype):
             raise invalid("has a missing or invalid type (expected a non-empty string)")
         if ntype == "audio":  # legacy alias
             ntype = "tts"

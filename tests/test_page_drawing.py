@@ -9,6 +9,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,7 +23,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nanoodle import NanoodleError, RunError, Workflow
-from nanoodle.chromium import open_page
+from nanoodle.chromium import main_process, open_page, temp_in
 from nanoodle.engine import Engine
 from nanoodle.media import make_data_url
 from nanoodle.page_drawing import ASSETS, NO_WORDS, TOO_MANY_LETTERS, check_words, draw_texture
@@ -204,6 +206,25 @@ class EqualRecipesTest(unittest.TestCase):
         self.assertEqual(drawn.call_count, 2)
 
 
+@unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name == "posix", "sockets with a path")
+class LockFolderTest(unittest.TestCase):
+    def test_chromium_keeps_its_lock_in_the_folder_of_the_step_when_the_path_of_a_socket_can_be_that_long(self):
+        def fits(folder):
+            lock = Path(folder, "org.chromium.Chromium.XXXXXX")
+            lock.mkdir(parents=True)
+            with socket.socket(socket.AF_UNIX) as end:
+                try:
+                    end.bind(str(lock / "SingletonSocket"))
+                except OSError:
+                    return False
+            return True
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            for length in range(50, 70):
+                folder = root + "/" + "x" * (length - len(root) - 1)
+                with self.subTest(length):
+                    self.assertEqual(temp_in(folder), {"TMPDIR": folder} if fits(folder) else {})
+
+
 class ExitTest(unittest.TestCase):
     def test_a_program_that_exits_waits_for_a_browser(self):
         # A run that ran out of time goes on without its steps, whose threads end with the program.
@@ -267,6 +288,58 @@ class BrowserTest(unittest.TestCase):
         for key in ("Sign", "u"):
             self.assertEqual(result[key].bytes()[:3], b"\xff\xd8\xff")
         self.assertEqual(result.cost_usd, 0)
+
+
+@needs_browser
+class EndedBrowserTest(unittest.TestCase):
+    """Every step that draws here says why it failed, and none waits for a browser that has gone. test_makers.py has the
+    steps with a chat model."""
+
+    SVG = make_data_url(b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>', "image/svg+xml")
+    STEPS = {
+        "Render 3D": ({"type": "render3d", "fields": {}}, "mupload", "model",
+                      make_data_url(b'{"asset":{"version":"2.0"}}', "model/gltf+json")),
+        "Lettering": ({"type": "lettering", "fields": {"text": "Hi"}},),
+        "Video lettering": ({"type": "vlettering", "fields": {"text": "Hi"}},),
+        "QR code": ({"type": "qr", "fields": {"text": "Hi", "look": "moss"}},),
+        "Texture recipe": (recipe_step("x", FIRST),),
+        "SVG drawing": ({"type": "resize", "fields": {"width": 4}}, "upload", "image", SVG),
+    }
+
+    def failure(self, step, source=None, port=None, file=None):
+        nodes, links = [{"id": "x", **step}], []
+        if source:
+            nodes.append({"id": "s", "type": source, "fields": {port: file}})
+            links.append({"from": {"node": "s", "port": port}, "to": {"node": "x", "port": port}})
+        with self.assertRaises(RunError) as caught:
+            Workflow.from_dict({"nodes": nodes, "links": links}, api_key="").run()
+        return caught.exception.result.nodes["x"]
+
+    @unittest.skipIf(os.name == "nt", "a shell script stands in for Chromium")
+    def test_one_that_does_not_start_or_cannot_be_reached_is_as_good_as_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            deaf = Path(folder, "chromium")     # it goes on, but not at the other end of the pipes
+            deaf.write_text("#!/bin/sh\nexec sleep 20 3>&- 4>&-\n")
+            deaf.chmod(0o755)
+            for program in (shutil.which("false"), str(deaf)):
+                for name, step in self.STEPS.items():
+                    with self.subTest(name, program=program), patch.dict(os.environ, NANOODLE_CHROME=program):
+                        failed = self.failure(*step)
+                        self.assertEqual(failed.code, "missing-tool")
+                        self.assertRegex(str(failed.error), "^%s: Chromium did not start. This step needs Chromium" % name)
+
+    def test_one_that_ends_in_the_middle(self):
+        def killed(answer):
+            pid = main_process(answer)
+            timer = threading.Timer(after, os.kill, (pid, signal.SIGKILL))
+            self.addCleanup(timer.join)
+            timer.start()
+            return pid
+        for name, step in self.STEPS.items():
+            for after in (0, 0.05, 0.1):    # new_page() of Playwright would never return in some
+                with self.subTest(name, after=after), patch("nanoodle.chromium.main_process", killed):
+                    failed = self.failure(*step)
+                    self.assertEqual((failed.code, str(failed.error)), ("media-failed", name + ": Chromium disconnected"))
 
 
 @needs_browser

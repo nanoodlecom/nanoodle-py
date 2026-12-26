@@ -182,10 +182,9 @@ def chat_settings(node, row):
         return {}, []
     listed = row.get("reasoning_efforts")
     efforts = [js_string(e) for e in listed] if isinstance(listed, list) and listed else [value]
-    used = next((effort for effort in efforts if _is_same(value, effort)), None)
-    if used is None:
-        usual = (as_dict(row.get("reasoning")).get("default_effort"), "medium")
-        used = next((effort for effort in usual if effort in efforts), None if efforts[0] == "none" else efforts[0])
+    instead = next((effort for effort in (as_dict(row.get("reasoning")).get("default_effort"), "medium")
+                    if effort in efforts), None if efforts[0] == "none" else efforts[0])
+    used = next((effort for effort in efforts if _is_same(value, effort)), instead)
     return ({} if used is None else {"reasoning_effort": used},
             [] if used == value else [{"field": "reasoningEffort", "value": value, "used": used}])
 

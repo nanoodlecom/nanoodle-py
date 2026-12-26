@@ -45,6 +45,8 @@ An upload step that is still empty counts as filled, also when it is optional: t
 | Topic | What is priced | A guess when |
 | --- | --- | --- |
 | Text steps | 1000 tokens in, 500 or `maxTokens` out | a sound, a clip or a document is wired in: it is billed by its length. Never exact. `maxTokens` below 1 has no price |
+| Game | what a finished game took in our tests: 2000 tokens in and 35,000 out for the build, and 25,000 in and 10,000 out for repairs. Only one of the two when a game is given, or when `rounds` is 0 | always |
+| Draw 2D, Build 3D | 1500 tokens in and 7000 out for the build, and 12,000 in and 2500 out for a look at it. Six times the tokens out at another effort than `low` | always |
 | Decide | the tokens in, twice for `pick`. The price comes from the list `decision`, else from `chat` | never exact |
 | Image size | the size that the run sends: the one on the step when the model offers it, else its first size. With `matchSource` the size that goes with the picture | the list has no price for that size, or the sizes that `matchSource` can choose have different prices and the picture is not known |
 | Image settings | the prices of the chosen `rendering_speed`, and a web search on top | the list does not have that speed |

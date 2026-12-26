@@ -75,7 +75,7 @@ def results_of(node, run):
         others.remove(out[main])
     for number, value in enumerate(others, 2):
         yield "image%d" % number, value
-    for port in ("text", "layout", "layers", "assets", "decision"):
+    for port in ("text", "layout", "layers", "assets", "decision", "report"):
         if port != main and out.get(port):
             yield port, wired_text(out[port])
 
@@ -125,8 +125,8 @@ def _suffix(port):
 
 
 def _text_ending(node, port, position):
-    """txt, or json for what a port holds as data."""
-    return "json" if position and node.type != "split" and port != "text" else "txt"
+    """json for what a port holds as data, else txt."""
+    return "json" if position and node.type != "split" and port not in ("text", "report") else "txt"
 
 
 def _in_time(work, seconds_left):

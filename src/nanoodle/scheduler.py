@@ -18,7 +18,7 @@ from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
 from .fields import number_of, wired_text
-from .graph import (NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire,
+from .graph import (MAKER_TYPES, NODE_TYPES, Node, competing_input_issues, display_name, is_field_wire,
                     wired_frames_floor)
 from .inputs import takes_text, wired_field
 from .iodef import derive_outputs
@@ -31,6 +31,7 @@ from .result import NodeRun, RunResult, main_port
 from .setting_kit import setting_kit
 from .setting_ports import is_setting_port
 from .steps import model_of
+from .unset import folded
 from .wired_media import WiredMedia
 from .wired_model import fit_wired_model
 from .wired_settings import fill_wired_settings
@@ -227,7 +228,7 @@ class GraphRun(object):
         self.finished = queue.Queue()
         self.failures = {}        # node id -> what else its error says: "url", "payment_id"
         self.abandoned = False    # a worker was left behind: do not wait for its thread
-        self.stopping = []        # futures of local steps that were given up on
+        self.stopping = []        # futures of steps with programs of their own that were given up on
 
         # Reports come from workers too.
         self.lock = threading.Lock()
@@ -345,7 +346,7 @@ class GraphRun(object):
         """Fail a step whose worker is still busy; what it returns later is discarded."""
         step = self.in_flight.pop(nid)
         self.abandoned = True
-        if not NODE_TYPES[step.node.type].get("network"):
+        if step.node.type in MAKER_TYPES or not NODE_TYPES[step.node.type].get("network"):
             self.stopping.append(step.future)
         # A deposit the wallet already sent must stay traceable. The worker that sent
         # it is abandoned and its exception reaches nobody, so name the payment here.
@@ -711,7 +712,7 @@ class GraphRun(object):
                     main_port(self.graph.node(spec.node_id), run.out or {}))
             elif run.gated_by:      # a gate said no: not a failure, just no value
                 gate = self._name(run.gated_by)
-                gated_outputs[spec.key.strip().lower()] = gated_outputs[spec.node_id.strip().lower()] = gate
+                gated_outputs[folded(spec.key)] = gated_outputs[folded(spec.node_id)] = gate
             elif run.skip_reason == "error":
                 skipped.append(spec)
             elif run.skip_reason != "branch":

@@ -524,6 +524,10 @@ class EstimateFollowsSentTest(unittest.TestCase):
         up = {"id": "u", "type": "mupload", "fields": {}}
         self.assertEqual(priced(m3, mesh, [{"from": {"node": "u", "port": "model"}, "to": {"node": "m", "port": "model"}}],
                                 [up])["strict"]["basis"], "catalog")
+        by_input = {"model3d": [{"id": "m/one", "pricing": {"per_run_by_variant": {"text:default": 0.1, "image:default": 0.2}}}]}
+        for node, port, is_mesh in ((text, "text", False), (up, "model", True)):
+            wire = {"from": {"node": node["id"], "port": port}, "to": {"node": "m", "port": "model"}}
+            self.assertEqual(has(priced(m3, by_input, [wire], [node]), "takes the mesh"), is_mesh)
 
     def test_another_name_for_a_length_or_size_in_a_free_form_setting_is_a_guess_where_the_price_follows_it(self):
         video = {"video": [
@@ -1111,7 +1115,8 @@ class StrictFreeFormTest(unittest.TestCase):
         self.assertLess(abs(actual - expected), 1e-9, "%s %r != %r" % (msg, actual, expected))
 
     def test_every_billable_type_is_listed(self):
-        self.assertEqual(sorted(MODEL_KINDS), sorted(EVERY_MODELS))
+        from nanoodle.graph import MAKER_TYPES      # always a guess, see test_makers
+        self.assertEqual(sorted(MODEL_KINDS), sorted([*EVERY_MODELS, *MAKER_TYPES]))
 
     def test_strict_mode_prices_no_step_that_sends_free_form_settings_whatever_the_keys_and_the_node_type(self):
         # Not empty: a dict with a key (one holding None too), a list with an item,

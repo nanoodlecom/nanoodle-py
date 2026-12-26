@@ -17,7 +17,7 @@ from .inline_images import INLINE_IMAGE_BUDGET, inline_length, send_pictures, te
 from .job_files import asset_outputs, reply_of, status_assets
 from .lora import lora_params
 from .media import as_url
-from .model3d_request import check_json_settings, feeds_glb_step, glb_setting, place_pictures, plan_pictures
+from .model3d_request import check_json_settings, feeds_glb_step, glb_setting, mesh_for, place_pictures, plan_pictures
 from .model3d_result import model3d_result, with_kinds
 from .model_settings import video_settings
 from .models import MESH_MODE_MODELS
@@ -301,7 +301,7 @@ def run_model3d(engine, node, inp, on_cost):
     node.fields["model"] = model = model_of(node) or MODEL3D_IMAGE_DEFAULT
     catalog, prompt = engine.catalog, js_trim(text_field(node, "prompt"))
     takes, (returns, picture) = model3d_input_mods(catalog, model), model3d_returns(catalog, model)
-    mesh = js_trim(as_url(inp.get("model") or ""))
+    mesh = mesh_for(model, js_trim(as_url(inp.get("model") or "")))
     if mesh and takes["mesh"] is False:     # None: nobody knows, so the mesh goes out
         engine.input_dropped(node, "This model generates from scratch — the model wire stays, but this run ignores it.")
         mesh = ""

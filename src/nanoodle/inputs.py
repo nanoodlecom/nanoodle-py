@@ -26,8 +26,9 @@ MEDIA_KINDS = ("image", "audio", "video", "model3d", "document")
 def _field_kinds():
     """(node type, field) -> kind, for every field that holds one text or one number."""
     kinds = {("inpaint", "prompt"): "textarea", ("model3d", "prompt"): "textarea",
-             ("choice", "options"): "textarea", ("choice", "selected"): "textarea",
-             ("endpoint", "system"): "textarea", ("split", "names"): "textarea",
+             ("choice", "options"): "textarea", ("choice", "selected"): "textarea", ("endpoint", "system"): "textarea",
+             ("upload", "url"): "textarea", ("aupload", "url"): "textarea", ("vupload", "url"): "textarea",
+             ("split", "names"): "textarea",
              ("edit", "negativePrompt"): "textarea", ("inpaint", "negativePrompt"): "textarea",
              ("inpaint", "image"): "image", ("inpaint", "mask"): "image", ("model3d", "image"): "image"}
     for specs in (INPUT_SPECS, SETTING_SPECS):
@@ -186,8 +187,10 @@ def setting_value(spec, value, stored):
 
     if isinstance(value, (dict, list, tuple, set, bytes, bytearray, MediaRef)):
         raise refuse("expects a single value — got %s", kind_name(value))
-    if is_blank(value) or value == stored:
+    if is_blank(value):
         return value
+    if js_trim(js_string(value)) == js_trim(js_string("" if stored is None else stored)):
+        return js_string(value)
     if spec.kind == "boolean":
         word = known_word(BOOLEAN_WORDS, value)
         if word in ("true", "false"):
@@ -239,10 +242,10 @@ def _read_field(node, field, wired):
     return js_trim(value) if kind in MEDIA_KINDS and isinstance(value, str) else value
 
 
-def tidy_fields(node, wires):
-    """Read the stored fields. One below a wire is what is left when that wire brings nothing."""
+def tidy_fields(node, wired):
+    """Read the stored fields. One of the ``wired`` ones is what is left when its wire brings nothing."""
     for field in node.fields:
-        node.fields[field] = _read_field(node, field, wires.fed(node.id, field))
+        node.fields[field] = _read_field(node, field, field in wired)
 
 
 def stored_field(node, field):

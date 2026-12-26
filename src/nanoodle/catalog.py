@@ -14,7 +14,8 @@ from .unset import js_string, js_trim, js_truthy
 # Step type -> the catalog list with its models. These are also the steps that NanoGPT bills: a type that is
 # not here is a free local step.
 MODEL_KINDS = {
-    "llm": "chat", "vision": "chat", "decide": "decision", "decide-branch": "decision",
+    "llm": "chat", "vision": "chat", "game": "chat", "draw2d": "chat", "build3d": "chat",
+    "decide": "decision", "decide-branch": "decision",
     "image": "image", "edit": "image", "inpaint": "image",
     "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",
     "music": "audio", "remix": "audio", "tts": "audio", "transcribe": "audio", "cleanvoice": "audio",

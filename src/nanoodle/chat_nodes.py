@@ -16,14 +16,16 @@ from .steps import as_dict, media_ports, model_of, prompt_of, text_field
 from .unset import js_trim
 
 CHAT_ENDPOINT = "/api/v1/chat/completions"
+# It writes the parts of a program's diff again that did not fit. The specs name it.
+MAKER_REPAIR_MODEL = "tencent/hy4-flash"
 
 
-def _inlined(engine, source):
-    """A sound or clip as a data: URL. A hosted one is read, without credentials."""
+def inlined(engine, source, page=False):
+    """A file as a data: URL. A hosted one is read, without credentials. ``page``: it may be a web page."""
     url = as_url(source)
     if is_data_url(url):
         return url
-    mime, data = engine.read_media(url)
+    mime, data = engine.read_media(url, page=page)
     return make_data_url(data, mime)
 
 
@@ -33,14 +35,14 @@ def _audio_part(url, fmt):
 
 
 def _audio_input(engine, source):
-    url = _inlined(engine, source)
+    url = inlined(engine, source)
     check_inline_clip(url, "audio")
     return _audio_part(url, sound_format(url))
 
 
 def endpoint_audio(engine, source):
     """The same part for a custom endpoint, whose limits only its owner knows."""
-    url = _inlined(engine, source)
+    url = inlined(engine, source)
     return _audio_part(url, sound_format(url) or "wav")
 
 
@@ -48,7 +50,7 @@ def _video_input(engine, source):
     """The provider opens an https link itself. Any other clip goes inline, under its real type."""
     url = as_url(source)
     if not re.match("https:", url, re.I):
-        url = _inlined(engine, source)
+        url = inlined(engine, source)
         check_inline_clip(url, "video")
         mime = clip_type(url)
         if url[5:5 + len(mime)].lower() != mime:
@@ -82,18 +84,36 @@ def _reply(answer):
     return text, _joined(message.get("reasoning"))
 
 
-def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, **options):
-    model = model_of(node)
+def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, model=None, heard=None,
+          **options):
+    """The answer to one request. With ``heard`` it comes in pieces, which that gets (ChatStream)."""
+    model = model or model_of(node)
     body = {"model": model, "messages": messages, **options}
     if model not in FIXED_SAMPLING_MODELS:
         body["temperature"] = temperature
         if reasoning_effort:
             body["reasoning_effort"] = reasoning_effort
+    if heard and not engine.pays_per_call():
+        body.update(stream=True, stream_options={"include_usage": True})
+        return engine._streamed_json(CHAT_ENDPOINT, body, heard, on_cost)
     return engine._billed_json(engine._post_json(CHAT_ENDPOINT, body), on_cost)
 
 
+def _step_options(engine, node):
+    """What the settings of a step put into every request to its model, but for the reasoning effort."""
+    fields, options = node.fields, {}
+    temperature, max_tokens = number_of(fields.get("temperature")), number_of(fields.get("maxTokens"))
+    if temperature is not None:
+        options["temperature"] = temperature
+    if max_tokens:      # a cap of zero is no cap, as the estimate prices it
+        options["max_tokens"] = int(max_tokens)
+    # A model without structured output bills the JSON format and answers nothing.
+    if fields.get("format") == "JSON" and chat_model_can(engine.catalog, model_of(node), "structured_output"):
+        options["response_format"] = {"type": "json_object"}
+    return options
+
+
 def run_llm(engine, node, inp, on_cost):
-    fields = node.fields
     prompt, document, file = prompt_of(node, "no prompt"), inp.get("document"), None
     if document:
         prompt, file = with_document(prompt, document)
@@ -110,15 +130,8 @@ def run_llm(engine, node, inp, on_cost):
     if file:
         clips.append(file)
         beside["file"] = len(file["file"]["file_data"])
-    temperature, max_tokens = number_of(fields.get("temperature")), number_of(fields.get("maxTokens"))
-    options = engine.own_settings(node, chat_settings(node, catalog_item(engine.catalog, "chat", model_of(node))))
-    if temperature is not None:
-        options["temperature"] = temperature
-    if max_tokens:      # a cap of zero is no cap, as the estimate prices it
-        options["max_tokens"] = int(max_tokens)
-    # A model without structured output bills the JSON format and answers nothing.
-    if fields.get("format") == "JSON" and chat_model_can(engine.catalog, model_of(node), "structured_output"):
-        options["response_format"] = {"type": "json_object"}
+    options = {**_step_options(engine, node), **engine.own_settings(
+        node, chat_settings(node, catalog_item(engine.catalog, "chat", model_of(node))))}
 
     def send(urls):
         parts = [*map(_image_part, urls), *clips]
@@ -130,7 +143,18 @@ def run_llm(engine, node, inp, on_cost):
 
     refused = {"refused": document_too_much} if document else {}
     text, thinking = _reply(send_pictures(engine, node, pictures, beside, send, **refused))
-    return {"text": text, "thinking": thinking} if thinking and is_true(fields.get("showThinking")) else {"text": text}
+    return {"text": text, "thinking": thinking} if thinking and is_true(node.fields.get("showThinking")) else {"text": text}
+
+
+def ask_maker(engine, node, on_cost, messages, repair, effort, heard):
+    """The text of one answer for a step in which a model writes a program (makers.py). ``repair`` asks the
+    small model for repairs and not the step's own."""
+    if repair:
+        options = {"model": MAKER_REPAIR_MODEL, "temperature": 0, "reasoning_effort": "none"}
+    else:
+        options = {**_step_options(engine, node), "reasoning_effort": effort}
+    text, _thinking = _reply(_chat(engine, node, on_cost, messages, heard=heard, **options))
+    return text
 
 
 def run_vision(engine, node, inp, on_cost):

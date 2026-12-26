@@ -75,9 +75,9 @@ class BranchTest(MockedTest):
             {"from": {"node": "route", "port": "yes"}, "to": {"node": "sink", "port": "prompt"}},
             {"from": {"node": "text", "port": "text"}, "to": {"node": "sink", "port": "prompt"}},
         ]})
-        with self.assertRaises(NanoodleError) as caught:
+        with self.assertRaises(NanoodleError) as ctx:
             wf.run()
-        self.assertEqual(caught.exception.code, "competing-input-wires")
+        self.assertEqual(ctx.exception.code, "competing-input-wires")
         self.assertEqual(self.mock.requests, [])
 
     def test_conditional_graph_and_retry(self):

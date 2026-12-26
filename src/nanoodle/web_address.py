@@ -71,7 +71,7 @@ def web_address(text, base: Optional[WebAddress] = None):
     login_and_host, path, query, fragment = re.fullmatch(
         r"([^/\\?#]*)([^?#]*)(\?[^#]*)?(#.*)?", rest.lstrip("/\\"), re.S).groups("")
     login, _at, host_and_port = login_and_host.rpartition("@")
-    found = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::0*([0-9]{0,5}))?", host_and_port)
+    found = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::(?:0*(?=[0-9]))?([0-9]{0,5}))?", host_and_port)
     host, port = found and _host(found[1]), int(found and found[2] or _DEFAULT_PORTS[scheme])
     if not host or port > 65535:
         return None

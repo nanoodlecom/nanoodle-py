@@ -109,7 +109,7 @@ def _loudest(sound, ra):
     return most
 
 
-def _mix(parts, rate, channels, frames, folder, ra):
+def _mix(parts, channels, frames, folder, ra):
     """Add sounds up to a file of 16-bit samples: its path. A part is (sound, the frame where it starts, factor).
 
     A sound with one channel is as loud in both. A sum over full scale makes the whole mix quieter.
@@ -154,7 +154,7 @@ def mix_sounds(sounds, sequence, fetcher=None, cancel_check=lambda: None, deadli
                 raise _failed(MIX_TOO_LONG)
             parts.append((sound, begin, volume))
         channels = max(sound.channels for sound, _begin, _volume in parts)
-        return _data_url_from_file(_mix(parts, _MIX_RATE, channels, frames, folder, ra), "audio/wav")
+        return _data_url_from_file(_mix(parts, channels, frames, folder, ra), "audio/wav")
 
 
 def mix_soundtrack(video, audio, seconds, loop, volumes, folder, ra):
@@ -184,4 +184,4 @@ def mix_soundtrack(video, audio, seconds, loop, volumes, folder, ra):
     if not added.frames:
         raise _failed(_NO_SOUND)
     parts.append((_repeated(added, frames) if loop else added, 0, volumes[1]))
-    return _mix(parts, _VIDEO_RATE, 2, frames, folder, ra)
+    return _mix(parts, 2, frames, folder, ra)

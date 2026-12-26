@@ -20,7 +20,7 @@ _JPEG_QUALITY = 95
 _COLOURS = {"dark": (24, 26, 32, 255), "light": (242, 243, 245, 255)}
 
 
-def _check_size(width, height):
+def _check_picture(width, height):
     if max(width, height) > MAX_SIDE:
         raise NanoodleError("the picture is too large (%d×%d, at most %d pixels a side)" % (width, height, MAX_SIDE),
                             code="media-failed")
@@ -32,7 +32,7 @@ def _svg_pixels(data, size, limits):
 
     def plan(width, height):
         width, height = size or (width, height)
-        _check_size(width, height)
+        _check_picture(width, height)
         return {"cw": width, "ch": height, "dx": 0, "dy": 0, "dw": width, "dh": height}
     return parse_data_url(draw_svg(data, "image/png", plan, **limits))[1]
 
@@ -122,7 +122,7 @@ def load_picture(url, fetcher=None, **limits):
     """(a picture as open_upright decodes it, the type of its file)."""
     data = media_bytes(url, fetcher)
     image = open_upright(data, **limits)
-    _check_size(*image.size)
+    _check_picture(*image.size)
     return image, sniff_mime(data)
 
 
@@ -320,22 +320,26 @@ def composite_images(urls, layout="over", gap=0, background="transparent", place
 class DepthShift:
     """A picture whose near parts can be moved one way and its far parts the other.
 
-    A pixel's way depends only on its depth, one of 256 levels. So each level gets one
-    offset into the pixels, and Pillow mixes the neighbours of a position between pixels.
+    A pixel's way depends only on its depth. So each depth in the map gets one offset
+    into the pixels, and Pillow mixes the neighbours of a position between pixels.
     """
 
     def __init__(self, image_url, depth_url, reach, fetcher=None, **limits):
         """``depth_url`` is white where the picture is near. ``reach`` is the largest (x, y) shift."""
         from PIL import Image
         image = open_upright(media_bytes(image_url, fetcher), **limits).convert("RGB").convert("RGBA")
-        depth = open_upright(media_bytes(depth_url, fetcher), "the depth map", **limits).convert("RGB").convert("L")
+        depth = open_upright(media_bytes(depth_url, fetcher), "the depth map", **limits).convert("RGB")
         if max(image.size) > MAX_SIDE:
             raise NanoodleError("the picture is too large (at most %d pixels a side)" % MAX_SIDE, code="media-failed")
         self.size = width, height = image.size
         # The nearest depth pixel, counted from the corner as every other version of this step does.
-        self.depth = depth.transform(image.size, Image.Transform.AFFINE, (
+        near = depth.transform(image.size, Image.Transform.AFFINE, (
             depth.width / width, 0, -0.5 * depth.width / width + 1e-6,
             0, depth.height / height, -0.5 * depth.height / height + 1e-6), Image.Resampling.NEAREST)
+        # Its brightness in thousandths: a large shift shows the fractions that a coloured map has.
+        shares = [map(share.__mul__, band.tobytes()) for share, band in zip((299, 587, 114), near.split())]
+        self.depth = array("I", map(sum, zip(*shares)))
+        self.depths = set(self.depth)
         # Repeat the edge pixels as far as a shift can reach, so no position needs a check.
         x, y = (math.ceil(abs(r)) + 1 if r else 0 for r in reach)
         padded = Image.new("RGBA", (width + 2 * x, height + 2 * y))
@@ -356,30 +360,29 @@ class DepthShift:
         """White moves by the whole shift, black by as much the other way, and middle grey stays."""
         from PIL import Image
         width, height = self.size
-        offsets, parts_x, parts_y = [], [], []
-        for level in range(256):
-            way = 2 * level / 255 - 1
+        offsets, parts_x, parts_y = {}, {}, {}
+        for depth in self.depths:
+            way = 2 * depth / 255000 - 1
             x, y = -way * shift_x, -way * shift_y
-            offsets.append(math.floor(y) * self.stride + math.floor(x))
-            parts_x.append(round_half_up((x - math.floor(x)) * 255))
-            parts_y.append(round_half_up((y - math.floor(y)) * 255))
+            offsets[depth] = math.floor(y) * self.stride + math.floor(x)
+            parts_x[depth] = round_half_up((x - math.floor(x)) * 255)
+            parts_y[depth] = round_half_up((y - math.floor(y)) * 255)
         # The pixel at a position, then its neighbours to the right and below where a shift needs them.
         steps = [(0, 1) if shift_x else (0,), (0, self.stride) if shift_y else (0,)]
         corners = [(self.pixels[below + right:] if below + right else self.pixels, array("I"))
                    for below in steps[1] for right in steps[0]]
-        levels = self.depth.tobytes()
         for row in range(height):
             if row % 64 == 0:
                 check_cancel()
             start = self.origin + row * self.stride
             pick = itemgetter(*map(add, range(start, start + width),
-                                   map(offsets.__getitem__, levels[row * width:(row + 1) * width])))
+                                   map(offsets.__getitem__, self.depth[row * width:(row + 1) * width])))
             for pixels, out in corners:
                 found = pick(pixels)
                 out.extend(found if width > 1 else (found,))
         found = [Image.frombytes("RGBA", self.size, out.tobytes()).convert("RGB") for _pixels, out in corners]
         for steps, parts in ((steps[0], parts_x), (steps[1], parts_y)):
             if len(steps) > 1:
-                mix = self.depth.point(parts)
+                mix = Image.frombytes("L", self.size, bytes(map(parts.__getitem__, self.depth)))
                 found = [Image.composite(after, here, mix) for here, after in zip(found[::2], found[1::2])]
         return found[0]

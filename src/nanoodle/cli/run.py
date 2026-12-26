@@ -3,9 +3,12 @@
 import signal
 import threading
 import time
+import warnings
 
 from .. import MediaRef, NanoodleError, RunError
+from ..fields import round_half_up
 from ..graph import output_ports
+from ..unset import folded
 from .load import load_workflow
 from .report import cli_message, print_json, put, refused_report, run_report, say
 from .save import DEFAULT_OUT, ResultSaver, check_out_dir, select_steps
@@ -14,6 +17,8 @@ from .values import read_inputs, read_settings
 
 # After an interruption hosted results get this long to be saved.
 _SAVE_GRACE_S = 5.0
+# How often a line says how far a model is that writes a program.
+_LIVE_EVERY_S = 15.0
 
 
 class _Interrupts(object):
@@ -93,8 +98,11 @@ _LINES = {
     "node-error": lambda e: "✗ %s — %s" % (e["name"], e.get("error")),
     "node-gated": lambda e: "⛔ %s (%s) gated: %s" % (e["name"], e["node_id"], e["message"]),
     "node-skipped": lambda e: "⤼ %s (%s) %s" % (e["name"], e["node_id"], _skipped(e)),
-    # e.g. a fixed-batch model billed for 4 images and the node keeps 1, or how far a film is
-    "node-note": lambda e: "%s %s — %s" % ("·" if "percent" in e else "⚠", e["name"], e["message"]),
+    # e.g. a fixed-batch model billed for 4 images and the node keeps 1. One with … only says what is being done.
+    "node-note": lambda e: "%s %s — %s" % ("·" if "…" in e["message"] else "⚠", e["name"], e["message"]),
+    "node-live": lambda e: "· %s — %s (%d s%s)" % (
+        e["name"], "the model is thinking" if e.get("lines") is None else "%d lines written" % e["lines"], e["seconds"],
+        ", usually %d to %d min" % tuple(max(1, round_half_up(s / 60)) for s in e["usual"]) if e.get("usual") else ""),
     "prompt-trimmed": lambda e: "✂ %s — prompt trimmed %d → %d characters (cap %d)" % (
         e["name"], e["from"], e["to"], e["cap"]),
     "node-run-id": lambda e: "⧗ %s (%s) — job %s submitted" % (e["name"], e["node_id"], e["run_id"]),
@@ -110,6 +118,8 @@ class _Progress(object):
         self.started = False               # did any step begin
         self._lock = threading.Lock()      # steps finish on threads; their lines must not mix
         self._status = {}                  # node id -> last job status shown
+        self._begun = {}                   # node id -> when it began
+        self._told = {}                    # node id -> when the last line about its program was
 
     def __call__(self, event):
         kind = event["type"]
@@ -118,6 +128,16 @@ class _Progress(object):
         if kind not in _LINES or (self.quiet and kind != "node-run-id"):
             return
         with self._lock:
+            now = time.monotonic()
+            if kind == "node-start":
+                self._begun[event["node_id"]] = now
+            if kind == "node-live":
+                begun = self._begun.setdefault(event["node_id"], now)
+                if (event.get("lines") is None and event.get("thinking") is None) or (
+                        now - self._told.get(event["node_id"], begun) < _LIVE_EVERY_S):
+                    return
+                self._told[event["node_id"]] = now
+                event = {**event, "seconds": round_half_up(now - begun)}
             if kind == "poll":
                 if not event.get("status") or self._status.get(event["node_id"]) == event["status"]:
                     return
@@ -146,8 +166,8 @@ def _text_report(wf, result, saved):
                     lines.append("%s_frame%d: %s" % (key, number, path))
         elif value is not None:
             lines.append("%s:\n%s" % (key, value))
-        elif key.strip().lower() in result._gated_outputs:
-            lines.append("%s: (skipped — the gate %r answered no)" % (key, result._gated_outputs[key.strip().lower()]))
+        elif folded(key) in result._gated_outputs:
+            lines.append("%s: (skipped — the gate %r answered no)" % (key, result._gated_outputs[folded(key)]))
         else:
             lines.append("%s: (no result)" % key)
     for node_id, ports in saved.extras.items():
@@ -200,9 +220,11 @@ def _execute(args, wf, inputs, settings, interrupts):
     progress = _Progress(quiet=args.json)
     interrupts.phase = interrupts.RUN
     try:
-        return wf.run(inputs, settings, timeout=args.timeout, on_progress=progress,
-                      cancel=interrupts.stop_run, max_concurrency=args.max_concurrency,
-                      timeout_ms=args.timeout_ms), None
+        with warnings.catch_warnings():     # those are for programs: here a line or the report says the same
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return wf.run(inputs, settings, timeout=args.timeout, on_progress=progress,
+                          cancel=interrupts.stop_run, max_concurrency=args.max_concurrency,
+                          timeout_ms=args.timeout_ms), None
     except RunError as error:
         return error.result, error
     except KeyboardInterrupt as error:      # a second Ctrl-C did not wait for the steps to stop

@@ -69,7 +69,7 @@ class LocalNodesTest(unittest.TestCase):
         ]})
         with self.assertRaises(NanoodleError) as ctx:
             wf.run()
-        self.assertIn("no options", str(ctx.exception))
+        self.assertIn("missing required input: Choice", str(ctx.exception))
 
     def test_empty_required_text_input_is_named_error(self):
         wf = Workflow.from_dict({"nodes": [

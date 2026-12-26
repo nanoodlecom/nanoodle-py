@@ -17,7 +17,7 @@ from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
 from .graph import (NODE_TYPES, Graph, Node, WireIndex, classify_inbound, display_name, field_wires, is_field_wire,
                     locked_node, optional_node, topo_order, unconditional_competing_input_issues, wire_problem)
-from .inputs import input_value, setting_value, tidy_fields, wired_field
+from .inputs import input_value, setting_value, stored_field, tidy_fields, wired_field
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .known_picture import known_picture
@@ -81,8 +81,9 @@ def resolve_inputs(graph, specs, unlisted, inputs):
 
 # Input step -> port of the next step, without its number -> the steps that need no small file there: they send
 # something else than the file, or have a limit of their own. For avatars check_avatar_sounds looks.
-_CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsync", "tts")},
-                  "vupload": {"video": ("trimvideo", "extractaudio", "vframes", "vlettering")}}
+_CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsync", "tts", "game")},
+                  "vupload": {"video": ("trimvideo", "extractaudio", "vframes", "vlettering"), "vid": ("game",)},
+                  "mupload": {"mesh": ("game", "build3d")}}
 
 
 def _has_to_fit(graph, spec, wires):
@@ -157,7 +158,7 @@ def apply_defaults(graph, specs, supplied):
             continue
         if saved:
             fields[spec.field] = spec.default
-        elif not spec.optional and spec.kind != "choice":   # check_step reports a choice with no options
+        elif not spec.optional:
             missing.append((spec, node))
     if missing:
         node = missing[0][1]
@@ -243,7 +244,7 @@ def _brought_fields(node, links, text_of):
     for port in dict.fromkeys(link.to_port for link in links):
         text = brought_to(port, links, text_of)
         if text is not UNKNOWN:
-            brought[port] = node.fields.get(port) if text is None else wired_field(node, port, text)
+            brought[port] = stored_field(node, port) if text is None else wired_field(node, port, text)
     return brought
 
 
@@ -437,7 +438,7 @@ def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog
     wires = graph.wires()
     for node in graph.nodes.values():
         with blamed(node):
-            tidy_fields(node, wires)
+            tidy_fields(node, {link.to_port for link in field_wires(graph, node, wires.inbound(node.id))})
     for node in graph.nodes.values():
         if node.type == "mupload" and not wires.fed(node.id, "model"):
             with blamed(node):

@@ -13,7 +13,7 @@ from functools import partial
 from .errors import NanoodleError
 from .fields import is_true, is_word, number_of
 from .steps import as_dict
-from .unset import js_string, js_trim
+from .unset import js_number, js_string, js_trim
 
 DECIDE_ENDPOINT = "/api/v1/decisions"
 DECIDE_DEFAULT_MODEL = "perplexity/pplx-decider-v1.2"
@@ -48,12 +48,7 @@ def _js_round(x):
 
 def _num(v):
     """JS +v || 0 for probabilities/scores."""
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return 0.0
-    except OverflowError:       # a whole number no float can hold
-        return math.inf if v > 0 else -math.inf
+    f = js_number(v)
     return f if f == f else 0.0
 
 
@@ -169,15 +164,14 @@ def decide_outputs(mode, ans, q, imgs, usage, model):
     d = {"mode": mode, "model": model,
          "cost": cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
          "rows": []}
-    probs = as_dict(ans.get("probabilities"))
+    probs = ans.get("probabilities")
+    probs = {str(i): p for i, p in enumerate(probs)} if isinstance(probs, list) else as_dict(probs)
     stated = {"confidence": ans["confidence"]} if "confidence" in ans else {}
     first = imgs[0] if imgs else ""
     if mode == "pick":
         k = js_string(ans.get("choice") or "")
-        try:
-            idx = int(re.sub(r"^image_", "", k)) or 1
-        except ValueError:
-            idx = 1
+        number = re.match("(?:image_)?([0-9]{1,15})", k)
+        idx = number and int(number[1]) or 1
         d["pick"] = idx
         d.update(stated)
         d["rows"] = [{"label": "image %d" % (i + 1), "p": _num(probs.get(key)), "win": key == k}

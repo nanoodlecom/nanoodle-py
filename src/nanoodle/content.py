@@ -92,14 +92,14 @@ def lost_file(error, link, base_url, job=None):
     return lost
 
 
-def media_of(resp, url, json=False):
+def media_of(resp, url, json=False, page=False):
     """(mime, bytes) of a file that was asked for; mime is None when the server did not name it. ``json``: the
-    file may be JSON, which is otherwise what a server says when it has none."""
+    file may be JSON, and ``page``: it may be a web page. Otherwise that is what a server says when it has none."""
     if not 200 <= resp.status < 300:
         raise NanoodleError("could not fetch %s (HTTP %d)" % (shown_url(url), resp.status),
                             code="download", status=resp.status)
     mime = media_type(resp.header("content-type"))
-    if is_no_file(resp.body, mime, json):
+    if is_no_file(resp.body, mime, json) and not (page and resp.body):
         raise NanoodleError("%s answered with %s instead of a file" % (shown_url(url), mime if resp.body else "nothing"),
                             code="download")
     return mime, resp.body

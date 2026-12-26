@@ -143,6 +143,13 @@ class CompositeTest(unittest.TestCase):
         image = opened(wf.run().nodes["c"].out["image"].url).convert("RGB")
         self.assertEqual((image.getpixel((50, 25)), image.getpixel((50, 65))), ((255, 0, 0), (0, 0, 255)))
 
+    def test_a_picture_that_is_too_large_to_lie_on(self):
+        wide = data_url(Image.new("RGB", (8200, 1)))
+        with self.assertRaises(NanoodleError) as ctx:
+            composite_images([wide, wide], "layer")
+        self.assertEqual((ctx.exception.code, str(ctx.exception)),
+                         ("media-failed", "the picture is too large (8200×1, at most 8192 pixels a side)"))
+
     def test_one_picture_is_refused(self):
         with self.assertRaises(NanoodleError) as ctx:
             graph({"image": self.pictures()[0]}, {"id": "c", "type": "composite", "fields": {}}).run()
@@ -154,7 +161,8 @@ class DepthShiftPixelsTest(unittest.TestCase):
 
     def expected(self, image, depth, shift_x, shift_y, x, y):
         w, h = image.size
-        way = depth.getpixel((x * depth.width // w, y * depth.height // h)) / 255 * 2 - 1
+        red, green, blue = depth.convert("RGB").getpixel((x * depth.width // w, y * depth.height // h))
+        way = (299 * red + 587 * green + 114 * blue) / 1000 / 255 * 2 - 1
         at_x, at_y = max(0, min(w - 1, x - way * shift_x)), max(0, min(h - 1, y - way * shift_y))
         x0, y0 = math.floor(at_x), math.floor(at_y)
         x1, y1, fx, fy = min(w - 1, x0 + 1), min(h - 1, y0 + 1), at_x - x0, at_y - y0
@@ -165,13 +173,13 @@ class DepthShiftPixelsTest(unittest.TestCase):
     def test_every_pixel(self):
         rng = random.Random(1)
         image = Image.frombytes("RGB", (23, 17), rng.randbytes(23 * 17 * 3))
-        for size in ((23, 17), (10, 7)):
-            depth = Image.frombytes("L", size, rng.randbytes(size[0] * size[1]))
+        for mode, size in (("L", (23, 17)), ("L", (10, 7)), ("RGB", (23, 17)), ("RGB", (10, 7))):
+            depth = Image.frombytes(mode, size, rng.randbytes(size[0] * size[1] * len(mode)))
             for shift in ((5.3, 0), (0, -7.7), (60, -40.5)):
                 out = DepthShift(data_url(image), data_url(depth), shift).shifted(*shift)
                 worst = max(abs(a - b) for y in range(17) for x in range(23)
                             for a, b in zip(out.getpixel((x, y)), self.expected(image, depth, *shift, x, y)))
-                with self.subTest(depth=size, shift=shift):
+                with self.subTest(depth=(mode, *size), shift=shift):
                     self.assertLess(worst, 2)
 
 
