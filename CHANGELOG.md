@@ -61,7 +61,8 @@
 - **The key of a custom endpoint is never in an error message.** With a proxy, a key with a line break was. A key that cannot be sent is refused before the request, with the code `network`.
 - A half emoji in the id of a sound model no longer loses the finished sound that was paid for.
 - The type of a sound that the graph holds cannot add headers or fields to the upload of `transcribe`.
-- A workflow file with more than 100 lists inside each other is refused with `invalid-json`. Some of them ended in a Python traceback.
+- A result whose link is spelled `https:/host/file` is no longer lost after it was paid for.
+- A workflow with more than 300 lists or objects inside each other is refused with `invalid-json`. Some of them ended in a Python traceback.
 
 ## 0.12.0 (2026-12-26)
 

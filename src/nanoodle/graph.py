@@ -496,7 +496,7 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
 
 _TOO_DEEP = "invalid workflow JSON — nested too deeply"
 # Lists and objects inside each other. No workflow needs as many, and what reads them calls itself for each.
-_DEEPEST = 100
+_DEEPEST = 300
 
 
 def parse_graph_json(data):
