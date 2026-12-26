@@ -156,6 +156,7 @@ class PaidStepTest(unittest.TestCase):
     @needs_ffmpeg
     @mock.patch.dict(os.environ, NO_CHROMIUM)
     @mock.patch("nanoodle.chromium.require_browser", mock.Mock())
+    @mock.patch("nanoodle.sealed_browser.check_start", mock.Mock())
     def test_a_file_is_read_as_what_its_port_takes(self):
         link = "http://192.168.1.5/file"
         for ntype, port, source, out, content in (
@@ -230,6 +231,7 @@ class EndpointTest(unittest.TestCase):
     @needs_ffmpeg
     @mock.patch.dict(os.environ, NO_CHROMIUM)
     @mock.patch("nanoodle.chromium.require_browser", mock.Mock())
+    @mock.patch("nanoodle.sealed_browser.check_start", mock.Mock())
     def test_every_port_that_takes_a_file_checks_who_wrote_the_link(self):
         def kind(port):
             return "audio" if "audio" in port else "video" if re.search("vid|clip", port) else "image"

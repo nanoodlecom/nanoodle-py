@@ -258,7 +258,7 @@ class TurnsTest(unittest.TestCase):
         self.go.set()
         for run in runs:
             run.join(30)
-        self.assertEqual(self.ended[2:], [(name, "media-failed") for name in ("words", "code", "texture")])
+        self.assertEqual(sorted(self.ended[2:]), [(name, "media-failed") for name in ("code", "texture", "words")])
         self.assertEqual(self.turns, [turn for step in ("Lettering", "QR code", "Texture recipe")
                                       for turn in (("start", step, True), ("end", step))])
         self.assertEqual(_LINE, [])

@@ -105,6 +105,9 @@ class Played(object):
                     self.result = wf.run(on_progress=self.events.append, cancel=cancel, timeout=timeout)
                 except RunError as error:
                     self.result = error.result
+                except NanoodleError as error:      # before the run
+                    self.error, self.code = str(error), error.code
+                    return
         self.run = self.result.nodes["x"]
         self.error, self.code, self.out = self.run.error, self.run.code, self.run.out
 
@@ -615,7 +618,7 @@ class ClosedPageTest(unittest.TestCase):
 
 @needs_browser
 class BrowserStartTest(unittest.TestCase):
-    """How the browsers are started, seen by a program that stands in for Chromium."""
+    """How the browsers are started, seen by a program that stands in for Chromium. That is before the run."""
 
     def start(self, **env):
         with tempfile.TemporaryDirectory() as folder:
@@ -638,7 +641,7 @@ class BrowserStartTest(unittest.TestCase):
             program.write_text("#!/bin/sh\nexec sleep 20 3>&- 4>&-\n")
             program.chmod(0o755)
             with patch.dict(os.environ, NANOODLE_CHROME=str(program)):
-                for kind, title in (("game", "game"), ("draw2d", "Draw 2D"), ("build3d", "Build 3D")):
+                for kind, title in (("game", "Game"), ("draw2d", "Draw 2D"), ("build3d", "Build 3D")):
                     with self.subTest(kind):
                         step = Played(kind=kind)
                         self.assertEqual((step.code, step.chats), ("missing-tool", []))
@@ -648,7 +651,7 @@ class BrowserStartTest(unittest.TestCase):
         step, flags, environ = self.start()
         self.assertNotIn("--no-sandbox", flags)
         self.assertEqual((step.code, step.chats), ("missing-tool", []))
-        self.assertRegex(step.error, "^game: Chromium could not start its sandbox")
+        self.assertRegex(step.error, "^Game: Chromium could not start its sandbox")
         self.assertNotIn("k-1234", environ)
         self.assertNotIn("p-1234", environ)
         for flag in ("--mute-audio", "--disable-gpu", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
