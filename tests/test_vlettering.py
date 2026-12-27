@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -270,6 +271,12 @@ class FilmTest(unittest.TestCase):
         self.assertEqual([p.poll() is None for p in self.film._programs], [False])
 
 
+def listens(pid):
+    """Has the program come so far that it answers a stop? On a busy computer that alone takes a second."""
+    caught = re.search(r"SigCgt:\s*(\w+)", Path("/proc/%d/status" % pid).read_text())
+    return int(caught[1], 16) >> (signal.SIGTERM - 1) & 1
+
+
 def alive(pid):
     try:
         return Path("/proc/%d/stat" % pid).read_text().rpartition(")")[2].split()[0] != "Z"
@@ -412,10 +419,11 @@ class StoppedFilmTest(unittest.TestCase):
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
                 env={**os.environ, "PYTHONPATH": SRC, "TMPDIR": str(temp)})
             self.addCleanup(program.kill)
-            seen, began = set(), time.monotonic()
+            seen, began, ready = set(), time.monotonic(), None
             while program.poll() is None and time.monotonic() < began + 60:
                 seen.update(started_by(program.pid))
-                if isinstance(how, signal.Signals) and time.monotonic() > began + seconds:
+                ready = ready or (listens(program.pid) and time.monotonic())
+                if isinstance(how, signal.Signals) and ready and time.monotonic() > ready + seconds:
                     # A terminal sends Ctrl-C to every program that the command started too.
                     (os.killpg if how == signal.SIGINT else os.kill)(program.pid, how)
                     how = "sent"
