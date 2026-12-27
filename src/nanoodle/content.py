@@ -92,10 +92,7 @@ def lost_file(error, link, base_url, job=None):
     where = (" — the finished result is NanoGPT job %s" % job if job is not None
              else " — the finished file has the id %s" % named if named else "")
     lost = NanoodleError(str(error) + where, code="download", status=error.status)
-    try:
-        lost.url = _absolute(js_trim(link), base_url)
-    except NanoodleError:
-        lost.url = link
+    lost.url = absolute_link(js_trim(link), base_url)
     lost.__cause__ = error
     return lost
 

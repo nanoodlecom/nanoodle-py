@@ -3,10 +3,10 @@ change the drawing. The page of the makers writes and reads it. This looks wheth
 for.
 """
 
-import json
 import struct
 
 from .errors import NanoodleError
+from .fields import strict_json
 from .media import media_bytes
 
 _SIGNATURE, _HEAD = b"\x89PNG\r\n\x1a\n", b"nanoodle\0\0\0\0\0"
@@ -26,7 +26,7 @@ def _notes(png):
 def check_drawing(url):
     """Refuse a wired drawing that holds no script."""
     try:
-        kept = json.loads(next(_notes(media_bytes(url)), ""))
+        kept = strict_json(next(_notes(media_bytes(url)), ""))
     except (ValueError, RecursionError):
         kept = None
     if not isinstance(kept, dict) or not isinstance(kept.get("code"), str):

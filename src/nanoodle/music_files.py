@@ -4,7 +4,7 @@ it goes out under. NanoGPT opens the file itself, so only a public link will do 
 
 from .catalog import catalog_item, supported
 from .errors import NanoodleError
-from .fields import is_blank, is_scalar, number_of, tidy_number
+from .fields import is_filled, number_of, tidy_number
 from .media import as_url
 from .model_needs import check_port_cap
 from .steps import as_dict, model_of
@@ -27,10 +27,6 @@ def music_file_key(row, port):
 def brings_music_file(ntype, links):
     """Do these wires into a Music step bring a file that only the row of its model can place?"""
     return ntype == "music" and any(link.to_port in _LINK_ONLY for link in links)
-
-
-def is_filled(value):
-    return is_scalar(value) and not is_blank(value)
 
 
 def check_music_files(node, catalog, wired, link, extra=None):

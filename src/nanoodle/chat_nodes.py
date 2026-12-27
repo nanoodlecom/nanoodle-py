@@ -9,7 +9,8 @@ from .errors import NanoodleError
 from .fields import is_true, number_of
 from .graph import IMG_PORT_RE
 from .inline_images import inline_length, send_pictures, text_length
-from .media import MediaRef, as_url, check_inline_clip, clip_type, is_data_url, make_data_url, sound_format
+from .media import (MediaRef, as_url, check_inline_clip, clip_type, is_data_url, is_media_link, make_data_url,
+                    sound_format)
 from .model_settings import chat_settings
 from .models import FIXED_SAMPLING_MODELS
 from .reply import reply_text
@@ -30,21 +31,23 @@ def inlined(engine, source, page=False):
     return make_data_url(data, mime)
 
 
-def _audio_part(url, fmt):
-    """Bare base64 and a format, never a link, which the model would read as garbage audio in a paid request."""
-    return {"type": "input_audio", "input_audio": {"data": url.partition(",")[2], "format": fmt}}
+def _audio_part(data, fmt):
+    return {"type": "input_audio", "input_audio": {"data": data, "format": fmt}}
 
 
 def _audio_input(engine, source):
+    """Bare base64 and a format, never a link, which the model would read as garbage audio in a paid request."""
     url = inlined(engine, source)
     check_inline_clip(url, "audio")
-    return _audio_part(url, sound_format(url))
+    return _audio_part(url.partition(",")[2], sound_format(url))
 
 
 def endpoint_audio(engine, source):
-    """The same part for a custom endpoint, whose limits only its owner knows."""
-    url = inlined(engine, source)
-    return _audio_part(url, sound_format(url) or "wav")
+    """The same part for a custom endpoint, whose limits only its owner knows. What is no file and no link goes as it is:
+    the server can know a sound by a name."""
+    is_file = is_media_link(as_url(source))
+    sound = inlined(engine, source) if is_file else source
+    return _audio_part(sound.partition(",")[2] if is_file else sound, sound_format(sound) or "wav")
 
 
 def _video_input(engine, source):

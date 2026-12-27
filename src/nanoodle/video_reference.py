@@ -104,7 +104,8 @@ def video_entry(catalog, model):
     if row is None:
         return Entry(model, None, None, {}, {}, (), "", False, False)
     can, mods = as_dict(row.get("capabilities")), input_mods(row)
-    return Entry(row.get("id"), _text(row.get("name")) or row.get("id"), *described(row), as_dict(row.get("pricing")), mods, _text(row.get("description")), js_truthy(can.get("start_end_frames")),
+    return Entry(row.get("id"), _text(row.get("name")) or row.get("id"), *described(row), as_dict(row.get("pricing")),
+                 mods, _text(row.get("description")), js_truthy(can.get("start_end_frames")),
                  js_truthy(can.get("text_to_video")) and not ("video" in mods and "image" not in mods))
 
 

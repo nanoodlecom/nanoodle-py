@@ -13,7 +13,7 @@ import struct
 from types import SimpleNamespace
 
 from . import mp4cat
-from .audio_mix import mix_video_sounds
+from .audio_mix import mix_video_sounds, start_of
 from .errors import NanoodleError
 from .fields import number_of, round_half_up
 from .local_media import (_SLACK, _SQUARE, _end_of, _failed, _is_webm, _probe_clip, _read_pictures, _run_args,
@@ -38,15 +38,10 @@ def _micros(seconds):
 
 # ---- what goes where, and when ---------------------------------------------------------
 
-def overlay_start(start):
-    """When the upper video appears, in seconds."""
-    return max(0, number_of(start) or 0)
-
-
 def check_overlay_start(start, below):
     """Refuse a start that is sure to be too late: the lower video, as far as the graph holds the file, says itself how
     long it is."""
-    start = overlay_start(start)
+    start = start_of(start)
     seconds = stated_seconds(media_bytes(below)) if start and below else None
     if seconds is not None and start >= seconds:
         raise _failed(_TOO_LATE)
@@ -301,7 +296,7 @@ def overlay_video(below, top, fields, on_progress=lambda message: None, fetcher=
         low, high = _open_film(folder, "below", below, fetcher, ra), _open_film(folder, "top", top, fetcher, ra)
         if max(low.seconds, high.seconds) > LONGEST:
             raise _failed(_TOO_LONG)
-        start = overlay_start(fields.get("start"))
+        start = start_of(fields.get("start"))
         if start >= low.seconds - 0.01:
             raise _failed(_TOO_LATE)
         heard = _sound_of(folder, low, high, sound, start, ending, ra)

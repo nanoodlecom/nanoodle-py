@@ -294,6 +294,12 @@ class EndpointTest(unittest.TestCase):
                     run = Run([endpoint("a"), RESIZE], [("a.image", "r.image")], link)
                     self.assertEqual(run, ([web_address(link).href], [ASKED], None) if opens else STOPPED)
 
+    def test_a_name_or_a_number_without_end_is_no_address(self):
+        started = time.monotonic()
+        for host in ("1" * 5000, "".join(map(chr, range(0x4e00, 0x7500))) + ".com"):
+            self.assertIsNone(web_address("http://%s/a.png" % host))
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_what_an_endpoint_at_home_says_in_words_is_a_text(self):
         chat, asked = endpoint("a", AT_HOME, mode="chat"), "127.0.0.1:9000/make: nothing of it"
         self.assertEqual(Run([chat, LOOK], [("a.text", "v.image")], words=True), ([], [asked], "download"))

@@ -9,7 +9,7 @@
 - **More models make a portrait talk.** `lipsync` works with models that also make plain clips: Seedance 2.6, HappyWan and P-Video 2 Pro. It always asks them for that job, sends no length and no shape, and refuses a sound that is too long for it. Such a step used to get a plain clip when the mode was not saved.
 - **New lips for a clip.** `vedit` with the mode `lipsync` gives the people in a clip new lips for the sound at `audio` (P-Video 2 Pro). The run used to be refused.
 - **A list of shots in place of the prompt.** Models that take either one, such as Kling 3.0 Turbo, get the list from `multi_prompt` alone. `tvideo` then needs no prompt. The durations of the shots set the length of the clip, and a sum that the model does not make is refused before anything is paid.
-- **Several keyframes, each with its time.** `vedit` has `keyframe2`, `keyframe3` and so on, with the settings `keyframeTime2` and `keyframeTime3`, for LTX-2.5 Shot Edit. Two at the same time, or a later one without a time, are refused.
+- **Several keyframes, each with its time.** `vedit` has `keyframe2`, `keyframe3` and so on, with the settings `keyframeTime2` and `keyframeTime3`, for LTX-2.5 Shot Edit. Two at the same time, a later one without a time, and that model without any are refused.
 - **Pictures in the middle.** `ivideo` has `middle1`, `middle2` and so on, for the pictures between the first and the last one (Kling 4.0).
 - **A film from a 3D layout.** `vedit` with the mode `layout-to-render` gives the video of a 3D scene the look of the picture at `look` (LTX-2.5 Upscale).
 - **Background music.** `tvideo` and `vedit` have the port `background_music` for models that load music from a link (Copycat).
@@ -47,6 +47,7 @@
 - **A sound is as long as its bytes say.** An MP3 with the silence that its encoder added, and an M4A or MP4 with a start or an end that is cut off, had a few hundredths of a second too much. So a recording of exactly 15 minutes went out in two parts, which can cost more, and a cut had silence at its end. A sound that begins later than its clip is cut at the right place.
 - The length of a bare AAC file is right. It used to be a guess from its size.
 - A sound file that is made to be slow to read no longer holds up a run.
+- A web address with a host of thousands of letters or digits no longer holds up a run for minutes or ends it with a Python error. It counts as no address.
 - A recording that is served without a real type, such as `application/octet-stream`, is sent under the type that its first bytes show, and the estimate counts its parts like the run.
 - A part of a recording for which the model sends no text at all is empty, without the notice that the names of the speakers are missing.
 - A step that draws in Chromium no longer fails when a network of the computer comes or goes at that moment, such as that of a container.

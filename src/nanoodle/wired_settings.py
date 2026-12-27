@@ -222,7 +222,8 @@ def _option_setting(kit, key, port=None, saved=None):
     set, a free text and those above."""
     param = kit.entry.params.get(key)
     if (not isinstance(param, dict) or js_truthy(param.get("hidden"))
-            or (_NO_OPTION_WIRE.match(key) and not param.get("more")) or key in (kit.entry.pricing.get("multiplier_parameter"), kit.job_key)):
+            or (_NO_OPTION_WIRE.match(key) and not param.get("more"))
+            or key in (kit.entry.pricing.get("multiplier_parameter"), kit.job_key)):
         return None
     setting, kind = Setting(port, _option_label(kit, key), saved=saved), param.get("type")
     if kind in ("number", "integer"):

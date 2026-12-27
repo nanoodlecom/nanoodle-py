@@ -54,7 +54,8 @@ def _for_pictures(node, row, saved_row, wired):
     """The settings in modelOpts were chosen for the saved model, and so was the shape."""
     fields, opts = dict(node.fields), as_dict(node.fields.get("modelOpts"))
     # An older graph keeps its shape among the settings. To a few models that is a setting of its own.
-    if not (saved_row and "aspect_ratio" in row_options(saved_row)) and is_unset(fields.get("aspect")) and not is_unset(opts.get("aspect_ratio")):
+    is_own = saved_row and "aspect_ratio" in row_options(saved_row)
+    if not is_own and is_unset(fields.get("aspect")) and not is_unset(opts.get("aspect_ratio")):
         fields["aspect"] = opts["aspect_ratio"]
     if "modelOpts" not in wired:
         fields["modelOpts"] = fit_options(opts, row_options(row), fields.get("size"))

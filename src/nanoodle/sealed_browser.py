@@ -40,16 +40,20 @@ def check_start(step, stopped):
     """Raise when Chromium does not start with its sandbox on: only a start can tell. ``step`` is what messages call the
     step. Nothing is known when ``stopped()`` came first."""
     async def start(folder):
+        # asyncio would print the error of a start that nobody waits for any more.
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, _context: None)
         browser = SealedBrowser(step, folder)
         try:
-            await asyncio.shield(browser.started)
+            while not stopped():
+                if (await asyncio.wait({browser.started}, timeout=0.05))[0]:
+                    return browser.started.result()
         finally:
             await browser.close()
 
     def work():
         with browser_in_use(), work_folder() as folder:
             asyncio.run(start(folder))
-    on_own_thread(work, stopped)
+    on_own_thread(work)
 
 
 class SealedBrowser(object):

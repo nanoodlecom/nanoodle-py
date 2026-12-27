@@ -115,7 +115,9 @@ def needs_video_list(ntype, model, opts):
 
 # ---- the entry for one job --------------------------------------------------------
 
-_SOUND_SWITCH = re.compile(r"audio|^(?:(?:generate|with|enable)_?)?sound\Z", re.I)
+# The options that switch the sound of a clip on. ASCII only when ignoring case, as in JavaScript: without re.ASCII the
+# long s ("ſ") matches "s", and "ſound" would be the switch.
+SOUND_SWITCH = re.compile(r"audio|^(?:(?:generate|with|enable)_?)?sound\Z", re.I | re.ASCII)
 # A portrait talks for as long as the sound, in the shape of the picture.
 _NOT_FOR_TALK = ("duration", "seconds", "aspect_ratio", "orientation", "resolution_ratio", "size")
 
@@ -163,7 +165,7 @@ def video_job_row(ntype, row, opts):
     def counts(key):
         param = param_of(entry, key)
         return show_when_ok(param.get("showWhen"), now, entry) and not (talks and key != talks and (
-            key in _NOT_FOR_TALK or (param.get("type") in ("switch", "boolean") and _SOUND_SWITCH.search(key))))
+            key in _NOT_FOR_TALK or (param.get("type") in ("switch", "boolean") and SOUND_SWITCH.search(key))))
     params = {key: value for key, value in entry.params.items() if counts(key)}
     rates = _talk_rates(pricing) if talks else None
     if rates is not None and js_truthy(params.get("resolution")):

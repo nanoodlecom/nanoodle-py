@@ -22,6 +22,8 @@ _FRAGMENT = "\"<>`"
 _NOT_IN_A_HOST = re.compile(r"[\x00-\x20\x7f#/:<>?@\[\\\]^|%]")
 # Characters that are left out of a host name: soft hyphens, variation selectors and the like.
 _IGNORED = re.compile("[\u00ad\u034f\u180b-\u180d\u180f\u200b\u2060\u2064\ufe00-\ufe0f\ufeff\U000e0100-\U000e01ef]")
+# No name in the DNS is longer. To write a very long one in ASCII would take minutes.
+_LONGEST_NAME = 253
 
 # Networks and names that mean something else on every computer or network.
 _OWN_V4 = re.compile(r"(?:0|10|127|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.")
@@ -121,6 +123,8 @@ def _host(text):
 
 def _ascii_name(name):
     if not name.isascii():
+        if len(name) > _LONGEST_NAME:
+            return None
         name = _IGNORED.sub("", unicodedata.normalize("NFKC", name)).replace("\u3002", ".")
         name = unicodedata.normalize("NFKC", "".join(letter.lower() for letter in name))
     labels = []
@@ -135,7 +139,7 @@ def _v4(parts):
     """An IPv4 address of one to four numbers, decimal, octal (017) or hexadecimal (0xf)."""
     numbers = []
     for part in parts:
-        found = re.fullmatch(r"0x([0-9a-f]*)|0([0-7]+)|(0|[1-9][0-9]*)", part)
+        found = re.fullmatch(r"0x([0-9a-f]*)|0([0-7]+)|(0|[1-9][0-9]{0,9})", part)
         if not found:
             return None
         numbers.append(int(found[1] or "0", 16) if found[1] is not None else int(found[2], 8) if found[2] else int(found[3]))

@@ -33,6 +33,7 @@ def held_size(fields):
 # Ideogram 4.6 gives an edit the size of its picture, and a picture of more pixels than this costs what the largest listed
 # size does.
 _SOURCE_SIZED, _SOURCE_PIXELS, _LARGEST = "ideogram/v4.6", 2048 * 2048, "4096x4096"
+_NO_SIZE = "the price follows the size of the picture, which is not known: this is the least"
 
 
 def priced_size(model, ntype, size, size_of):
@@ -42,7 +43,7 @@ def priced_size(model, ntype, size, size_of):
         return size
     source = size_of()
     if not source:
-        _guess("the price follows the size of the picture, which is not known: this is the least")
+        _guess(_NO_SIZE)
     return _LARGEST if source and source[0] * source[1] > _SOURCE_PIXELS else size
 
 
@@ -106,7 +107,7 @@ def block_price(model, rows, fields, size):
             _guess("the catalog does not price this size, only the least that the model costs")
         return least
     if target is None and pixels is None:
-        _guess("the price follows the size of the picture, which is not known: this is the least")
+        _guess(_NO_SIZE)
     if len(set(prices)) > 1:
         _guess('the catalog lists no price for the algorithm "%s"' % algorithm if algorithm
                else "the step names no algorithm, and they have different prices")
@@ -123,7 +124,7 @@ def band_price(model, fields, size):
         band = next((band for band in map(_dict, bands) if made <= (_num(band.get("max_output_megapixels")) or 0)), None)
         if band:
             return _above(band.get("usd_per_image"))
-    _guess("the price follows the size of the picture, which is not known: this is the least")
+    _guess(_NO_SIZE)
     return _above(least)
 
 
@@ -141,5 +142,5 @@ def megapixel_price(model, fields, size):
     pixels = _sent_pixels(model, fields, size)
     if pixels is not None:
         return rate * max(least, _started(pixels, unit))
-    _guess("the price follows the size of the picture, which is not known: this is the least")
+    _guess(_NO_SIZE)
     return _above(run) or _above(runs.get("default")) or rate * least

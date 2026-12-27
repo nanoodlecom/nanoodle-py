@@ -51,7 +51,7 @@ from .area_price import band_price, block_price, block_tariffs, held_size, megap
 from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
-from .fields import is_blank, round_half_up
+from .fields import is_blank, is_filled, round_half_up
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Link, Node, feeds_input
 from .image_options import image_model_opts, option_cost, row_options
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
@@ -59,7 +59,7 @@ from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views, settings_in_use
 from .model_settings import audio_settings, image_settings, video_settings
 from .models import LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys, current_model
-from .music_files import is_filled, least_for_video, music_file_key
+from .music_files import least_for_video, music_file_key
 from .parts_forecast import Length, length_of, parts_note, recording_parts, spoken_texts
 from .picture_lists import takes_list
 from .picture_sets import MAX_PICTURES, Settled, pictures_asked, pictures_planned
@@ -70,7 +70,7 @@ from .prompt_caps import utf16_len
 from .setting_ports import option_key
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
-from .video_jobs import is_sound_job, job_options, talk_key, video_job_row
+from .video_jobs import SOUND_SWITCH, is_sound_job, job_options, talk_key, video_job_row
 from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
 from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
                               video_sent_keys, with_shot_secs)
@@ -125,11 +125,6 @@ VIDEO_QUOTE_PER_SECOND = {
 # A provider whose entry does not list one of those three may ignore it, so
 # _node_unit_usd also prices the request as if they were not audio switches
 # (without_sound_names) and keeps the dearer figure.
-# ASCII only when ignoring case, as in JavaScript: without re.ASCII the long s
-# ("ſ") matches "s" and the dotless i ("ı") matches "i", so "ſound" read as the
-# switch and "dıſable_audio" as a negated key, and the price followed a key the
-# JavaScript estimate does not read that way.
-_AUDIO_KEY = re.compile(r"audio|^(?:(?:generate|with|enable)_?)?sound\Z", re.I | re.ASCII)
 _SOUND_NAME_RE = re.compile(r"^(?:generate|with|enable)_?sound\Z", re.I | re.ASCII)
 _AUDIO_NEG = re.compile(r"^(no|disable|without|mute)", re.I | re.ASCII)
 _ON = (True, "true", 1, "1", "on", "yes")
@@ -638,7 +633,7 @@ def video_audio_on(fields, audio_ctx=None):
     defaults = _dict(ctx.get("defaults"))
 
     def audio_key(k):
-        return (_AUDIO_KEY.search(k) and not _AUDIO_NEG.match(k)
+        return (SOUND_SWITCH.search(k) and not _AUDIO_NEG.match(k)
                 and not (ctx.get("without_sound_names") and _SOUND_NAME_RE.match(k)))
 
     explicit = False
@@ -3131,7 +3126,7 @@ def _field_applies(node, model, wiring):
         return bool(wiring.ports(node, rx))
 
     # The graph's own keys: matched ASCII only when ignoring case, as in
-    # JavaScript, so "web_ſearch" does not mention "search" (see _AUDIO_KEY).
+    # JavaScript, so "web_ſearch" does not mention "search" (see SOUND_SWITCH).
     def opts_mention(rx):
         return any(rx.search(str(k)) and v is not False and v != "" and v is not None for k, v in opts.items())
 

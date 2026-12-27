@@ -4,7 +4,6 @@ ffmpeg decodes every sound to a file of 32-bit samples and adds these files up, 
 no memory. In between, Pillow looks for the loudest sample.
 """
 
-import math
 import os
 import struct
 from typing import NamedTuple
@@ -35,7 +34,7 @@ def loudness(percent):
 
 
 def start_of(seconds):
-    """When a sound of a mix starts, in seconds."""
+    """When a sound of a mix, or the upper of two videos, starts, in seconds."""
     return max(0, number_of(seconds) or 0)
 
 

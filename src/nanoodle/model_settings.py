@@ -20,7 +20,7 @@ from collections import namedtuple
 from decimal import ROUND_HALF_UP, Context, Decimal
 
 from .catalog import supported
-from .fields import (is_blank, is_scalar, is_true, is_word, json_text, number_of, round_half_up, tidy_number,
+from .fields import (is_filled, is_scalar, is_true, is_word, json_text, number_of, round_half_up, tidy_number,
                      yes_no)
 from .models import (AIR_MODEL_RE, ASPECT_RATIO_MODELS, AUDIO_FORMAT_MODELS, AUDIO_LANGUAGE_RE, CUSTOM_AIR_MODEL,
                      EXTRA_IMAGE_SIZES, FILLED_IN_LANGUAGES, SAMPLE_COUNT_MODELS, SOUND_EFFECT_RE)
@@ -424,11 +424,6 @@ def samples_of(node, row):
 
 # ---- music, speech and remix ----------------------------------------------------
 
-def _filled(value):
-    """Is this a text, number or yes/no value that is not blank?"""
-    return is_scalar(value) and not is_blank(value)
-
-
 def word_list(values):
     return values if isinstance(values, list) and values and all(isinstance(v, str) for v in values) else None
 
@@ -471,7 +466,7 @@ def audio_settings(node, row):
     file_type = _rule_for(AUDIO_FORMAT_MODELS, model) if unlisted else catalog_format(params)
 
     def put_text(field):
-        if _filled(fields.get(field)):
+        if is_filled(fields.get(field)):
             send[field] = fields[field]
 
     def put_listed(field, key, values, default, is_default):
@@ -497,7 +492,7 @@ def audio_settings(node, row):
 
     def put_format():
         chosen = fields.get("response_format")
-        if not _filled(chosen):
+        if not is_filled(chosen):
             return
         if file_type:
             put_listed("response_format", is_default=lambda value: value == "mp3", **file_type)
@@ -534,7 +529,7 @@ def audio_settings(node, row):
     # What a Remix step does with its track. audio_params adds the mode of a step that has none.
     def put_track_work():
         modes = track_modes(row)
-        mode = js_trim(js_string(fields["music_mode"])) if _filled(fields.get("music_mode")) else ""
+        mode = js_trim(js_string(fields["music_mode"])) if is_filled(fields.get("music_mode")) else ""
         if mode in modes:
             send["music_mode"] = mode
         elif mode and (modes or unlisted):
