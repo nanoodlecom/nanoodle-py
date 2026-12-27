@@ -13,6 +13,7 @@ import re
 import secrets
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from .chromium import (_INSTALL, PageServer, _browser, did_not_start, disconnected, end_at_once, has_ended, main_process,
@@ -190,10 +191,13 @@ class SealedBrowser(object):
             end_at_once(self._browser, self._pid)
         ended = asyncio.ensure_future(self._end())
         await asyncio.wait({ended}, timeout=1)
-        # The helper program ends by itself, but not while it is at work on something large.
+        # The helper program ends by itself, but not while it is at work on something large or still starts.
         if self._helper:
-            with contextlib.suppress(ProcessLookupError):
-                self._helper.kill()
+            self._helper.close()
+            # Python prints an error when its loop ends before the loop has seen the program end.
+            limit = time.monotonic() + 1
+            while self._helper.get_returncode() is None and time.monotonic() < limit:
+                await asyncio.sleep(0.01)
         await asyncio.wait({ended}, timeout=1)
 
     async def _end(self):

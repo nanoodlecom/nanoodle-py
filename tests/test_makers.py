@@ -648,17 +648,20 @@ class BrowserStartTest(unittest.TestCase):
                         self.assertRegex(step.error, "^%s: Chromium did not start" % title)
 
     def test_a_stop_in_the_middle_leaves_nothing_behind(self):
-        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory(prefix="nn-", dir="/tmp") as temp:
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory(prefix="nn-", dir="/tmp") as temp, \
+                self.assertNoLogs("asyncio"):
             program = Path(folder, "chrome")    # it never answers, and ends when nobody listens any more
             program.write_text("#!/bin/sh\nexec cat <&3 >/dev/null\n")
             program.chmod(0o755)
-            cancel = threading.Event()
-            timer = threading.Timer(1.5, cancel.set)
-            timer.start()
-            self.addCleanup(timer.join)
-            with patch.dict(os.environ, NANOODLE_CHROME=str(program), TMPDIR=temp), patch("tempfile.tempdir", temp):
-                step = Played(cancel=cancel)
-            self.assertEqual((step.code, step.chats, os.listdir(temp)), ("cancelled", [], []))
+            for seconds in (0.1, 0.3, 0.6, 1.5):
+                cancel = threading.Event()
+                timer = threading.Timer(seconds, cancel.set)
+                timer.start()
+                self.addCleanup(timer.join)
+                with self.subTest(seconds=seconds), patch.dict(
+                        os.environ, NANOODLE_CHROME=str(program), TMPDIR=temp), patch("tempfile.tempdir", temp):
+                    step = Played(cancel=cancel)
+                    self.assertEqual((step.code, step.chats, os.listdir(temp)), ("cancelled", [], []))
 
     def test_the_sandbox_is_on_unless_told_otherwise(self):
         step, flags, environ = self.start()
