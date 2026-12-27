@@ -3,6 +3,7 @@
 import re
 
 from .fields import json_text
+from .reply import first_link
 from .steps import as_dict
 
 _ENDINGS = (("model3d", "glb|gltf|fbx|obj|stl|ply|usdz|3mf"), ("image", "png|jpe?g|webp|gif|avif"),
@@ -39,11 +40,11 @@ def model3d_status_url(status, model=None):
     if str(out.get("kind") or "").lower() != "3d" and str(out.get("format") or "").lower() != "glb":
         return ""
     if model == "speridlabs/idol":   # model_url holds a preview, the splat is beside it
-        return as_dict(out.get("model_mesh")).get("url") or ""
+        return first_link(as_dict(out.get("model_mesh")).get("url")) or ""
     listed = out.get("videoUrls")
     first = listed[0] if isinstance(listed, list) and listed else None
-    return (out.get("model_url") or as_dict(out.get("model")).get("url") or as_dict(out.get("video")).get("url")
-            or (first if isinstance(first, str) else as_dict(first).get("url")) or "")
+    return first_link(out.get("model_url"), as_dict(out.get("model")).get("url"), as_dict(out.get("video")).get("url"),
+                      first, as_dict(first).get("url")) or ""
 
 
 def status_assets(status):

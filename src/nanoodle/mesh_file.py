@@ -1,10 +1,12 @@
-"""Opening a 3D file in a step that works here. When it cannot, the error names what the file is and what the
-step opens."""
+"""What kind of 3D file something is, and opening one in a step that works here. When it cannot, the error names what the
+file is and what the step opens."""
 
 import re
 
 from .errors import NanoodleError
-from .media import as_url
+from .media import as_url, is_data_url, parse_data_url
+from .steps import as_dict
+from .unset import js_string
 
 # The first bytes of each kind of 3D file. A zip is told apart by the names of the files in it.
 _STARTS = tuple((kind, re.compile(start, re.S)) for kind, start in (
@@ -14,11 +16,12 @@ _STARTS = tuple((kind, re.compile(start, re.S)) for kind, start in (
 _HEAD = 400
 
 
-def mesh_format(data):
-    """"glb", "fbx" … by what is in the file, or "" when that does not tell."""
+def mesh_format(data, size=None):
+    """"glb", "fbx" … by what is in the file, or "" when that does not tell. The start of the file will do when its ``size``
+    is given."""
     known = next((kind for kind, start in _STARTS if start.match(data[:_HEAD])), "")
     # A binary STL has no mark, but its size follows from its number of triangles.
-    if not known and len(data) >= 84 and len(data) == 84 + 50 * int.from_bytes(data[80:84], "little"):
+    if not known and len(data) >= 84 and (len(data) if size is None else size) == 84 + 50 * int.from_bytes(data[80:84], "little"):
         return "stl"
     return known
 
@@ -28,9 +31,36 @@ def _format_of_link(url):
     return named[1].lower() if named else ""
 
 
+def written(kind):
+    return "glTF" if kind.lower() == "gltf" else kind.upper()
+
+
+def _start_of_file(url):
+    """(the first bytes of a data URL, the size of the whole file). A large file is not decoded for them."""
+    comma = url.find(",") + 1
+    if not url[:comma].lower().endswith(";base64,"):
+        return b"", None
+    try:
+        start = parse_data_url(url[:comma + -(-_HEAD // 3) * 4])[1]
+    except NanoodleError:
+        return b"", None
+    return start, (len(url) - comma) / 4 * 3 - url[-2:].count("=")
+
+
+def held_mesh(fields):
+    """What a 3D input holds, or "": its first bytes say so, else the ending of its name, the type in its data URL, or the
+    ending of its link."""
+    held = as_url(fields.get("model"))
+    url = "" if held is None else js_string(held)
+    is_file = is_data_url(url)
+    typed = re.match(r"data:(?:model|application)/(?:x-)?(gltf|ply|fbx|obj|stl)(-binary)?\b", url, re.I | re.A)
+    named = _format_of_link(js_string(as_dict(fields.get("modelFile")).get("name") or ("" if is_file else url)))
+    # A zip can hold anything, and nobody says who opens the older kinds of USD.
+    return ((mesh_format(*_start_of_file(url)) if is_file else "") or ("" if named in ("usd", "zip") else named)
+            or (typed and ("glb" if typed[2] else typed[1].lower())) or "")
+
+
 def _wrong_format(kind, opens):
-    def written(kind):
-        return "glTF" if kind == "gltf" else kind.upper()
     return NanoodleError("this 3D file is %s, and this step opens %s — use a GLB file, or set the step that made it "
                          "to export GLB" % (written(kind), ", ".join(map(written, opens))), code="media-failed")
 

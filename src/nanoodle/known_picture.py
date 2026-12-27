@@ -9,10 +9,10 @@ from typing import NamedTuple, Optional
 from .catalog import catalog_item
 from .errors import NanoodleError
 from .graph import PICTURE_STEPS
+from .image_options import row_options
 from .media import is_data_url, parse_data_url, sniff_mime
 from .steps import as_dict, model_of
 from .unset import js_string, js_truthy
-from .wired_model import row_options
 
 
 class KnownPicture(NamedTuple):

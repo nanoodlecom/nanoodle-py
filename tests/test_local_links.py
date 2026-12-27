@@ -93,6 +93,8 @@ class Run:
         self.code = failed[0]["code"] if failed else getattr(self.error, "code", None)
 
     def answer(self, method, url, headers=None, body=None, timeout=None):
+        if url == "https://nano-gpt.com/api/v1/3d-models":      # a list, and no link
+            return answer({"data": []})
         if method == "GET":
             self.opened.append(url)
             if url in self.moved:
@@ -238,7 +240,8 @@ class EndpointTest(unittest.TestCase):
         files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
         texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list")
         fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
-        catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}]}
+        catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}],
+                   "audio": [{"id": "m", "supported_parameters": {"image_url": {}, "video_url": {}}}]}
         for ntype, step in NODES.items():
             if ntype == "endpoint":     # it opens no file
                 continue

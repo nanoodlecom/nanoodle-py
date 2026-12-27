@@ -9,10 +9,11 @@ from .branches import is_answer, is_run_if
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
-from .graph import (MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node, outputs_of,
-                    own_name, topo_order, wired_frames_floor)
-from .steps import sound_ports
+from .graph import (EDIT_IMG_RE, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
+                    outputs_of, own_name, topo_order, wired_frames_floor)
+from .steps import as_dict, keyframe_ports, model_of, sound_ports
 from .unset import folded, js_string, js_trim
+from .video_reference import keyframe_field, shots_for_prompt, video_entry
 
 # What a custom endpoint can work with in place of a prompt, when a wire brings it.
 ENDPOINT_INPUTS = ("text", "image", "audio", "video")
@@ -335,6 +336,12 @@ def _mix_settings(port):
             ("start" + n, "Start %s (s)" % (n or 1), "number", "0", None, {"when": ("mode", "together")})]
 
 
+def _keyframe_setting(port):
+    """The time of a keyframe of a Video edit step."""
+    field, number = keyframe_field(port)
+    return field, "Keyframe %s at (s)" % number, "number", "0" if number == "1" else None, None
+
+
 def _is_set(node, field):
     v = node.fields.get(field)
     return v is not None and js_string(v) != ""
@@ -398,8 +405,12 @@ def derive_inputs(graph, catalog=None, unlisted=None):
                                  options=opts, node_name=name))
             continue
         if node.type == "model3d":
-            _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed)
+            pictured = any(EDIT_IMG_RE.match(link.to_port) for link in wires.inbound(node.id))
+            _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed, pictured)
             continue
+        # A list of shots takes the place of the prompt at some models.
+        has_shots = node.type == "tvideo" and not fed("model") and fed("multi_prompt") and shots_for_prompt(
+            node.type, video_entry(catalog, model_of(node)), as_dict(node.fields.get("modelOpts")), ("multi_prompt",))
         for (field, label, kind, optional, spec_def) in INPUT_SPECS.get(node.type, []):
             if fed(field):
                 continue  # a wire feeds this field — hide the control
@@ -409,7 +420,7 @@ def derive_inputs(graph, catalog=None, unlisted=None):
             if node.type == "mupload":      # its public link stands in for the file
                 spec_def = js_trim(js_string(node.fields.get("url") or "")) or None
             out.append(InputSpec("", node.id, field, kind, label,
-                                 optional=optional or author_optional,
+                                 optional=optional or has_shots or author_optional,
                                  default=_field_default(node, field, spec_def), node_name=name))
     for spec in out:
         if spec.default is not None and is_scalar(spec.default):
@@ -420,10 +431,13 @@ def derive_inputs(graph, catalog=None, unlisted=None):
     return out
 
 
-def _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed):
+def _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed, wired_picture):
     """Image and/or prompt, from the model's modalities. Either one is enough
-    when the model accepts both; the runner says so if neither is present."""
+    when the model accepts both; the runner says so if neither is present.
+    ``wired_picture``: a wire brings a picture, whatever its port."""
     mods = model3d_input_mods(catalog, node.fields.get("model"))
+    wired = fed("model")        # a 3D file, or the name of a model that needs something else
+    pictured = wired_picture or js_trim(js_string(node.fields.get("image") or "")) != ""
     if mods["image"] and not fed("image"):
         # Without a catalog most models look as if they take both. The photo is then
         # accepted but not listed, so the step's name addresses the prompt.
@@ -432,13 +446,12 @@ def _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, 
         # the image is only a reference — never promote it to required.
         (out if listed else unlisted).append(
             InputSpec("", node.id, "image", "image", "Image",
-                      optional=author_optional or bool(mods["text"]) or bool(mods.get("mesh")),
+                      optional=bool(author_optional or mods["text"] or mods.get("mesh") or wired or wired_picture),
                       default=_field_default(node, "image", None), node_name=name))
     if mods["text"] and not fed("prompt"):
-        # Dual-modality models accept a prompt or an image. Both inputs stay
-        # optional here; the runner refuses a run that has neither.
+        # Dual-modality models accept a prompt or an image.
         out.append(InputSpec("", node.id, "prompt", "textarea", "Prompt",
-                             optional=author_optional or bool(mods["image"]),
+                             optional=bool(author_optional or (mods["image"] and pictured) or wired),
                              default=_field_default(node, "prompt", None), node_name=name))
 
 
@@ -582,6 +595,8 @@ def derive_settings(graph):
         name = own_name(node)
         locked = locked_node(node)
         rows = list(SETTING_SPECS.get(node.type, ()))
+        if node.type == "vedit":
+            rows += map(_keyframe_setting, keyframe_ports({link.to_port for link in wires.inbound(node.id)}))
         if node.type == "mixaudio":
             for port in sound_ports({link.to_port for link in wires.inbound(node.id)}):
                 rows += _mix_settings(port)

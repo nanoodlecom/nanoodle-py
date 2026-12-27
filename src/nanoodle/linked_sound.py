@@ -8,6 +8,7 @@ from . import mp4cat
 from .cleanvoice import clean_voice_error
 from .errors import NanoodleError
 from .media import make_data_url, media_bytes
+from .reply import first_link
 from .steps import as_dict
 
 # The other model that takes a song apart gives a ZIP.
@@ -61,10 +62,12 @@ def split_song(engine, url, send):
     except NanoodleError as error:
         reworded = clean_voice_error(error)
         raise reworded from (None if reworded is error else error)
-    links = {part: next((file.get("url") for file in map(as_dict, files) if file.get("stem") == part), None)
+    links = {part: first_link(next((file.get("url") for file in map(as_dict, files) if file.get("stem") == part), None))
              for part in SONG_PARTS}
-    found = {part: link for part, link in links.items() if link and isinstance(link, str)}
-    return found or ({"vocals": first} if first else {})    # the job's own link is the voice
+    found = {part: link for part, link in links.items() if link}
+    if not found and not first:
+        raise NanoodleError("completed but no audio url", code="empty-result")
+    return found or {"vocals": first}       # the job's own link is the voice
 
 
 def video_sound(engine, node, url, send):

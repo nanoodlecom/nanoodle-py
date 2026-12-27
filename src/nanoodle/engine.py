@@ -290,6 +290,8 @@ class Engine(object):
         self.takers = lambda node_id: ()
         # A step's id -> its inputs whose sound was cut here. A request gets a smaller copy of it (fitted_sound.py).
         self.cuts = lambda node_id: ()
+        # A step's id and a port -> what the 3D inputs wired into it hold, see wired_meshes.
+        self.held_meshes = lambda node_id, port: ()
         self.foreign = ()       # the ids of the steps whose output a custom endpoint wrote, see WiredMedia
         self.parts = PaidParts()        # the parts that are paid for of long texts and recordings
         self.steps_in_parts = set()     # the ids of the steps that are at them now
@@ -431,13 +433,12 @@ class Engine(object):
             return [dict(p) for p in self._payments]
 
     def note_run_id(self, node, run_id, job=None):
-        """Record the job id a paid async submit returned, and announce it when it is new. ``job``: what a status check
-        wants to know."""
+        """Record and announce the job that a paid step waits for: a new one, or that of an earlier run. ``job``: what a
+        status check wants to know."""
         with self._payments_lock:
             self._run_ids[node.id] = str(run_id)
-        if (sending := getattr(self._tls, "sending", None)) is not None:
-            if sending.part.job:
-                return      # the step waits again for a job of an earlier run
+        sending = getattr(self._tls, "sending", None)
+        if sending is not None and not sending.part.job:
             sending.became(job or {"runId": run_id})
         self._progress({"type": "node-run-id", "node_id": node.id,
                         "name": display_name(node), "run_id": str(run_id)})
@@ -1289,7 +1290,7 @@ class Engine(object):
         check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
                    lists={port: len(value) for port, value in inp.items() if isinstance(value, list)},
                    text_wired=any(link.from_port == "text" for link, _step in self.takers(node.id)),
-                   link=lambda port: link_kind(inp.get(port)))
+                   link=lambda port: link_kind(inp.get(port)), meshes=partial(self.held_meshes, node.id))
 
         def on_reply(usd, balance):
             # The amount first: a run that is over does not take it, and must then still know

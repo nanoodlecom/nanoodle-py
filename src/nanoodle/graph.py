@@ -7,14 +7,14 @@ exported-app runtime (play.html RUNTIME_JS runGraph step 1).
 import math
 import re
 
-from .branches import is_run_if, takes_run_if
+from .branches import is_run_if, plan_branches, takes_run_if
 from .errors import LoadWarning, NanoodleError
 from .fields import is_true, number_of, strict_json
-from .input_wires import unconditional_competing_input_issues
 from .media import is_data_url
 from .models import RETIRED_DECIDE_MODELS, current_model
 from .public_link import saved_link
 from .setting_ports import is_setting_port
+from .shared_inputs import static_competing_input_issues
 from .split_text import split_names
 from .texture_recipe import texture_recipe
 from .unset import js_string, js_trim
@@ -28,6 +28,8 @@ SOUND_PORT_RE = re.compile(r"^audio[0-9]*\Z")    # mixaudio sounds
 REF_PORT_RE = re.compile(r"^ref[0-9]*\Z")        # reference pictures of the video steps
 REF_VIDEO_PORT_RE = re.compile(r"^refvideo[0-9]*\Z")
 REF_AUDIO_PORT_RE = re.compile(r"^refaudio[0-9]*\Z")
+KEYFRAME_PORT_RE = re.compile(r"^keyframe[0-9]*\Z")   # pictures of a Video edit step, each for one moment of the clip
+MIDDLE_PORT_RE = re.compile(r"^middle[0-9]*\Z")   # pictures of an Image→Video step between the first and the last one
 VIEW_PORT_RE = re.compile(r"^image(?:[2-9]|[1-9][0-9]+)\Z")   # model3d: further views after image
 MESH_PORT_RE = re.compile(r"^mesh[0-9]*\Z")      # a game's 3D models: `model` is the chat model
 MAX_FRAMES = 48
@@ -130,16 +132,16 @@ NODE_TYPES = {
                    "extra_source_ports": ("decision", "yes", "no"),
                    "static": ["text"], "dynamic": [IMG_PORT_RE], "network": True},
     "tvideo":     {"title": "Text→Video",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "static": [*_PEOPLE, "multi_prompt", "keyframes"], "dynamic": _REFERENCES, "network": True},
+                   "static": [*_PEOPLE, "background_music", "multi_prompt", "keyframes"], "dynamic": _REFERENCES, "network": True},
     "ivideo":     {"title": "Image→Video",      "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
                    "static": ["image", "endframe", "multi_prompt", "element_list", "keyframes"],
-                   "dynamic": _REFERENCES, "network": True},
+                   "dynamic": [*_REFERENCES, MIDDLE_PORT_RE], "network": True},
     # 🧊 3D: the prompt is a field override. ``reference`` is a texture, style or mask picture.
     "model3d":    {"title": "3D model",         "outputs": [("model", "model3d"), ("depth", "image"), ("normals", "image"), ("mask", "image"), ("points", "model3d"), ("text", "text"), ("assets", "text")],
                    "static": ["image", "model", "reference"], "dynamic": [VIEW_PORT_RE], "network": True},
     "vedit":      {"title": "Video edit",       "outputs": [("video", "video"), ("matte", "video"), ("cutout", "video"), ("assets", "text")],
-                   "static": ["video", "image", "keyframe", "background", "endframe", "audio", *_PEOPLE],
-                   "dynamic": _REFERENCES, "network": True},
+                   "static": ["video", "image", "background", "endframe", "audio", "look", *_PEOPLE, "background_music"],
+                   "dynamic": [*_REFERENCES, KEYFRAME_PORT_RE], "network": True},
     "vframes":    {"title": "Video → frames",   "outputs": [("frame1", "image")],
                    "static": ["video"]},
     "combine":    {"title": "Combine videos",   "outputs": [("video", "video")],
@@ -148,7 +150,8 @@ NODE_TYPES = {
                    "static": ["video", "audio"]},
     "lipsync":    {"title": "Avatar / lipsync", "outputs": [("video", "video")],
                    "static": ["image", "audio", "audio2"], "network": True},
-    "music":      {"title": "Music",            "outputs": [("audio", "audio")], "network": True},
+    "music":      {"title": "Music",            "outputs": [("audio", "audio")],
+                   "static": ["image", "video"], "network": True},
     "remix":      {"title": "Remix audio",      "outputs": [("audio", "audio")],
                    "static": ["audio"], "network": True},
     "tts":        {"title": "Speech",           "outputs": [("audio", "audio")],
@@ -627,8 +630,9 @@ def materialize(data, warnings=None):
             warnings.append(LoadWarning(message, code))
 
     try:
-        warnings.extend(LoadWarning(message, "competing-input-wires")
-                        for message in unconditional_competing_input_issues(graph, topo_order(graph)))
+        order, wires = topo_order(graph), graph.wires()
+        warnings.extend(LoadWarning(message, "competing-input-wires") for message in static_competing_input_issues(
+            graph, order, wires, plan_branches(graph, order, wires)))
     except NanoodleError as error:   # it can still be inspected; run() refuses it
         if error.code == "cycle":
             warnings.append(LoadWarning(str(error), error.code))

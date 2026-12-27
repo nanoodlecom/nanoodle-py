@@ -117,7 +117,8 @@ class CatalogTest(JobTest):
                 ("vedit", [("upload", face[1], "keyframe"), clip], "video", {}, "unsupported-model-input"),
                 ("vedit", [face], "video", text_and_clip, "missing-input"),
                 ("model3d", [face, mesh], "model3d", {"modalities": ["image"]}, "unsupported-model-input"),
-                ("model3d", [face], "model3d", {"modalities": ["text"]}, "unsupported-model-input")):
+                ("model3d", [face], "model3d", {"modalities": ["text"]}, "unsupported-model-input"),
+                ("model3d", [face, ("upload", face[1], "image2")], "model3d", {}, "unsupported-model-input")):
             with self.subTest(type=node_type, row=row):
                 wf = self.step({"id": "v", "type": node_type, "fields": {"model": "m", "prompt": "p"}}, uploads,
                                {kind: [{"id": "m", **row}]})
@@ -128,16 +129,10 @@ class CatalogTest(JobTest):
 
     def test_extras_left_out_are_reported(self):
         self.mock.script("POST", SUBMIT, {"status": 200, "json": {"runId": "r"}})
-        photo = "https://host/a.png"
-        for node_type, uploads, gone in (
-                ("tvideo", [("upload", photo, "ref%d" % i) for i in range(1, 7)], None),
-                ("model3d", [("upload", photo, "image"), ("upload", photo, "image2")], "images")):
-            with self.subTest(type=node_type):
-                self.finishes({"kind": "3d", "video": {"url": "https://cdn/x"}} if node_type == "model3d" else None)
-                result = self.step({"id": "v", "type": node_type, "fields": {"model": "m", "prompt": "p"}},
-                                   uploads).run()
-                self.assertEqual([(n["code"], n["node_id"]) for n in result.notices], [("input-dropped", "v")])
-                self.assertNotIn(gone, self.submits()[-1])
+        self.finishes(None)
+        result = self.step({"id": "v", "type": "tvideo", "fields": {"model": "m", "prompt": "p"}},
+                           [("upload", "https://host/a.png", "ref%d" % i) for i in range(1, 7)]).run()
+        self.assertEqual([(n["code"], n["node_id"]) for n in result.notices], [("input-dropped", "v")])
 
     def test_a_large_photo_is_made_smaller(self):
         self.mock.script("POST", SUBMIT, {"status": 200, "json": {"runId": "r"}})

@@ -6,6 +6,7 @@ import struct
 
 from .catalog import MODEL_KINDS, catalog_item
 from .fields import number_of, round_half_up
+from .image_options import row_options
 from .media import sniff_mime
 from .model_settings import image_settings
 from .models import PICTURE_SIDES
@@ -69,7 +70,6 @@ def upscale_factor(row, fields):
     """How many times longer the sides of an upscaler's result are. 1 when its size is no factor."""
     if fields.get("size") != "scale":
         return 1
-    from .wired_model import row_options    # it needs this module
     params = as_dict(row.get("supported_parameters"))
     chosen = params.get("upscale_factor")
     return (number_of(as_dict(fields.get("modelOpts")).get("upscale_factor")) or params.get("fixed_upscale_factor")

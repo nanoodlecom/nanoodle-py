@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Optional, Union
 
 from .errors import NanoodleError
+from .unset import _JS_SPACE
 from .web_address import web_address
 
 # NanoGPT's edge (Vercel) rejects request bodies over ~4.5 MB; media rides inline
@@ -178,11 +179,19 @@ def is_media_link(value):
     """Whether text is a link to a file or the file itself. Text such as "http://" starts like a link and is none."""
     if re.match(r"https?:", value, re.I):
         return web_address(value) is not None
-    return re.match(r"(?:data|blob):", value, re.I) is not None
+    return holds_file(value) or re.match("blob:[^%s]" % re.escape(_JS_SPACE), value, re.I) is not None
 
 
 def is_data_url(url):
     return isinstance(url, str) and url[:5].lower() == "data:"
+
+
+_HOLDS_FILE_RE = re.compile("data:[^%s,;]*(?:;[^,]*)?," % re.escape(_JS_SPACE), re.I)
+
+
+def holds_file(text):
+    """Is this text a file in an address, and not words such as "Data: 7, roughly"?"""
+    return _HOLDS_FILE_RE.match(text) is not None
 
 
 def media_type(content_type):
@@ -254,8 +263,8 @@ def check_inline_clip(url, what):
 
 
 _TOO_LARGE = {
-    "model": "this 3D file is too large to send (%.1f MB, and about 3 MB fits) — use a smaller file, or give the "
-             "3D input a public link to it",
+    "model": "This 3D file is too large to send: %.1f MB, and the limit is about 3 MB. Use a smaller file, or give the 3D "
+             "input a public link to it.",
     **{kind: "this %s is too large to send (~4 MB limit of one request) — %s, or use a public link to it" % (kind, how)
        for kind, how in MAKE_SMALLER.items()},
     "image": "these pictures are too large to send (~4 MB limit of one request) — use fewer or smaller pictures",

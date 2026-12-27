@@ -27,7 +27,7 @@ _LABELS = tuple((kind, re.compile(r"\b(?:%s)\b" % words, re.I | re.A)) for kind,
 
 def _link_of(value):
     url = value.get("url") if isinstance(value, dict) else value
-    return url if isinstance(url, str) and re.match(r"https?://|/(?:api|v1)/", url, re.I) else ""
+    return url if isinstance(url, str) and re.match(r"(?:https?:)?//|/(?:api|v1)/", url, re.I) else ""
 
 
 def _listed(value):

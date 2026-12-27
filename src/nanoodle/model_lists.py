@@ -1,5 +1,6 @@
-"""The provider's lists of models. A run asks for one only when it cannot read a wire into a setting, or tell whether a
-model takes a voice sample, without it, and no catalog was given that has the model (planned_settings.lacks_list).
+"""The provider's lists of models. A run asks for one only when it cannot read a wire into a setting, tell whether a
+model takes a voice sample, or ask for a job without it, and no catalog was given that has the model
+(planned_settings.lacks_list).
 """
 
 import threading
@@ -10,7 +11,8 @@ from .fields import strict_json
 from .steps import as_dict
 from .transport import send, within_origin
 
-_PATHS = {"image": "/api/v1/image-models", "video": "/api/v1/video-models", "audio": "/api/v1/audio-models"}
+_PATHS = {"image": "/api/v1/image-models", "video": "/api/v1/video-models", "audio": "/api/v1/audio-models",
+          "model3d": "/api/v1/3d-models"}
 LIST_TIMEOUT_S = 30.0
 # How often the caller's cancel object is looked at meanwhile.
 _CANCEL_POLL_S = 0.05

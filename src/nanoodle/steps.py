@@ -6,7 +6,7 @@ import time
 
 from .errors import NanoodleError
 from .fields import text_of
-from .graph import SOUND_PORT_RE
+from .graph import KEYFRAME_PORT_RE, SOUND_PORT_RE
 from .media import as_url
 from .unset import js_trim
 
@@ -58,10 +58,18 @@ def port_media(value):
     return [as_url(v) for v in (value if isinstance(value, list) else [value])] if value else []
 
 
+def _in_order(family, names):
+    return sorted(filter(family.fullmatch, names), key=lambda name: (port_number(name), len(name)))
+
+
 def sound_ports(names):
     """The ports of a Mix audio step among these names, in the order their sounds play."""
-    return sorted((name for name in names if SOUND_PORT_RE.fullmatch(name)),
-                  key=lambda name: (port_number(name), len(name)))
+    return _in_order(SOUND_PORT_RE, names)
+
+
+def keyframe_ports(names):
+    """The keyframes of a Video edit step among these names, in the order of their numbers."""
+    return _in_order(KEYFRAME_PORT_RE, names)
 
 
 def first_text(*values):

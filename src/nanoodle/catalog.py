@@ -8,6 +8,7 @@ catalog states about the model changes a request.
 
 import re
 
+from .errors import NanoodleError
 from .fields import number_of
 from .models import NO_PROMPT_MODELS
 from .unset import js_string, js_trim, js_truthy
@@ -32,6 +33,14 @@ def catalog_item(catalog, kind, model_id):
         return None
     wanted = js_trim(model_id) if isinstance(model_id, str) else model_id
     return next((it for it in items if isinstance(it, dict) and it.get("id") == wanted), None)
+
+
+def no_entry(what, rows, model):
+    """The error for a step that only the entry of its model can explain, when no list has it. ``what``: how the website
+    calls the list."""
+    return NanoodleError("The %s model list has no “%s”, so nothing says how to ask it for this. Pick another model."
+                         % (what, model) if rows else "The %s model list is unavailable. Check your connection and try "
+                         "again once it loads." % what, code="unsupported-model-input")
 
 
 def supported(item):
