@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.14.0 (unreleased)
+## 0.14.0 (2026-12-27)
 
 ### New
 - **New step `overlayvideo`**: lays one video over another, such as a cutout or a small picture in a corner. It has the inputs `video` and `top`. `place` or `x` and `y` say where the upper one goes, `scale` how wide it is in percent, `start` when it appears, `ending` whether its last picture stays, it starts again or it goes away, and `sound` which of the two is heard. Clear parts of a WebM or MOV let the lower video through. It is free and runs with FFmpeg. The same videos and settings always give the same file.

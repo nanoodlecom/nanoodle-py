@@ -119,9 +119,12 @@ jobs:
 
   # The same cases run in nanoodle-js and nanoodle-rs. All of them use a local mock.
   conformance:
-    name: Run the shared conformance kit
+    name: Run the shared conformance kit (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      matrix:
+        part: ["media", "all others"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,9 +193,16 @@ jobs:
           "$RUNNER_TEMP/installed/bin/python" -m pip install "$(ls dist/*.whl)[render3d]"
       - name: Run the kit
         timeout-minutes: 20
+        env:
+          PART: ${{ matrix.part }}
         run: |
+          part=()
+          for folder in conformance/cases/*/; do
+            name="$(basename "$folder")"
+            if [[ $name == media && $PART == media || $name != media && $PART != media ]]; then part+=(--filter "$name/"); fi
+          done
           NANOODLE_CHROME="$(command -v google-chrome || command -v chromium)" \
-            node conformance/run.mjs --cmd "$RUNNER_TEMP/installed/bin/nanoodle-py" --name py
+            node conformance/run.mjs --cmd "$RUNNER_TEMP/installed/bin/nanoodle-py" --name py "${part[@]}"
 
   unittest:
     runs-on: ubuntu-latest
