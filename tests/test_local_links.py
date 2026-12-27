@@ -93,6 +93,8 @@ class Run:
         self.code = failed[0]["code"] if failed else getattr(self.error, "code", None)
 
     def answer(self, method, url, headers=None, body=None, timeout=None):
+        if url == "https://nano-gpt.com/api/v1/3d-models":      # a list, and no link
+            return answer({"data": []})
         if method == "GET":
             self.opened.append(url)
             if url in self.moved:
@@ -156,6 +158,7 @@ class PaidStepTest(unittest.TestCase):
     @needs_ffmpeg
     @mock.patch.dict(os.environ, NO_CHROMIUM)
     @mock.patch("nanoodle.chromium.require_browser", mock.Mock())
+    @mock.patch("nanoodle.sealed_browser.check_start", mock.Mock())
     def test_a_file_is_read_as_what_its_port_takes(self):
         link = "http://192.168.1.5/file"
         for ntype, port, source, out, content in (
@@ -230,13 +233,15 @@ class EndpointTest(unittest.TestCase):
     @needs_ffmpeg
     @mock.patch.dict(os.environ, NO_CHROMIUM)
     @mock.patch("nanoodle.chromium.require_browser", mock.Mock())
+    @mock.patch("nanoodle.sealed_browser.check_start", mock.Mock())
     def test_every_port_that_takes_a_file_checks_who_wrote_the_link(self):
         def kind(port):
             return "audio" if "audio" in port else "video" if re.search("vid|clip", port) else "image"
         files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
         texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list")
         fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
-        catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}]}
+        catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}],
+                   "audio": [{"id": "m", "supported_parameters": {"image_url": {}, "video_url": {}}}]}
         for ntype, step in NODES.items():
             if ntype == "endpoint":     # it opens no file
                 continue
@@ -288,6 +293,12 @@ class EndpointTest(unittest.TestCase):
                     link = "http://%s/a.png" % host
                     run = Run([endpoint("a"), RESIZE], [("a.image", "r.image")], link)
                     self.assertEqual(run, ([web_address(link).href], [ASKED], None) if opens else STOPPED)
+
+    def test_a_name_or_a_number_without_end_is_no_address(self):
+        started = time.monotonic()
+        for host in ("1" * 5000, "".join(map(chr, range(0x4e00, 0x7500))) + ".com"):
+            self.assertIsNone(web_address("http://%s/a.png" % host))
+        self.assertLess(time.monotonic() - started, 2)
 
     def test_what_an_endpoint_at_home_says_in_words_is_a_text(self):
         chat, asked = endpoint("a", AT_HOME, mode="chat"), "127.0.0.1:9000/make: nothing of it"

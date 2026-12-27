@@ -26,22 +26,6 @@ RETIRED_DECIDE_MODELS = {"perplexity/pplx-decider-v1.1-27b": "perplexity/pplx-de
 # without a catalog row, and only these: a leftover aspect must not go to any
 # other model.
 ASPECT_RATIO_MODELS = {"bria/fibo-generate-1.5/text-to-image": "1:1"}
-_LEVELS = ["low", "medium", "high"]
-_GROUND = {"values": ["auto", "opaque", "transparent"], "default": "auto"}
-# Settings that the provider documents and its catalog leaves out, as of 2026-12-25: (ids, name -> as
-# supported_parameters has it). What a catalog row declares itself comes first (wired_model.py).
-UNDECLARED_IMAGE_OPTIONS = (
-    (re.compile(r"^gpt-image-1\Z"), {"quality": {"values": _LEVELS, "default": "high"}, "background": _GROUND}),
-    (re.compile(r"^gpt-image-2\Z"), {"quality": {"values": _LEVELS, "default": "medium"}}),
-    (re.compile(r"^openai/gpt-image-2\.5/"), {
-        "quality": {"values": [*_LEVELS, "xhigh", "max"], "default": "high"}, "background": _GROUND}),
-    (re.compile(r"^ideogram/vector\Z"), {
-        "vector_operation": {"values": ["generate", "convert"], "default": "generate"},
-        "mode": {"values": ["default", "simple"], "default": "default", "applies_to": ["convert"]}}),
-)
-# Models that turn a picture into an SVG for another price than the one listed: it holds while the catalog lists
-# ``listed``, for any size.
-CONVERSION_PRICES = {"ideogram/vector": {"listed": 0.272, "usd": 0.17}}
 # The listed price of these is for the quality they start with. A higher one costs more, and no list says how much.
 QUALITY_PRICED_RE = re.compile("gpt-image")
 # With a LoRA these cost more than listed, and no list says how much.
@@ -88,6 +72,13 @@ SVG_MODELS = frozenset(("ideogram/vector", "recraft-ai/recraft-vectorize/image-t
 MESH_MODE_MODELS = frozenset(("hyper3d/lowpoly",))
 # Models that make one kind of file, which is no GLB.
 ONE_MESH_FORMAT = {"meshy/print/multi-color": "3MF", "tripo3d/splat": "SPLAT", "speridlabs/idol": "PLY"}
+# The kinds of 3D file that a model reads, by the text of its inputs. Any file goes to one that says nothing.
+MESH_KINDS = (
+    (re.compile(r"^tripo3d/smart-segment/model$"), ("GLB",)),
+    (re.compile(r"^tripo3d/smart-uv$"), ("GLB", "GLTF", "OBJ", "STL")),
+    (re.compile(r"^(?:tripo3d/(?:texture|convert|rig)$|meshy/)"), ("GLB", "GLTF", "FBX", "OBJ", "STL")),
+    (re.compile(r"^hyper3d/(?:lowpoly|rigging)$"), ("GLB", "FBX", "OBJ", "STL", "USDZ")),
+)
 # Models that make an FBX when their switch ``quad`` is on.
 QUAD_FBX_RE = re.compile(r"^tripo3d/(?:v2\.5|h3\.0|p2|convert)$")
 

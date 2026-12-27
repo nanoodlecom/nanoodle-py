@@ -9,13 +9,15 @@ import re
 _PICTURE = ("size", "aspect", "variations", "seed")
 _VIDEO = ("resolution", "aspect", "size", "duration", "fps", "num_samples")
 _PIECE = ("start", "length")
+_SPOT = ("x", "y")
 _SETTING_PORTS = {
     "image": _PICTURE, "edit": _PICTURE, "inpaint": _PICTURE,
     "tvideo": _VIDEO, "ivideo": _VIDEO, "vedit": _VIDEO, "lipsync": _VIDEO,
     "music": ("duration", "num_samples", "seed", "response_format", "instrumental"),
     "remix": ("duration", "response_format", "music_mode", "strength", "repainting_start", "repainting_end"),
     "tts": ("voice", "language", "speed", "response_format"), "transcribe": ("language",),
-    "trim": _PIECE, "extractaudio": _PIECE, "trimvideo": _PIECE,
+    "trim": _PIECE, "extractaudio": _PIECE, "trimvideo": _PIECE, "overlayvideo": ("scale", *_SPOT, "start"),
+    "lettering": _SPOT, "vlettering": _SPOT,
     "llm": ("temperature", "showThinking"), "resize": ("width", "height"),
 }
 

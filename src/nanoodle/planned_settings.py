@@ -3,7 +3,7 @@ Document inputs that no other step fills. So a wire that is sure to fail stops t
 the estimate knows the length that a Choice sets.
 """
 
-from .catalog import MODEL_KINDS, catalog_item
+from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item
 from .documents import document_text
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, wired_text
@@ -11,6 +11,7 @@ from .graph import Node, field_wires
 from .inputs import stored_field
 from .model3d_request import is_mesh_link
 from .models import current_model
+from .music_files import brings_music_file
 from .quiet_wires import is_quiet_text
 from .setting_kit import setting_kit
 from .setting_ports import is_setting_port, option_key
@@ -57,7 +58,8 @@ def known_texts(graph, wires):
 
 def brought_to(port, links, text_of):
     """What all these wires bring to a port, as sure_text says it. Which of two texts comes, only the run can tell."""
-    texts = [text for link in links if link.to_port == port and (text := text_of(link)) is not None]
+    # Two wires can bring the same one.
+    texts = list({text: None for link in links if link.to_port == port and (text := text_of(link)) is not None})
     return None if not texts else texts[0] if len(texts) == 1 else UNKNOWN
 
 
@@ -86,15 +88,18 @@ def stored_settings(node, links):
 
 def lacks_list(ntype, model, links, catalog, counts):
     """Does this step wait for the list with its model? Without it nothing says how to read a text for a setting, or
-    whether the model takes a voice sample. The settings of a chat model are always the same. ``counts``: it matters how
-    many pictures the step makes, or how long the parts of its text or recording can be."""
+    whether the model takes a voice sample, a picture or a video. The settings of a chat model are always the same.
+    ``counts``: it matters how many pictures the step makes, how long the parts of its text or recording can be, or how to
+    ask for a job."""
     kind = MODEL_KINDS.get(ntype)
     has_sample = ntype == "tts" and any(link.to_port == "audio" for link in links)
     if not kind or ntype == "llm" or not (
-            counts or _setting_wires(ntype, links) or (has_sample and is_unknown_sampler(model, catalog))):
+            counts or _setting_wires(ntype, links) or (has_sample and is_unknown_sampler(model, catalog))
+            or brings_music_file(ntype, links)):
         return False
     if model is UNKNOWN:
         return not (catalog or {}).get(kind)
+    model = model or (MODEL3D_IMAGE_DEFAULT if ntype == "model3d" else "")
     return model != "" and not catalog_item(catalog, kind, model)
 
 
@@ -126,7 +131,7 @@ def refuse_answers(node, model, links, catalog):
     ready = Node(node.id, node.type, {**node.fields, "model": model}, node.name)
     kit = setting_kit(ready, catalog) if into else None
     for link in into if kit else ():
-        check_switch_wire(link.to_port, kit, ready.fields)
+        check_switch_wire(node.type, link.to_port, kit, ready.fields)
 
 
 def with_known_settings(graph, catalog):

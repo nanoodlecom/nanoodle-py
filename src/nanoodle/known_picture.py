@@ -2,11 +2,17 @@
 been paid for. No pixel is looked at.
 """
 
+import re
 import struct
 from typing import NamedTuple, Optional
 
+from .catalog import catalog_item
 from .errors import NanoodleError
+from .graph import PICTURE_STEPS
+from .image_options import row_options
 from .media import is_data_url, parse_data_url, sniff_mime
+from .steps import as_dict, model_of
+from .unset import js_string, js_truthy
 
 
 class KnownPicture(NamedTuple):
@@ -73,7 +79,18 @@ def _lettering(node_id, settled, wires, held):
     return KnownPicture(not is_cut, None if is_cut or (behind and can_be("shape", "background")) else 1024)
 
 
-def known_picture(node_id, settled, wires, held):
+def _drawn(settled, catalog):
+    """The same for a picture that a model makes: a JPEG has no see-through parts."""
+    node, later = settled
+    if not later.isdisjoint(("model", "modelOpts", "modelOpts.output_format")):
+        return KnownPicture()
+    model, chosen = model_of(node), as_dict(node.fields.get("modelOpts")).get("output_format")
+    listed = row_options(catalog_item(catalog, "image", model) or {"id": model}).get("output_format") or {}
+    kind = chosen if js_truthy(chosen) else listed.get("default")
+    return KnownPicture(re.fullmatch("jpe?g", js_string(kind), re.I) is not None)
+
+
+def known_picture(node_id, settled, wires, held, catalog):
     """The same for what reaches the port ``image`` of a step. ``settled``: node id -> (the step with its fields as far
     as they are known, the names of those that only the run can tell). ``held(source)`` is what the input step behind a
     wire holds, None when that is not known."""
@@ -90,6 +107,8 @@ def known_picture(node_id, settled, wires, held):
             media = held((node_id, link.from_port))
             # A Texture maker recipe
             found = KnownPicture(True, max(512, media["size"])) if isinstance(media, dict) else picture_head(media)
+        elif step in PICTURE_STEPS:
+            found = _drawn(settled[node_id], catalog)
         elif step == "lettering":
             found = _lettering(node_id, settled, wires, held)
         elif step == "qr":

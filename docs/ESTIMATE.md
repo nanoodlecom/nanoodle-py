@@ -52,19 +52,23 @@ An upload step that is still empty counts as filled, also when it is optional: t
 | Image size | the size that the run sends: the one on the step when the model offers it, else its first size. With `matchSource` the size that goes with the picture | the list has no price for that size, or the sizes that `matchSource` can choose have different prices and the picture is not known |
 | Image settings | the prices of the chosen `rendering_speed`, and a web search on top | the list does not have that speed |
 | Image quality | the listed price, at every quality that the model takes | the id has `gpt-image` in it and the `quality` is above the default of the model, or above `high` when it states none: a higher one costs more, and no list says how much. Or the model does not take that quality |
-| `ideogram/vector` with `vector_operation` `convert` | $0.17, while the list has 0.272 for `auto` | the list has another price |
+| A picture setting that [the catalog leaves out](SPEC-engine.md#settings-that-the-catalog-leaves-out) | the listed price for one picture, first multiplied by what its settings say, then with what they add, rounded to a millionth of a dollar. So `ideogram/vector` with `vector_operation` `convert` costs 0.625 of the listed price. Settings without a `$` change nothing | a value costs more than the listed price, and no list says how much, or can cost more still. Or the setting has a price and does not take that value |
+| An animation, `output_format` `gif` in `modelOpts` in any case | the listed price | always: the model bills one sheet of all its pictures, and no list says what that costs |
+| A version with a price list of its own (Riverflow) | the `per_image` under the name in `modelOpts.version` | always for a newer version, by the table |
+| Price by the size of the result (Bria Upscale Exact) | the first entry of `bands` with room for the pixels of the picture, after it is made smaller for the model, times the factor twice | the size of the picture is not known. `starting_at` is the least |
 | LoRA on an id with `flux-3/klein` in it | the listed price | always: it costs more, and no list says how much |
 | Number of pictures | [as many as the run asks for](SPEC-engine.md#picture-sets) | — |
-| Reference pictures | the extra charge in the list | the model bills actual use, or large references by tokens |
+| Reference pictures | the extra charge in the list. A wire from `images` counts [every picture that its step makes](SPEC-engine.md#picture-sets) | the model bills actual use, or large references by tokens. Or only the run can tell how many pictures `images` brings, and the price depends on it |
 | Video with references, an edit, a longer clip, motion from a clip | the rate that the list has for that job, and fees for pictures or for the request | it bills the length of a clip that goes in. Each clip then counts as long as the new video, up to the limit in the list. [All rules](SPEC-engine.md#what-the-inputs-of-a-video-step-cost) |
-| Video length | the length on the step, else the default in the list, at least the minimum the model bills. Models that bill whole seconds are rounded up. | see below |
+| Video length | the length on the step, or the sum of the [shots](SPEC-engine.md#a-list-of-shots) that go out in place of the prompt, else the default in the list, at least the minimum the model bills. Models that bill whole seconds are rounded up. | see below |
 | Video resolution | the one on the step, also inside its `size`, else the default in the list | the list has no price for it, or `auto` follows the size of a source |
 | Frame rate | the one on the step, else the default in the list. The dearer rate counts above the limit in the list, or above 30, and when no frame rate is known | — |
 | Sound in a video | the default in the list, or the model's own switch in `modelOpts` | another switch is set that may change the price |
 | End frame | the start-to-end price, when the list has one | — |
-| Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second. Of two voices, the longer one, or both together when `order` in `modelOpts` lets them take turns. Not below the length that is sent beside the voice | there are two voices, the length is [not certain](#the-length-of-the-step-before), or the length that is sent costs more |
-| Video as source | the length that is sent, else `duration` of the step before, or the longer one of the clip and the sound for its lips. The rate is the one for an edit, else the one for a reference video | the length is not sent and [not certain](#the-length-of-the-step-before), it is none that the model lists, the clip and the sound differ in length, the list has a price by the frame, or a price of its own for a clip and does not say that only the new seconds are billed, or it lists no clip among the inputs of the model. Models that bill by the second of source video are `unpriced` when the step before has no `duration` |
+| Avatar | the length of the voice: `duration` of the step before, or its words at about 2.8 a second. Of two voices, the longer one, or both together when `order` in `modelOpts` lets them take turns. Not below the length that is sent beside the voice. New lips for a clip: the shorter of the clip and the voice. [All rules](SPEC-engine.md#what-the-inputs-of-a-video-step-cost) | there are two voices, the length is [not certain](#the-length-of-the-step-before), or the length that is sent costs more |
+| Video as source | the length that is sent, else `duration` of the step before, or the longer one of the clip and the sound for its lips. The rate is the one for an edit, else the one for a reference video | the length is not sent and [not certain](#the-length-of-the-step-before), it is none that the model lists, the clip and the sound differ in length, the list has a price by the frame, or a price of its own for a clip and does not say that only the new seconds are billed, or it lists no clip among the inputs of the model. Models that bill by the second of source video are `unpriced` when the step before has no `duration`. A price that follows the size of the clip is the one for 1080p, as a guess |
 | Music, Remix | the length on the step, held to the range in the list as the run does, else the default in the list, else 30 seconds | the price depends on a length that nobody states |
+| Music for a video | the same with the default for a video, but not longer than the video and not below the least length for one. [The rule](SPEC-engine.md#a-picture-or-a-video-for-music) | the length of the video is [not certain](#the-length-of-the-step-before) and matters |
 | Speech | the text, else 600 characters. Each of its [parts](#steps-in-parts) on its own | — |
 | Transcribe | the length of the recording, else 30 seconds. Each of its [parts](#steps-in-parts) on its own | the price depends on it and it is [not certain](#the-length-of-the-step-before) |
 | Split song, Sound for video | the seconds that [the run tells](SPEC-engine.md#split-song-and-sound-for-video) for a song or a clip of that length, else for 180 and for 5 seconds | the length is [not certain](#the-length-of-the-step-before) |
@@ -73,6 +77,7 @@ An upload step that is still empty counts as filled, also when it is optional: t
 | Per song or per sample | the number that is sent, else the default in the list, else the most it allows | the list has no default |
 | Price per block of megapixels (Topaz) | the rate of the algorithm for every started block, by the size of the picture and the factor, or by the target size | no algorithm is named and their prices differ, or the size of the picture is not known |
 | Price per megapixel of the source (MoGe) | every started megapixel, after the picture is made smaller for the model | the size of the picture is not known |
+| A size that follows the picture (Ideogram 4.6) | on `inpaint`, and on `edit` at size `auto`: the price of `4096x4096` for a picture of more than 2048 × 2048 pixels, else that of `auto` | the size of the picture is not known |
 | 3D model | the input that is sent (text, picture, several pictures or a mesh) and the chosen variant | what is wired differs from what the model takes |
 | Minimum charge | always applied | it is the only price in the list |
 
@@ -90,14 +95,14 @@ A long text for `tts` and a long recording for `transcribe` go out [in parts](SP
 
 ### The length of the step before
 
-A sound or a clip that the graph holds is as long as its bytes say, when they are WAV, MP3, MP4, FLAC or OGG. A cut by `trim` or `extractaudio` is as long as it is set to, but not longer than what is left of its source. Both are certain.
+A sound or a clip that the graph holds is as long as its bytes say, when they are WAV, MP3, MP4, FLAC or OGG. A cut by `trim` or `extractaudio` is as long as it is set to, but not longer than what is left of its source. A text that is [known before the run](SPEC-engine.md#checks-before-a-run) can set it. Both are certain.
 
 Otherwise the `duration` of the step is taken as the length of the sound or clip that it hands on, in the form in which it is sent. That is certain only for these:
 
 - an `aupload`, a `vupload` or a `render3d`
 - a step that sends the length to a model whose entry in the list takes one
 
-It is a guess when a wire sets the `duration`, `model`, `modelOpts`, one of its options, or `extraJson` of that step, or when its `modelOpts` or `extraJson` can change the length. It is always a guess behind an avatar, which can last as long as its voice instead.
+It is a guess when a wire sets the `duration`, `model`, `modelOpts`, one of its options, or `extraJson` of that step, or when its `modelOpts` or `extraJson` can change the length. It is always a guess behind an avatar, which can last as long as its voice instead, and behind music for a wired video, which can end sooner with the video.
 
 ### Lengths of video
 

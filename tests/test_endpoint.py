@@ -292,6 +292,23 @@ class EndpointRunTest(MockedTest):
         self.assertIn('"ok": true', text)
         self.assertEqual(self.mock.requests_to("/j")[0].json, {"text": "wired"})
 
+    def test_a_sound_can_have_a_name_that_only_the_server_knows(self):
+        self.mock.script("POST", "/chat", {"status": 200, "json": {"choices": [{"message": {"content": "heard"}}]}})
+        for name, kind in (("song-7", "wav"), ("take 2.wav", "wav"), ("file:///srv/song.mp3", "wav"), ("[1", "wav"),
+                           ("Data: 7, roughly", "wav"), ("SUQzBAAAAAAAI1RTU0U", "mp3")):
+            with self.subTest(name):
+                self.mock.requests.clear()
+                wf = self.wf_dict({"nodes": [
+                    {"id": "t", "type": "text", "fields": {"text": name}},
+                    {"id": "e", "type": "endpoint", "fields": {"url": self.mock.base_url + "/chat", "prompt": "what is it?"}},
+                ], "links": [
+                    {"id": "l", "from": {"node": "t", "port": "text"}, "to": {"node": "e", "port": "audio"}},
+                ]}, api_key="", **FAST)
+                self.assertEqual(wf.run()["Custom endpoint"], "heard")
+                [request] = self.mock.requests_to("/chat")
+                self.assertEqual(request.json["messages"][-1]["content"][-1],
+                                 {"type": "input_audio", "input_audio": {"data": name, "format": kind}})
+
     def test_a_key_with_a_character_that_a_header_cannot_hold_is_not_sent(self):
         proxy = {"http_proxy": self.mock.base_url, "no_proxy": ""}
         for key in ("a\x0bb", "a\x00b", "a\x7fb", "a\r\nX-More: 1", "a€"):

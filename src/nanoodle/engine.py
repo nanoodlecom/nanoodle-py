@@ -24,6 +24,7 @@ from .catalog import MODEL_KINDS, catalog_item
 from .chat_stream import ChatStream, is_chat_stream
 from .compare import compare_text
 from .documents import document_text
+from .drawing_turns import my_turn
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of, yes_no
 from .fitted_sound import with_fitted_sounds
@@ -289,6 +290,8 @@ class Engine(object):
         self.takers = lambda node_id: ()
         # A step's id -> its inputs whose sound was cut here. A request gets a smaller copy of it (fitted_sound.py).
         self.cuts = lambda node_id: ()
+        # A step's id and a port -> what the 3D inputs wired into it hold, see wired_meshes.
+        self.held_meshes = lambda node_id, port: ()
         self.foreign = ()       # the ids of the steps whose output a custom endpoint wrote, see WiredMedia
         self.parts = PaidParts()        # the parts that are paid for of long texts and recordings
         self.steps_in_parts = set()     # the ids of the steps that are at them now
@@ -430,13 +433,12 @@ class Engine(object):
             return [dict(p) for p in self._payments]
 
     def note_run_id(self, node, run_id, job=None):
-        """Record the job id a paid async submit returned, and announce it when it is new. ``job``: what a status check
-        wants to know."""
+        """Record and announce the job that a paid step waits for: a new one, or that of an earlier run. ``job``: what a
+        status check wants to know."""
         with self._payments_lock:
             self._run_ids[node.id] = str(run_id)
-        if (sending := getattr(self._tls, "sending", None)) is not None:
-            if sending.part.job:
-                return      # the step waits again for a job of an earlier run
+        sending = getattr(self._tls, "sending", None)
+        if sending is not None and not sending.part.job:
             sending.became(job or {"runId": run_id})
         self._progress({"type": "node-run-id", "node_id": node.id,
                         "name": display_name(node), "run_id": str(run_id)})
@@ -582,6 +584,12 @@ class Engine(object):
         """_local_opts for a step that draws in Chromium."""
         with self.drawing_limit(step):
             yield self._local_opts()
+
+    @contextlib.contextmanager
+    def drawing_turn(self, step):
+        """The same for a drawing that waits for those before it. Its two minutes count from then on."""
+        with my_turn(self.check_cancel), self.chromium_opts(step) as opts:
+            yield opts
 
     # ---- transport helpers -------------------------------------------------
 
@@ -1282,7 +1290,7 @@ class Engine(object):
         check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
                    lists={port: len(value) for port, value in inp.items() if isinstance(value, list)},
                    text_wired=any(link.from_port == "text" for link, _step in self.takers(node.id)),
-                   link=lambda port: link_kind(inp.get(port)))
+                   link=lambda port: link_kind(inp.get(port)), meshes=partial(self.held_meshes, node.id))
 
         def on_reply(usd, balance):
             # The amount first: a run that is over does not take it, and must then still know
@@ -1374,7 +1382,7 @@ def _run_render3d(engine, node, inp, on_cost):
 def _run_lettering(engine, node, inp, on_cost):
     from .page_drawing import draw_lettering
     pictures = {port: inp.get(port) for port in ("material", "background")}
-    with engine.chromium_opts("Lettering") as opts:
+    with engine.drawing_turn("Lettering") as opts:
         return {"image": engine._media_ref(draw_lettering(node.fields, pictures, **opts))}
 
 
@@ -1405,7 +1413,7 @@ def _run_qr(engine, node, inp, on_cost):
         return {"image": engine._media_ref(plain_qr(text_field(node, "text"), pictures["picture"],
                                                     option(node.fields, "place"), **engine._local_opts()))}
     try:
-        with engine.chromium_opts("QR code") as opts:
+        with engine.drawing_turn("QR code") as opts:
             made = draw_qr(node.fields, pictures, **opts)
     except NanoodleError as error:
         raise or_plain(error) if error.code == "missing-tool" and not own else error
@@ -1490,6 +1498,12 @@ def _run_trimvideo(engine, node, inp, on_cost):
         as_url(inp["video"]), f.get("start"), f.get("length"), f.get("size"), **engine._local_opts()))}
 
 
+def _run_overlayvideo(engine, node, inp, on_cost):
+    from .video_overlay import overlay_video
+    return {"video": engine._media_ref(overlay_video(
+        as_url(inp["video"]), as_url(inp["top"]), node.fields, partial(engine.note_going, node), **engine._local_opts()))}
+
+
 def _cut_sound(engine, node, cut, source):
     sound = sound_for([step.type for link, step in engine.takers(node.id) if not is_run_if(link)])
 
@@ -1567,6 +1581,7 @@ _EXECUTORS = {
     "soundtrack": _run_soundtrack,
     "mixaudio": _run_mixaudio,
     "trimvideo": _run_trimvideo,
+    "overlayvideo": _run_overlayvideo,
     "trim": _run_trim,
     "extractaudio": _run_extractaudio,
     "llm": chat_nodes.run_llm,

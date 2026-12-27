@@ -17,13 +17,14 @@ from .branches import answers_yes_no, is_run_if, plan_branches
 from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
-from .fields import number_of, wired_text
+from .fields import is_blank, number_of, wired_text
 from .graph import MAKER_TYPES, NODE_TYPES, Node, display_name, is_field_wire, picture_number, wired_frames_floor
 from .input_wires import competing_input_issues
 from .inputs import stored_field, takes_text, wired_field
 from .iodef import derive_outputs
+from .media import as_url
 from .missing_outputs import check_missing_files, check_still_render
-from .model3d_request import is_mesh_link, move_views
+from .model3d_request import is_mesh_link, move_views, wired_meshes
 from .picture_sets import picture_out
 from .planned_settings import stored_settings
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
@@ -211,6 +212,8 @@ class GraphRun(object):
         self.engine.takers = lambda nid: [(link, graph.node(link.to_node)) for link in wires.outbound(nid)]
         self.engine.cuts = lambda nid: {link.to_port for link in wires.inbound(nid)
                                         if graph.node(link.from_node).type in ("trim", "extractaudio")}
+        self.engine.held_meshes = lambda nid, port: wired_meshes(
+            [link for link in wires.inbound(nid) if link.to_port == port], graph, wires)
         self.stopped = None       # the error that ended the run early, for every open step
 
         self.runs = {nid: NodeRun() for nid in order}
@@ -228,6 +231,7 @@ class GraphRun(object):
         self.ready = [self.position[nid] for nid in order if not self.waiting_for[nid]]   # a heap
         self.startable = []       # (position, _Step) of steps that wait for a slot; a heap
         self.in_flight = {}       # node id -> _Step
+        self.began = {}           # node id -> when it went to work
         # (node id, future). Not a SimpleQueue: a signal that arrives as its get(timeout) runs
         # out can make it wait for ever, and Ctrl-C would then not stop the run.
         self.finished = queue.Queue()
@@ -418,7 +422,7 @@ class GraphRun(object):
             self.off_route.add(nid)
             self._skip(nid, "branch")
             return
-        links = [link for link in inbound if self._carries(link)]
+        links = [link for link in inbound if self._delivered(link) is not None]
         try:
             self._check_wires(inbound, links)
         except NanoodleError as error:
@@ -453,6 +457,15 @@ class GraphRun(object):
             return picture_out(out, number, lambda one: self.engine.is_lost_picture(nid, one))
         return out.get(link.from_port)
 
+    def _delivered(self, link):
+        """What a wire brings to its step. An input that reads a text gets the first picture of a list. A media input takes
+        the list to wired_media."""
+        value, node = self._value(link), self.graph.node(link.to_node)
+        if link.from_port == "images" and isinstance(value, list) and (
+                takes_text(node, link.to_port) or self._fills_field(node, link)):
+            return next((item for item in value if not is_blank(as_url(item))), None)
+        return value
+
     def _carries(self, link):
         return self._value(link) is not None
 
@@ -473,7 +486,7 @@ class GraphRun(object):
         if wired is None:
             return stored_field(node, "timeoutMs")
         try:
-            return wired_field(node, "timeoutMs", self._value(wired))
+            return wired_field(node, "timeoutMs", self._delivered(wired))
         except NanoodleError:
             return None
 
@@ -492,7 +505,7 @@ class GraphRun(object):
     def _finish(self, nid, future):
         run = self.runs[nid]
         try:
-            run.out, seconds = future.result()
+            run.out = future.result()
         except DecideGateClosed as gate:
             # the decision ran and billed; "no" stops this branch on purpose
             run.out = gate.out
@@ -505,8 +518,7 @@ class GraphRun(object):
         except Exception as error:   # noqa: BLE001 - collected per node
             self._fail(nid, error)
         else:
-            run.ms = int(seconds * 1000)
-            self._settle(nid, "done", {"type": "node-done", "ms": run.ms, "cost_usd": run.cost_usd})
+            self._settle(nid, "done", {"type": "node-done", "ms": self._worked(nid), "cost_usd": run.cost_usd})
 
     def _fail(self, nid, error):
         run, node = self.runs[nid], self.graph.node(nid)
@@ -533,13 +545,17 @@ class GraphRun(object):
 
     def _settle(self, nid, status, event):
         """The one way a step ends: exactly one final event, then its dependents may go."""
-        self.runs[nid].status = status
+        self.runs[nid].status, self.runs[nid].ms = status, event.get("ms", self._worked(nid))
         self.unsettled -= 1
         for link in self.wires.outbound(nid):
             self.waiting_for[link.to_node] -= 1
             if not self.waiting_for[link.to_node]:
                 heapq.heappush(self.ready, self.position[link.to_node])
         self._progress({"type": event.pop("type"), "node_id": nid, "name": self._name(nid), **event})
+
+    def _worked(self, nid):
+        """How long a step has worked, in milliseconds. None when it never started."""
+        return int((time.monotonic() - self.began[nid]) * 1000) if nid in self.began else None
 
     def _name(self, nid):
         return display_name(self.graph.node(nid))
@@ -562,9 +578,9 @@ class GraphRun(object):
             if port == "timeoutMs":
                 limit = link
             elif is_setting_port(node.type, port):
-                texts[port] = wired_text(self._value(link))
+                texts[port] = wired_text(self._delivered(link))
             elif self._fills_field(node, link):
-                ready.fields[port] = wired_field(node, port, self._value(link))
+                ready.fields[port] = wired_field(node, port, self._delivered(link))
         not_sent = []
         if "model" in brought:
             ready.fields, not_sent = fit_wired_model(ready, node, self.catalog, brought)
@@ -577,7 +593,7 @@ class GraphRun(object):
             if floor > max(1, number_of(ready.fields.get("frames")) or 1):
                 ready.fields["frames"] = floor
         if limit:
-            ready.fields["timeoutMs"] = wired_field(node, "timeoutMs", self._value(limit))
+            ready.fields["timeoutMs"] = wired_field(node, "timeoutMs", self._delivered(limit))
         return ready, not_sent
 
     def _fills_field(self, node, link):
@@ -588,12 +604,12 @@ class GraphRun(object):
         """What the wires bring to the ports of ``ready``, which is ``node`` with the values of its wires."""
         brought, inputs = {link.to_port: link.from_node for link in links}, {}
         for link in links:
-            port, value = link.to_port, self._value(link)
+            port, value = link.to_port, self._delivered(link)
             if takes_text(node, port) and not self._fills_field(node, link):
                 inputs[port] = wired_text(value)
             elif not self._fills_field(node, link):
-                inputs[port] = self.media.bring(node, port, link.from_node,
-                                                js_trim(value) if is_mesh_link(node, link, lambda: value) else value)
+                inputs[port] = self.media.bring(ready, port, link.from_node, js_trim(value) if is_mesh_link(
+                    node, link, lambda: value) else value, self.catalog)
         if node.type == "model3d" and "model" in brought:
             inputs = move_views(inputs, model_of(node), model_of(ready), self.catalog)
         inputs = self.media.linked_sound(ready, inputs, brought.get("url"))
@@ -611,7 +627,7 @@ class GraphRun(object):
             engine.check_cancel()
             self._worker_progress({"type": "node-start", "node_id": nid, "name": self._name(nid)})
             engine.check_cancel()
-            started = time.monotonic()
+            self.began[nid] = time.monotonic()
             inputs = self._inputs(node, step.node, step.links)
             engine.check_cancel()
             engine.own_settings(node, ({}, not_sent))
@@ -642,7 +658,7 @@ class GraphRun(object):
             # the deadline must not become a successful output because the
             # scheduler was busy when the worker finished.
             engine.check_cancel()
-            return out, time.monotonic() - started
+            return out
 
     def _note_trim(self, node, trimmed):
         """Prompt length caps (see prompt_caps.py). Many image/video models reject an

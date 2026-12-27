@@ -58,6 +58,14 @@ class ProgressTest(MockedTest):
         n3 = next(e for e in errs if e["node_id"] == "n3")
         self.assertIn("upstream failed", n3["error"])
 
+    def test_the_working_time_of_a_step_that_fails(self):
+        self.mock.script("POST", "/api/v1/chat/completions", {"status": 500, "body": b"x", "delay": 0.05})
+        with self.assertRaises(RunError) as caught:
+            self.wf("starter-graph.json").run({"Text": "x"})
+        nodes = caught.exception.result.nodes
+        self.assertGreaterEqual(nodes["n2"].ms, 50)
+        self.assertIsNone(nodes["n3"].ms, "it never started")
+
     def test_broken_progress_callback_never_kills_the_run(self):
         self.mock.script("POST", "/api/v1/chat/completions", chat_response("txt"))
         self.mock.script("POST", "/v1/images/generations", image_response(b64_list=[PNG_B64]))

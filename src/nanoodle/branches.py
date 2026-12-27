@@ -46,6 +46,10 @@ class _Branches(object):
     def is_routed(self, nid):
         return nid in self._selectors
 
+    def selectors_of(self, nid):
+        """The sets of wires of a step that each need an open one."""
+        return self._selectors.get(nid, ())
+
     def by_run_if(self, nid):
         """Of a step that active_links passed over: was it "run only if" that said no, and not its branch?"""
         return self._skipped.get(nid) is True

@@ -303,7 +303,14 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
                     session.send("Target.createTarget", {"url": "about:blank", "browserContextId": profile})
                 page = made.value
                 opened = _Page(page, cancel_check)
-                page.goto((server.origin + "/" if server else _ORIGIN) + address, timeout=left_ms())
+                while True:
+                    try:
+                        page.goto((server.origin + "/" if server else _ORIGIN) + address, timeout=left_ms())
+                        break
+                    except BrowserError as error:
+                        # A network of the computer came or went, and Chromium dropped the page.
+                        if "net::ERR_NETWORK_CHANGED" not in str(error):
+                            raise
                 for name, path in files.items():
                     page.locator("#" + name).set_input_files(path, timeout=left_ms())
                 yield opened

@@ -13,11 +13,13 @@ import re
 import secrets
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from .chromium import (_INSTALL, PageServer, _browser, did_not_start, disconnected, end_at_once, has_ended, main_process,
-                       temp_in)
+                       on_own_thread, temp_in)
 from .errors import NanoodleError
+from .local_media import browser_in_use, work_folder
 
 START_S = 60.0
 # Chromium looks up no name with the first flag, which also stops popups and WebSockets. The others stop WebRTC: full
@@ -33,6 +35,26 @@ _SECRET = re.compile("key|token|secret|passw|credential", re.I)
 
 class PageError(Exception):
     """A page threw something, or its browser gave it up."""
+
+
+def check_start(step, stopped):
+    """Raise when Chromium does not start with its sandbox on: only a start can tell. ``step`` is what messages call the
+    step. Nothing is known when ``stopped()`` came first."""
+    async def start(folder):
+        # asyncio would print the error of a start that nobody waits for any more.
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, _context: None)
+        browser = SealedBrowser(step, folder)
+        try:
+            while not stopped():
+                if (await asyncio.wait({browser.started}, timeout=0.05))[0]:
+                    return browser.started.result()
+        finally:
+            await browser.close()
+
+    def work():
+        with browser_in_use(), work_folder() as folder:
+            asyncio.run(start(folder))
+    on_own_thread(work)
 
 
 class SealedBrowser(object):
@@ -169,10 +191,13 @@ class SealedBrowser(object):
             end_at_once(self._browser, self._pid)
         ended = asyncio.ensure_future(self._end())
         await asyncio.wait({ended}, timeout=1)
-        # The helper program ends by itself, but not while it is at work on something large.
+        # The helper program ends by itself, but not while it is at work on something large or still starts.
         if self._helper:
-            with contextlib.suppress(ProcessLookupError):
-                self._helper.kill()
+            self._helper.close()
+            # Python prints an error when its loop ends before the loop has seen the program end.
+            limit = time.monotonic() + 1
+            while self._helper.get_returncode() is None and time.monotonic() < limit:
+                await asyncio.sleep(0.01)
         await asyncio.wait({ended}, timeout=1)
 
     async def _end(self):

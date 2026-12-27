@@ -110,6 +110,10 @@ class ReadTest(unittest.TestCase):
         self.assertEqual((error.code, error.url, lost), ("download", LINK, {}))
         self.assertIn("NanoGPT job r1", str(error))
 
+    def test_what_is_no_link_is_named_as_it_came(self):
+        for came, named in (("files/what.glb", "files/what.glb"), ("/api/what.glb", "https://nano-gpt.com/api/what.glb")):
+            self.assertEqual(run_job({"kind": "3d", "model_url": came})[0].url, named)
+
 
 class IdolTest(unittest.TestCase):
     """This model puts a preview where others put the result, and its splat beside it."""

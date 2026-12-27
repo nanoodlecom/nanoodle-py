@@ -11,7 +11,7 @@ out because nothing says that the model takes the setting. {"field", "value", "u
 gave way to a value that the model offers. With "copy" the value stood in modelOpts and
 gave way to the step's own; with "filled_in" nobody chose it. What a step saved for another
 model than the one a wire names is taken out first (wired_model.py). With "opens" the value gave way to
-what the next step can open.
+what the next step can open, and "when" names the settings that it only counts beside (model3d_request.py).
 """
 
 import math
@@ -20,10 +20,11 @@ from collections import namedtuple
 from decimal import ROUND_HALF_UP, Context, Decimal
 
 from .catalog import supported
-from .fields import (is_blank, is_scalar, is_true, is_word, json_text, number_of, round_half_up, tidy_number,
+from .fields import (is_filled, is_scalar, is_true, is_word, json_text, number_of, round_half_up, tidy_number,
                      yes_no)
 from .models import (AIR_MODEL_RE, ASPECT_RATIO_MODELS, AUDIO_FORMAT_MODELS, AUDIO_LANGUAGE_RE, CUSTOM_AIR_MODEL,
                      EXTRA_IMAGE_SIZES, FILLED_IN_LANGUAGES, SAMPLE_COUNT_MODELS, SOUND_EFFECT_RE)
+from .own_mask import OWN_MASK, lost_to_mask
 from .source_shape import shape_of, sides_of, source_shape
 from .steps import as_dict, model_of
 from .unset import is_unset, js_number, js_parse_float, js_string, js_trim, js_truthy
@@ -195,9 +196,15 @@ def _texts(values):
     return [v for v in values if isinstance(v, str) and not is_unset(v)] if isinstance(values, list) else []
 
 
+def _own_mask_of(node):
+    return OWN_MASK.get(model_of(node)) if node.type == "inpaint" else None
+
+
 def image_lists(node, params):
     """What a picture model lists: its sizes, and the shapes it takes as aspect_ratio beside them, or None.
     A list that only repeats the sizes is none: then the size carries the shape."""
+    if _own_mask_of(node):
+        return ["auto"], None
     sizes, shapes = _texts(params.get("resolutions")), _texts(params.get("aspect_ratio"))
     beside = shapes if len(shapes) > 1 and any(shape not in sizes for shape in shapes) else None
     return [*sizes, *EXTRA_IMAGE_SIZES.get(model_of(node), ())] if sizes else sizes, beside
@@ -251,7 +258,7 @@ def image_settings(node, row, taken=None, source=None):
         if not _is_same(size, send["size"]):
             not_sent.append({"field": "size", "value": size, "used": send["size"]})
 
-    aspect, copy = fields.get("aspect"), taken.get("aspect_ratio")
+    aspect, copy, mask = fields.get("aspect"), taken.get("aspect_ratio"), _own_mask_of(node)
     if not is_unset(aspect) or is_unset(copy):
         own = ASPECT_RATIO_MODELS.get(model_of(node)) if params is None else None
         if shapes:
@@ -262,7 +269,7 @@ def image_settings(node, row, taken=None, source=None):
                 not_sent.append({"field": "aspect", "value": aspect, "used": used})
         elif own:
             send["aspect_ratio"] = own if is_unset(aspect) else js_string(aspect)
-        elif params is None and not is_unset(aspect) and is_unset(copy):
+        elif params is None and not mask and not is_unset(aspect) and is_unset(copy):
             not_sent.append({"field": "aspect", "value": aspect})
 
     choice = None
@@ -276,6 +283,8 @@ def image_settings(node, row, taken=None, source=None):
         elif values:
             choice = key, values
     not_sent.extend(_overruled(taken, send))
+    if mask:
+        not_sent.extend(lost_to_mask(mask, taken if is_unset(aspect) else {**taken, "aspect_ratio": aspect}))
 
     for field, key, read, offer in _IMAGE_KNOBS:
         value = read(fields.get(field))
@@ -415,11 +424,6 @@ def samples_of(node, row):
 
 # ---- music, speech and remix ----------------------------------------------------
 
-def _filled(value):
-    """Is this a text, number or yes/no value that is not blank?"""
-    return is_scalar(value) and not is_blank(value)
-
-
 def word_list(values):
     return values if isinstance(values, list) and values and all(isinstance(v, str) for v in values) else None
 
@@ -462,7 +466,7 @@ def audio_settings(node, row):
     file_type = _rule_for(AUDIO_FORMAT_MODELS, model) if unlisted else catalog_format(params)
 
     def put_text(field):
-        if _filled(fields.get(field)):
+        if is_filled(fields.get(field)):
             send[field] = fields[field]
 
     def put_listed(field, key, values, default, is_default):
@@ -488,7 +492,7 @@ def audio_settings(node, row):
 
     def put_format():
         chosen = fields.get("response_format")
-        if not _filled(chosen):
+        if not is_filled(chosen):
             return
         if file_type:
             put_listed("response_format", is_default=lambda value: value == "mp3", **file_type)
@@ -525,7 +529,7 @@ def audio_settings(node, row):
     # What a Remix step does with its track. audio_params adds the mode of a step that has none.
     def put_track_work():
         modes = track_modes(row)
-        mode = js_trim(js_string(fields["music_mode"])) if _filled(fields.get("music_mode")) else ""
+        mode = js_trim(js_string(fields["music_mode"])) if is_filled(fields.get("music_mode")) else ""
         if mode in modes:
             send["music_mode"] = mode
         elif mode and (modes or unlisted):
@@ -596,6 +600,11 @@ def not_sent_message(entry, model):
     if entry.get("opens"):
         return "%s %s was not sent, because the next step opens only %s. Remove its wire to get %s." % (
             field, shown, entry["opens"], shown)
+    if entry.get("when"):
+        beside = " and ".join("%s %s" % (key, " or ".join(map(js_string, values if isinstance(values, list) else [values])))
+                              for key, values in entry["when"].items())
+        return "%s was not sent, because %s takes it only with %s. Set that too, or clear %s." % (
+            field, model, beside, field)
     if "used" not in entry:
         return ("%s was not sent, because nothing says that %s takes it. "
                 "Pass a model catalog that has this model with --catalog.%s" % (field, model, by_hand))

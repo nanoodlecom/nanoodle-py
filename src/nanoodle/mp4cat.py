@@ -25,9 +25,9 @@ _UNREADABLE = _Doubt, struct.error, IndexError, ZeroDivisionError, OverflowError
 
 # ---- reading ---------------------------------------------------------------------
 
-def _boxes(data, start, end):
-    """{kind: [(start, body, end), ...]} of the boxes in a range."""
-    found, at = {}, start
+def walk(data, start, end):
+    """(kind, start, body, end) of the boxes in a range, one after another."""
+    at = start
     while at + 8 <= end:
         size, kind = struct.unpack_from(">I4s", data, at)
         body = at + 8
@@ -38,8 +38,15 @@ def _boxes(data, start, end):
             size = end - at
         if size < body - at or at + size > end:
             break
-        found.setdefault(kind, []).append((at, body, at + size))
+        yield kind, at, body, at + size
         at += size
+
+
+def _boxes(data, start, end):
+    """{kind: [(start, body, end), ...]} of the boxes in a range."""
+    found = {}
+    for kind, *box in walk(data, start, end):
+        found.setdefault(kind, []).append(box)
     return found
 
 
@@ -106,21 +113,22 @@ def _aac_setup(entry):
     return esds[at:at + size]
 
 
-def _read_edit(data, track, movie, scale):
-    """(first tick, end tick) that plays; (0, None) without an edit list."""
-    if b"edts" not in track:
-        return 0, None
-    _start, body, _end = _only(_inside(data, track, b"edts"), b"elst")
-    version, count = data[body], struct.unpack_from(">I", data, body + 4)[0]
-    if version > 1 or count != 1:
-        raise _Doubt("several edits")
-    duration, first, rate = struct.unpack_from(">Qqi" if version else ">Iii", data, body + 8)
-    if first < 0 or rate != 65536:
-        raise _Doubt("a pause or another speed")
-    _start, body, _end = _only(movie, b"mvhd")
-    movie_scale, = struct.unpack_from(">I", data, body + (20 if data[body] == 1 else 12))
+def played_part(data, edit, movie, scale):
+    """(first tick, end tick, None) of the part of a track that plays. ``edit`` is its edit list and ``movie`` the box with
+    the clock of the movie, as (body, end), None for what the file lacks. An end of None is that of the track. A list
+    that says something else than one such part gives those of the whole track, and the reason."""
+    if edit is None:
+        return 0, None, None
+    at, clock = edit[0], movie and movie[0]
+    version, count = struct.unpack_from(">B3xI", data, at)
+    movie_scale = movie and struct.unpack_from(">I", data, clock + (20 if data[clock] == 1 else 12))[0]
+    if version > 1 or count != 1 or not movie_scale:
+        return 0, None, _Doubt("several edits")
+    duration, first, rate = struct.unpack_from(">Qqi" if version else ">Iii", data, at + 8)
+    if first < 0 or rate != 65536 or max(duration, first) >= 2 ** 53:
+        return 0, None, _Doubt("a pause or another speed")
     # A length of 0 is how a file written in one go says "to the end".
-    return first, first + duration * scale / movie_scale if duration else None
+    return first, first + duration * scale / movie_scale if duration else None, None
 
 
 def _inside_track(data, box):
@@ -134,8 +142,7 @@ def _inside_track(data, box):
 class _Track:
     """One track: its settings, and [offset, size, duration, shown later by, is a key frame] of every sample.
 
-    ``start`` and ``end`` are the ticks between which it plays. When its edit list says something else than
-    that, they are those of the whole track, and ``odd_edit`` is the reason why it cannot be joined.
+    ``start``, ``end`` and ``odd_edit`` are what played_part says, and ``has_edit``: does it have an edit list?
     """
 
     def __init__(self, data, box, movie):
@@ -150,11 +157,10 @@ class _Track:
         _start, _body, end = _only(track, b"tkhd")
         self.matrix = struct.unpack_from(">9i", data, end - 44)
         self.size = struct.unpack_from(">II", data, end - 8)
-        self.odd_edit = None
-        try:
-            self.start, self.end = _read_edit(data, track, movie, self.scale)
-        except _Doubt as doubt:
-            self.start, self.end, self.odd_edit = 0, None, doubt
+        lists = _inside(data, track, b"edts").get(b"elst") if b"edts" in track else None
+        self.has_edit = lists is not None
+        self.start, self.end, self.odd_edit = played_part(data, *(
+            boxes and boxes[0][1:] for boxes in (lists, movie.get(b"mvhd"))), self.scale)
         self.samples = self._read_samples(data, table)
 
     @staticmethod
@@ -246,16 +252,6 @@ def first_track(data, kind):
         return box and _Track(data, box, movie)
     except _UNREADABLE:
         return None
-
-
-def seconds_of(data):
-    """How long the pictures and the sound of an MP4 play, None when it does not say. Its edit list leaves out what an
-    encoder put in front of the sound."""
-    def played(track):
-        ticks = _length(track.samples)
-        return ((ticks if track.end is None else min(ticks, track.end)) - track.start) / track.scale
-    tracks = [track for track in (first_track(data, b"vide"), first_track(data, b"soun")) if track]
-    return max(map(played, tracks), default=None)
 
 
 # ---- joining ---------------------------------------------------------------------

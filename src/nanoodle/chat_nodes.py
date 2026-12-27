@@ -9,9 +9,11 @@ from .errors import NanoodleError
 from .fields import is_true, number_of
 from .graph import IMG_PORT_RE
 from .inline_images import inline_length, send_pictures, text_length
-from .media import MediaRef, as_url, check_inline_clip, clip_type, is_data_url, make_data_url, sound_format
+from .media import (MediaRef, as_url, check_inline_clip, clip_type, is_data_url, is_media_link, make_data_url,
+                    sound_format)
 from .model_settings import chat_settings
 from .models import FIXED_SAMPLING_MODELS
+from .reply import reply_text
 from .steps import as_dict, media_ports, model_of, prompt_of, text_field
 from .unset import js_trim
 
@@ -29,21 +31,23 @@ def inlined(engine, source, page=False):
     return make_data_url(data, mime)
 
 
-def _audio_part(url, fmt):
-    """Bare base64 and a format, never a link, which the model would read as garbage audio in a paid request."""
-    return {"type": "input_audio", "input_audio": {"data": url.partition(",")[2], "format": fmt}}
+def _audio_part(data, fmt):
+    return {"type": "input_audio", "input_audio": {"data": data, "format": fmt}}
 
 
 def _audio_input(engine, source):
+    """Bare base64 and a format, never a link, which the model would read as garbage audio in a paid request."""
     url = inlined(engine, source)
     check_inline_clip(url, "audio")
-    return _audio_part(url, sound_format(url))
+    return _audio_part(url.partition(",")[2], sound_format(url))
 
 
 def endpoint_audio(engine, source):
-    """The same part for a custom endpoint, whose limits only its owner knows."""
-    url = inlined(engine, source)
-    return _audio_part(url, sound_format(url) or "wav")
+    """The same part for a custom endpoint, whose limits only its owner knows. What is no file and no link goes as it is:
+    the server can know a sound by a name."""
+    is_file = is_media_link(as_url(source))
+    sound = inlined(engine, source) if is_file else source
+    return _audio_part(sound.partition(",")[2] if is_file else sound, sound_format(sound) or "wav")
 
 
 def _video_input(engine, source):
@@ -62,26 +66,15 @@ def _image_part(url):
     return {"type": "image_url", "image_url": {"url": url}}
 
 
-def _joined(value):
-    """Text given as text or as a list of texts or {"text"} parts; other parts are skipped.
-    None when it is neither."""
-    if isinstance(value, str):
-        return value
-    if not isinstance(value, list):
-        return None
-    parts = (part.get("text") if isinstance(part, dict) else part for part in value)
-    return "".join(part for part in parts if isinstance(part, str))
-
-
 def _reply(answer):
     """(the assistant's text, its reasoning or None). An empty reply is a result: it was billed and it is
     what was said."""
     choices = as_dict(answer).get("choices")
     message = as_dict(as_dict(choices[0]).get("message")) if isinstance(choices, list) and choices else {}
-    text = _joined(message.get("content"))
+    text = reply_text(message.get("content"))
     if text is None:
         raise NanoodleError("no text in response", code="empty-result")
-    return text, _joined(message.get("reasoning"))
+    return text, reply_text(message.get("reasoning"))
 
 
 def _chat(engine, node, on_cost, messages, temperature=0.8, reasoning_effort=None, model=None, heard=None,

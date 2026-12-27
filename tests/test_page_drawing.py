@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 from nanoodle import NanoodleError, RunError, Workflow
 from nanoodle.chromium import main_process, open_page, temp_in
+from nanoodle.drawing_turns import _LINE
 from nanoodle.engine import Engine
 from nanoodle.media import make_data_url
 from nanoodle.page_drawing import ASSETS, NO_WORDS, TOO_MANY_LETTERS, check_words, draw_texture
@@ -113,8 +114,8 @@ class ChecksBeforeTheRunTest(unittest.TestCase):
             wf = workflow(recipe_step("u", {**FIRST, "note": "x"}), {"id": "l", "type": "lettering", "fields": {}})
         self.assertEqual([spec.default for spec in wf.inputs], [FIRST, None])
         self.assertEqual([(s.field, s.kind) for s in wf.settings],
-                         [("font", "select"), ("finish", "select"), ("color", "color"), ("backing", "select"),
-                          ("backgroundColor", "color"), ("shape", "select")])
+                         [("font", "select"), ("finish", "select"), ("x", "number"), ("y", "number"),
+                          ("color", "color"), ("backing", "select"), ("backgroundColor", "color"), ("shape", "select")])
 
     def test_the_package_has_every_asset(self):
         root = Path(__file__).resolve().parents[1]
@@ -174,7 +175,7 @@ class EqualRecipesTest(unittest.TestCase):
                     raise NanoodleError("stopped")
 
             @contextlib.contextmanager
-            def chromium_opts(self, step):
+            def drawing_turn(self, step):
                 yield {"cancel_check": self.check_cancel, "deadline": None}
 
         def draw(*args, cancel_check, **limits):
@@ -205,6 +206,62 @@ class EqualRecipesTest(unittest.TestCase):
             waiting.join(10)
         self.assertEqual(answers, {"first": "stopped", "waiting": "picture"})
         self.assertEqual(drawn.call_count, 2)
+
+
+class TurnsTest(unittest.TestCase):
+    """Drawings take turns, also those of different runs."""
+
+    def setUp(self):
+        self.turns, self.go, self.ended = [], threading.Event(), []
+        change = patch("nanoodle.page_drawing._draw", side_effect=self.draw)
+        change.start()
+        self.addCleanup(change.stop)
+        change = patch("nanoodle.chromium.require_browser")
+        change.start()
+        self.addCleanup(change.stop)
+        self.addCleanup(self.go.set)
+
+    def draw(self, step, *_args, cancel_check, deadline):
+        self.turns.append(("start", step, time.monotonic() + 119 < deadline))
+        while not self.go.wait(0.02):
+            cancel_check()
+        self.turns.append(("end", step))
+        raise NanoodleError("no picture", code="media-failed")
+
+    def begin(self, name, node, **options):
+        """A run on a thread of its own, once the one before it waits or draws."""
+        def run():
+            with self.assertRaises(RunError) as caught:
+                workflow({"id": "a", "name": name, **node}).run(**options)
+            self.ended.append((name, caught.exception.code))
+        thread = threading.Thread(target=run)
+        thread.start()
+        until = time.monotonic() + 30
+        while len(_LINE) + len(self.ended) < self.begun + 1 and time.monotonic() < until:
+            time.sleep(0.01)
+        self.begun += 1
+        return thread
+
+    begun = 0
+
+    def test_in_the_order_in_which_they_were_asked_for_with_a_clock_only_for_the_one_that_draws(self):
+        code, cancel = {"type": "qr", "fields": {"text": "I", "look": "hedge"}}, threading.Event()
+        words = {"type": "lettering", "fields": {"text": "I"}}
+        runs = [self.begin("words", words), self.begin("stopped", code, cancel=cancel),
+                self.begin("late", {"type": "lettering", "fields": {"text": "I", "timeoutMs": 50}}),
+                self.begin("code", code), self.begin("texture", recipe_step("a", FIRST))]
+        cancel.set()
+        for run in runs[1:3]:
+            run.join(30)
+        self.assertEqual(sorted(self.ended), [("late", "timeout"), ("stopped", "cancelled")])
+        self.assertEqual(self.turns, [("start", "Lettering", True)])
+        self.go.set()
+        for run in runs:
+            run.join(30)
+        self.assertEqual(sorted(self.ended[2:]), [(name, "media-failed") for name in ("code", "texture", "words")])
+        self.assertEqual(self.turns, [turn for step in ("Lettering", "QR code", "Texture recipe")
+                                      for turn in (("start", step, True), ("end", step))])
+        self.assertEqual(_LINE, [])
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name == "posix", "sockets with a path")
@@ -280,6 +337,59 @@ class BrowserTest(unittest.TestCase):
                 except NanoodleError as error:
                     early = str(error)
                 self.assertEqual(early, message)
+
+    def test_words_in_the_middle_or_without_a_place_are_the_same_picture_to_the_byte(self):
+        plain, *others = (workflow({"id": "l", "type": "lettering", "fields": {"text": "I", **place}}).run()["l"].url
+                          for place in ({}, {"x": "", "y": None}, {"x": 50, "y": "50"}, {"x": 50, "y": 51}))
+        self.assertEqual([picture == plain for picture in others], [True, True, False])
+
+    def test_a_page_that_chromium_drops_because_a_network_came_or_went_is_opened_again(self):
+        from playwright.sync_api import Error, Page
+        goto, opened = Page.goto, []
+
+        def dropped_once(page, *args, **options):
+            opened.append(args)
+            if len(opened) == 1:
+                raise Error("Page.goto: net::ERR_NETWORK_CHANGED at " + args[0])
+            return goto(page, *args, **options)
+        with patch.object(Page, "goto", dropped_once), page() as again:
+            self.assertEqual(again.evaluate("1 + 1"), 2)
+        self.assertEqual(len(opened), 2)
+
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
+    def test_chromium_ends_by_itself_when_the_command_is_killed(self):
+        def started_by(pid):
+            found = [int(kid) for task in Path("/proc/%d/task" % pid).glob("*/children") for kid in task.read_text().split()]
+            return [*found, *(one for kid in found for one in started_by(kid))]
+
+        def runs(pid):
+            with contextlib.suppress(OSError):
+                return Path("/proc/%d/stat" % pid).read_text().rpartition(")")[2].split()[0] != "Z"
+
+        def program(pid):
+            with contextlib.suppress(OSError):
+                return Path("/proc/%d/cmdline" % pid).read_text()
+            return ""
+        with tempfile.TemporaryDirectory() as folder:
+            graph = Path(folder, "graph.json")
+            graph.write_text(json.dumps({"nodes": [{"id": "n", "type": "lettering", "fields": {"text": "Hi"}}], "links": []}))
+            command = subprocess.Popen(
+                [sys.executable, "-m", "nanoodle", "run", str(graph), "--json"], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, env={**os.environ, "TMPDIR": folder,
+                                                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
+            while not any("--remote-debugging-pipe" in program(pid) for pid in started_by(command.pid)):
+                self.assertIsNone(command.poll())
+                time.sleep(0.02)
+            programs = started_by(command.pid)
+            command.kill()
+            command.wait()
+            until = time.monotonic() + 20
+            while any(map(runs, programs)) and time.monotonic() < until:
+                time.sleep(0.02)
+            left = [pid for pid in programs if runs(pid)]
+            for pid in left:
+                os.kill(pid, signal.SIGKILL)
+        self.assertEqual(left, [])
 
     def test_draws_inside_an_asyncio_loop(self):
         async def main():

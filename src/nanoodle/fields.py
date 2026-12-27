@@ -30,6 +30,11 @@ def is_scalar(value):
     return value is None or isinstance(value, (str, bool, int, float))
 
 
+def is_filled(value):
+    """Is this a text, number or yes/no value that is not blank?"""
+    return is_scalar(value) and not is_blank(value)
+
+
 # What a yes/no setting understands, in the spelling the steps compare.
 BOOLEAN_WORDS = {**dict.fromkeys(("true", "1", "yes", "on"), "true"),
                  **dict.fromkeys(("false", "0", "no", "off"), "false")}

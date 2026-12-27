@@ -9,10 +9,11 @@ from .branches import is_answer, is_run_if
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
-from .graph import (MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node, outputs_of,
-                    own_name, topo_order, wired_frames_floor)
-from .steps import sound_ports
+from .graph import (EDIT_IMG_RE, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
+                    outputs_of, own_name, topo_order, wired_frames_floor)
+from .steps import as_dict, keyframe_ports, model_of, sound_ports
 from .unset import folded, js_string, js_trim
+from .video_reference import keyframe_field, shots_for_prompt, video_entry
 
 # What a custom endpoint can work with in place of a prompt, when a wire brings it.
 ENDPOINT_INPUTS = ("text", "image", "audio", "video")
@@ -93,10 +94,13 @@ INPUT_SPECS = {
 }
 
 # SETTING_SPECS (play.html 3234-3310) — per-node knobs that are not IO shape:
-# field, label, kind, default, options, and where needed {"min", "max", "open", "when"}.
+# field, label, kind, default, options, and where needed {"min", "max", "open", "when"}. ``always``: with a wire into this
+# port it counts whatever ``when`` says. ``only_set``: listed only when the workflow holds a value. ``unless_set``: not
+# listed when each of those fields holds one or is wired.
 _OPEN = {"open": True}
 _LAYER = {"when": ("layout", "layer")}
 _KEEP_SOUND = {"when": ("keepSound", True)}
+_BACKING = {"when": ("backing", "color")}
 _ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4"]
 _SIZES = ["1024x1024", "1024x1536", "1536x1024", "auto"]   # play.html SIZES verbatim
 _FONTS = ["rounded", "varsity", "slab", "serif", "script", "western", "blackletter", "retro"]
@@ -262,10 +266,13 @@ SETTING_SPECS = {
             ["bottom right", "bottom left", "top right", "top left", "center"])],
     "lettering": [("font", "Font", "select", "rounded", _FONTS),
                   ("finish", "Finish", "select", "patch", ["patch", "thread", "inlay"]),
+                  # The middle of the words. Out of range is moved into it, so there are no limits to refuse by. A
+                  # see-through picture is cut to its words.
+                  ("x", "Left to right (%)", "number", "50", None, {**_BACKING, "always": "background"}),
+                  ("y", "Top to bottom (%)", "number", "50", None, {**_BACKING, "always": "background"}),
                   ("color", "Letter color (when no material is wired)", "color", "#efe6d2", None),
                   ("backing", "Background (when none is wired)", "select", "color", ["color", "transparent"]),
-                  ("backgroundColor", "Background color (when no background is wired)", "color", "#27456b", None,
-                   {"when": ("backing", "color")}),
+                  ("backgroundColor", "Background color (when no background is wired)", "color", "#27456b", None, _BACKING),
                   ("shape", "Shape (when a background is wired)", "select", "square", ["background", "square"])],
     # People may write a finish as they read it, such as "Candy cane". Others are refused before the run (vlettering.py).
     "vlettering": [("finish", "Finish", "select", "patch",
@@ -273,10 +280,12 @@ SETTING_SPECS = {
                      "stardust", "aurora", "cloud", "snow", "koi", "petals", "train", "candycane", "swings", "tiles",
                      "chrome", "gold", "glitch"], _OPEN),
                    ("font", "Font", "select", "", _FONTS),
-                   ("place", "Place", "select", "middle", ["top", "middle", "bottom"]),
+                   ("place", "Place", "select", "middle", ["top", "middle", "bottom"], {"unless_set": ("y",)}),
                    ("ending", "At the end", "select", "leave", ["leave", "stay", "loop"]),
                    ("size", "Letter size", "select", "medium", ["large", "medium", "small"]),
                    ("start", "Start", "select", "arrive", ["arrive", "there"]),
+                   ("x", "Left to right (%)", "number", "50", None),
+                   ("y", "Top to bottom (%)", "number", None, None),     # takes over from the place
                    ("aspect", "Shape", "select", "", ["16:9", "9:16", "1:1", "4:5"]),
                    ("duration", "Length (s, when no video is wired)", "number", None, None),
                    ("color", "Letter color (cloth finishes, when no material is wired)", "color", "#efe6d2", None),
@@ -303,6 +312,16 @@ SETTING_SPECS = {
     "trimvideo": [("start", "Start (s)", "number", "0", None),
                   ("length", "Length (s)", "number", None, None),
                   ("size", "Size", "select", "send", ["send", "keep", "1920", "1280", "854", "640"])],
+    # An exact position takes over from the place. Out of range is moved into it, so there are no limits to refuse by.
+    "overlayvideo": [("place", "Place", "select", "bottom right",
+                      ["top left", "top", "top right", "left", "middle", "right", "bottom left", "bottom", "bottom right"],
+                      {"unless_set": ("x", "y")}),
+                     ("x", "Left to right (%)", "number", None, None, {"only_set": True}),
+                     ("y", "Top to bottom (%)", "number", None, None, {"only_set": True}),
+                     ("scale", "Size (%)", "number", "30", None),
+                     ("start", "Start (s)", "number", "0", None),
+                     ("ending", "When it ends", "select", "stay", ["stay", "loop", "leave"]),
+                     ("sound", "Sound", "select", "below", ["below", "top", "both"])],
     "trim": [("start", "Start (s)", "number", "0", None),
              ("length", "Length (s)", "number", "30", None)],
     "extractaudio": [("start", "Start (s)", "number", "0", None),
@@ -317,9 +336,19 @@ def _mix_settings(port):
             ("start" + n, "Start %s (s)" % (n or 1), "number", "0", None, {"when": ("mode", "together")})]
 
 
-def _field_default(node, field, spec_default):
+def _keyframe_setting(port):
+    """The time of a keyframe of a Video edit step."""
+    field, number = keyframe_field(port)
+    return field, "Keyframe %s at (s)" % number, "number", "0" if number == "1" else None, None
+
+
+def _is_set(node, field):
     v = node.fields.get(field)
-    return spec_default if v is None or js_string(v) == "" else v
+    return v is not None and js_string(v) != ""
+
+
+def _field_default(node, field, spec_default):
+    return node.fields[field] if _is_set(node, field) else spec_default
 
 
 # A renamed label that callers may still use as an input key.
@@ -376,8 +405,12 @@ def derive_inputs(graph, catalog=None, unlisted=None):
                                  options=opts, node_name=name))
             continue
         if node.type == "model3d":
-            _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed)
+            pictured = any(EDIT_IMG_RE.match(link.to_port) for link in wires.inbound(node.id))
+            _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed, pictured)
             continue
+        # A list of shots takes the place of the prompt at some models.
+        has_shots = node.type == "tvideo" and not fed("model") and fed("multi_prompt") and shots_for_prompt(
+            node.type, video_entry(catalog, model_of(node)), as_dict(node.fields.get("modelOpts")), ("multi_prompt",))
         for (field, label, kind, optional, spec_def) in INPUT_SPECS.get(node.type, []):
             if fed(field):
                 continue  # a wire feeds this field — hide the control
@@ -387,7 +420,7 @@ def derive_inputs(graph, catalog=None, unlisted=None):
             if node.type == "mupload":      # its public link stands in for the file
                 spec_def = js_trim(js_string(node.fields.get("url") or "")) or None
             out.append(InputSpec("", node.id, field, kind, label,
-                                 optional=optional or author_optional,
+                                 optional=optional or has_shots or author_optional,
                                  default=_field_default(node, field, spec_def), node_name=name))
     for spec in out:
         if spec.default is not None and is_scalar(spec.default):
@@ -398,10 +431,13 @@ def derive_inputs(graph, catalog=None, unlisted=None):
     return out
 
 
-def _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed):
+def _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, fed, wired_picture):
     """Image and/or prompt, from the model's modalities. Either one is enough
-    when the model accepts both; the runner says so if neither is present."""
+    when the model accepts both; the runner says so if neither is present.
+    ``wired_picture``: a wire brings a picture, whatever its port."""
     mods = model3d_input_mods(catalog, node.fields.get("model"))
+    wired = fed("model")        # a 3D file, or the name of a model that needs something else
+    pictured = wired_picture or js_trim(js_string(node.fields.get("image") or "")) != ""
     if mods["image"] and not fed("image"):
         # Without a catalog most models look as if they take both. The photo is then
         # accepted but not listed, so the step's name addresses the prompt.
@@ -410,13 +446,12 @@ def _append_model3d_inputs(out, unlisted, node, catalog, author_optional, name, 
         # the image is only a reference — never promote it to required.
         (out if listed else unlisted).append(
             InputSpec("", node.id, "image", "image", "Image",
-                      optional=author_optional or bool(mods["text"]) or bool(mods.get("mesh")),
+                      optional=bool(author_optional or mods["text"] or mods.get("mesh") or wired or wired_picture),
                       default=_field_default(node, "image", None), node_name=name))
     if mods["text"] and not fed("prompt"):
-        # Dual-modality models accept a prompt or an image. Both inputs stay
-        # optional here; the runner refuses a run that has neither.
+        # Dual-modality models accept a prompt or an image.
         out.append(InputSpec("", node.id, "prompt", "textarea", "Prompt",
-                             optional=author_optional or bool(mods["image"]),
+                             optional=bool(author_optional or (mods["image"] and pictured) or wired),
                              default=_field_default(node, "prompt", None), node_name=name))
 
 
@@ -560,6 +595,8 @@ def derive_settings(graph):
         name = own_name(node)
         locked = locked_node(node)
         rows = list(SETTING_SPECS.get(node.type, ()))
+        if node.type == "vedit":
+            rows += map(_keyframe_setting, keyframe_ports({link.to_port for link in wires.inbound(node.id)}))
         if node.type == "mixaudio":
             for port in sound_ports({link.to_port for link in wires.inbound(node.id)}):
                 rows += _mix_settings(port)
@@ -567,7 +604,13 @@ def derive_settings(graph):
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream
             limits = extra[0] if extra else {}
-            smin = limits.get("min")
+            others = limits.get("unless_set")
+            if (limits.get("only_set") and not _is_set(node, field)) or (
+                    others and all(_is_set(node, other) or wires.fed(node.id, other) for other in others)):
+                continue
+            smin, when = limits.get("min"), limits.get("when")
+            if when and "always" in limits and wires.fed(node.id, limits["always"]):
+                when = None
             if node.type == "vframes" and field == "frames":
                 # Shape-affecting: never offer a count below the highest wired frame.
                 smin = wired_frames_floor(wires, node.id)
@@ -578,7 +621,7 @@ def derive_settings(graph):
             out.append(SettingSpec("%s.%s" % (node.id, field), node.id, field, kind, label,
                                    default=_field_default(node, field, default),
                                    options=options, node_name=name, min=smin, max=limits.get("max"),
-                                   open=limits.get("open", False), locked=locked, when=limits.get("when")))
+                                   open=limits.get("open", False), locked=locked, when=when))
         if node.type == "image" and node.fields.get("model") == "custom-civitai":
             out.append(SettingSpec("%s.customCivitaiAir" % node.id, node.id, "customCivitaiAir",
                                    "text", "CivitAI model", default=node.fields.get("customCivitaiAir") or "",

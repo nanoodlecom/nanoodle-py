@@ -49,7 +49,7 @@ class Model3dRunTest(MockedTest):
         wf = self.wf_dict({"nodes": [
             {"id": "m", "type": "model3d", "fields": {"model": "both"}},
         ]}, catalog=catalog, **FAST)
-        self.assertTrue(all(s.optional for s in wf.inputs))
+        self.assertEqual({s.field: s.optional for s in wf.inputs}, {"prompt": False, "image": True})
         with self.assertRaises(NanoodleError) as ctx:
             wf.run()
         self.assertIn("Add a prompt or connect an image first.", str(ctx.exception))
@@ -284,7 +284,7 @@ class Model3dRiggingTest(MockedTest):
         ]}, catalog=self.CATALOG, **FAST)
         with self.assertRaises(NanoodleError) as ctx:
             wf.run()
-        self.assertIn("Connect a model first.", str(ctx.exception))
+        self.assertIn("Connect a 3D file first.", str(ctx.exception))
         self.assertEqual(self.mock.requests, [])
 
 

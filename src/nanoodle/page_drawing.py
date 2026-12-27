@@ -91,6 +91,7 @@ def draw_lettering(fields, pictures, *, fetcher, **limits):
     """The words in ``fields``, cut from the picture ``material`` and sewn on ``background`` when they are given. A PNG
     when backing is transparent and there is no background, else a JPEG."""
     given = {"text": fields["text"], "color": fields.get("color"), "backgroundColor": fields.get("backgroundColor"),
+             "x": fields.get("x"), "y": fields.get("y"),
              **{name: option(fields, name) for name in ("font", "finish", "backing", "shape")}}
     with work_folder() as temp:
         files = {}
@@ -122,7 +123,7 @@ def draw_qr(fields, pictures, *, fetcher, **limits):
 def draw_texture(engine, recipe):
     """The picture of a valid recipe. Equal recipes in a run are drawn once."""
     def drawn():
-        with work_folder() as temp, engine.chromium_opts("Texture recipe") as opts:
+        with work_folder() as temp, engine.drawing_turn("Texture recipe") as opts:
             return _draw("Texture recipe", "texture", recipe, {}, temp,
                          cancel_check=opts["cancel_check"], deadline=opts["deadline"])
     return engine.shared(engine.drawings, json_text(recipe), drawn)

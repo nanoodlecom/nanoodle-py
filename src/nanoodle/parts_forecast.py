@@ -7,11 +7,11 @@ import math
 from typing import NamedTuple
 
 from .errors import NanoodleError
-from .long_recording import check_count, goes_in_parts, kind_of, parts_of
-from .media import is_data_url, parse_data_url, sniff_mime
+from .long_recording import check_count, goes_in_parts, parts_of, sound_type
+from .media import is_data_url, parse_data_url
 from .paid_parts import MOST_PARTS
-from .planned_settings import UNKNOWN, sure_text
-from .sound_files import held_seconds
+from .planned_settings import UNKNOWN, brought_to, sure_text
+from .sound_length import held_seconds
 from .speech_parts import check_speech_texts, texts_to_speak
 from .steps import as_dict, model_of
 from .unset import is_unset, js_parse_float, js_string
@@ -30,13 +30,17 @@ class Requests(NamedTuple):
     most: int                   # when the provider cannot open the link
 
 
+def _known_text(node, wiring, port):
+    """The text that wires are sure to bring to this port, as brought_to says it."""
+    def text_of(link):
+        source = wiring.step(link.from_node)
+        return UNKNOWN if source is None else sure_text(source, link.from_port, source.fields, bool(wiring.into(source)))
+    return brought_to(port, wiring.wires(node), text_of)
+
+
 def spoken_texts(node, row, wiring):
     """The texts that a Speech step sends, each of them a request. [] when nobody knows the text yet."""
-    held = None
-    wire = wiring.wire(node, "prompt")
-    if wire:
-        source, port = wire
-        held = UNKNOWN if source is None else sure_text(source, port, source.fields, bool(wiring.into(source)))
+    held = _known_text(node, wiring, "prompt")
     # An empty optional input leaves the step's own text.
     text = node.fields.get("prompt") if held is None else "" if held is UNKNOWN else held
     return texts_to_speak(node, "" if text is None else js_string(text), {"audio": [row]})
@@ -60,7 +64,7 @@ def length_of(source, wiring):
         seconds = cut_length(cut.type, cut.fields.get("start"), cut.fields.get("length"),
                              math.inf if seconds is None else seconds)
         seconds = seconds if 0 < seconds < math.inf else None
-        known = known and not (wiring.feeds(cut, "start") or wiring.feeds(cut, "length"))
+        known = known and all(_known_text(cut, wiring, port) is not UNKNOWN for port in ("start", "length"))
     return Length(seconds, known)
 
 
@@ -93,7 +97,7 @@ def recording_parts(node, row, wiring):
             mime, data = parse_data_url(file)
         except NanoodleError:       # the run says what is wrong with it
             return Requests(*length, 1, 1)
-        return Requests(*length, count(mime if kind_of(mime) else sniff_mime(data), len(data)), 1)
+        return Requests(*length, count(sound_type(data, mime), len(data)), 1)
     is_link = js_string(file or "")[:6].lower() == "https:" and as_dict(
         as_dict(row).get("supported_parameters")).get("supports_remote_url") is not False
     return Requests(*length, 1, count("", math.inf) if is_link else 1)

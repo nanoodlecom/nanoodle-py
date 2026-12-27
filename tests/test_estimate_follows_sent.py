@@ -912,6 +912,8 @@ class EstimateFollowsSentTest(unittest.TestCase):
         cats = {"audio": [{"id": "a/flat", "supported_parameters": {}, "pricing": {"per_generation": 0.05}},
                           {"id": "a/ranged", "supported_parameters": {"min_duration": 5, "max_duration": 60},
                            "pricing": {"per_second": 0.01}},
+                          {"id": "a/scored", "supported_parameters": {"min_duration": 5, "max_duration": 60, "video_url": {}},
+                           "pricing": {"per_second": 0.01}},
                           {"id": "a/silent", "pricing": {"per_generation": 0.05}},
                           {"id": "a/clean", "pricing": {"per_second": 0.1}}],
                 "video": [{"id": "v/plain", "supported_parameters": {"parameters": {}}, "pricing": {"per_second": 0.1}},
@@ -940,6 +942,7 @@ class EstimateFollowsSentTest(unittest.TestCase):
                 (avatar, "audio", step("music", "a/flat")),                     # the model takes no length
                 (avatar, "audio", step("music", "a/ranged"), "duration"),       # a wire replaces it
                 (avatar, "audio", step("music", "a/ranged", extraJson='{"duration":60}')),
+                (avatar, "audio", step("music", "a/scored"), "video"),          # it ends with the video
                 (avatar, "audio", step("music", "a/unlisted")),
                 (avatar, "audio", step("music", "a/silent")),                   # nothing says whether it does
                 (edit, "video", step("tvideo", "v/plain")),                     # may be ignored

@@ -47,9 +47,9 @@ class PlanTest(unittest.TestCase):
 
     def test_what_is_too_large_to_send_says_which_step_helps(self):
         for kind, mime, helps in (("video", "video/mp4", "Trim video step"), ("audio", "audio/mpeg", "Trim audio step"),
-                                  ("model3d", "model/gltf-binary", "use a smaller file")):
+                                  ("model3d", "model/gltf-binary", "Use a smaller file")):
             spec = InputSpec("Clip", "x", kind, kind, "Clip")
-            with self.subTest(kind), self.assertRaisesRegex(NanoodleError, "too large to send .*" + helps):
+            with self.subTest(kind), self.assertRaisesRegex(NanoodleError, "too large to send.*" + helps):
                 input_value(spec, "data:%s;base64,%s" % (mime, "A" * int(MEDIA_INLINE_MAX)), True)
 
 

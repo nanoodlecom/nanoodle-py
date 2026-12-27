@@ -27,7 +27,7 @@ from .inline_images import fit_picture, model_pictures, tell_fitted
 from .local_media import browser_in_use, video_stills, work_folder
 from .media import as_url, is_data_url
 from .sealed_browser import PageError, SealedBrowser
-from .steps import model_of, text_field
+from .steps import model_of, port_media, text_field
 from .unset import js_string, js_trim
 
 _PAGE = Path(__file__).parent / "page_assets" / "makers" / "page.html"
@@ -128,11 +128,12 @@ class _Host(object):
 
     def __init__(self, engine, node, inp, on_cost):
         self.engine, self.node, self.on_cost = engine, node, on_cost
-        self.files = {port: as_url(value) for port, value in inp.items() if value}
+        # A port can bring several pictures.
+        self.files = {port: port_media(value) for port, value in inp.items() if value}
         saved = node.fields.get("game")
         # The game to change is wired in, or kept in the step: as a data URL, or as the text of a saved page.
         if node.type == "game" and "game" not in self.files and not is_blank(saved):
-            self.files["game"] = js_string(as_url(saved))
+            self.files["game"] = [js_string(as_url(saved))]
         model, rounds = model_of(node), number_of(node.fields.get("rounds"))
         self.job = {"type": node.type, "model": model, "prompt": js_trim(text_field(node, "prompt")), "rounds": rounds,
                     "effort": node.fields.get("reasoningEffort"), "sees": chat_model_can(engine.catalog, model, "vision"),
@@ -141,15 +142,18 @@ class _Host(object):
         self.step = "game" if node.type == "game" else NODE_TYPES[node.type]["title"]
 
     def file(self, port):
-        source, page = self.files[port], port == "game"
-        return [source if page and re.match(r"\s*<", source) else inlined(self.engine, source, page)]
+        page = port == "game"
+        return [source if page and re.match(r"\s*<", source) else inlined(self.engine, source, page)
+                for source in self.files[port]]
 
     def picture(self, port):
         what = "game picture" if self.node.type == "game" else "reference picture"
-        [(url, _what)] = model_pictures(self.engine, self.node, [(self.file(port)[0], what)])
-        url, before, after = fit_picture(url, check_cancel=self.engine.check_cancel, deadline=self.engine._deadline_now())
-        tell_fitted(self.engine, self.node, what, before, after)
-        return [url]
+        pictures = []
+        for url, _what in model_pictures(self.engine, self.node, [(url, what) for url in self.file(port)]):
+            url, before, after = fit_picture(url, check_cancel=self.engine.check_cancel, deadline=self.engine._deadline_now())
+            tell_fitted(self.engine, self.node, what, before, after)
+            pictures.append(url)
+        return pictures
 
     def stills(self, url):
         return video_stills(url, cancel_check=self.engine.check_cancel, deadline=self.engine._deadline_now())

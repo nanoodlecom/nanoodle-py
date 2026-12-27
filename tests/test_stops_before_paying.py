@@ -10,6 +10,7 @@ from nanoodle.missing_outputs import is_still_render
 from nanoodle.model3d_request import glb_setting
 from nanoodle.model_needs import check_needs, check_port_cap
 from nanoodle.open_options import check_each_option
+from nanoodle.picture_sets import Settled
 from tests._util import MockedTest
 
 FILE, LINK, OWN = "data:video/mp4;base64,AAAA", "https://cdn.example/v.mp4", "http://192.168.1.2/v.mp4"
@@ -26,8 +27,9 @@ def graph_of(steps, links):
 def link_at(steps, links, pending=(), port="video"):
     """What kind of link comes to this port of the step "n"."""
     graph, wires = graph_of({**steps, "n": ("cleanvoice",)}, links)
-    return sure_links(graph, list(graph.nodes), wires.inbound, lambda nid, field: (nid, field) in pending,
-                      lambda link: link == OWN, lambda node: node.type == "tts")("n", port)
+    settled = {nid: Settled(node, {field for owner, field in pending if owner == nid}) for nid, node in graph.nodes.items()}
+    return sure_links(list(graph.nodes), settled, wires.arriving, lambda link: link == OWN,
+                      lambda node: node.type == "tts", lambda link: True)("n", port)
 
 
 class SureLinksTest(unittest.TestCase):
@@ -45,7 +47,7 @@ class SureLinksTest(unittest.TestCase):
         self.assertEqual(link_at({"a": held}, ["a>n.video"]), "file")
         self.assertEqual(link_at({"a": linked}, ["a>n.video"]), "https")
         self.assertIsNone(link_at({"a": held}, ["a>n.video"], {("a", "video")}))
-        self.assertIsNone(link_at({"a": held, "b": linked}, ["a>n.video", "b>n.video"]))
+        self.assertEqual(link_at({"a": held, "b": linked}, ["a>n.video", "b>n.video"]), "https")    # the best of several
         self.assertEqual(link_at({"a": held, "b": ("combine",)}, ["a>n.video", "b>n.video"]), "file")
         # A Speech step joins the parts of a long text into a file.
         self.assertEqual(link_at({"a": ("tts",)}, ["a>n.video"]), "file")
@@ -53,11 +55,13 @@ class SureLinksTest(unittest.TestCase):
         # A paid step gets the file behind it.
         self.assertEqual(link_at({"a": ("vupload", {"video": OWN})}, ["a>n.video"]), "file")
 
-        def cut(source, start, pending=()):
-            return link_at({"a": source, "t": ("trimvideo", {"start": start})}, ["a>t.video", "t>n.video"], pending)
+        def cut(source, start, pending=(), wired=()):
+            return link_at({"a": source, "w": ("text",), "t": ("trimvideo", {"start": start})},
+                           ["a>t.video", "t>n.video", *wired], pending)
         self.assertIsNone(cut(linked, "0.009"))
         self.assertEqual(cut(linked, "0.01"), "file")
-        self.assertIsNone(cut(linked, "2", {("t", "start")}))
+        self.assertIsNone(cut(linked, "2", {("t", "start")}, ["w>t.start"]))
+        self.assertEqual(cut(linked, "2", (), ["w>t.start"]), "file")       # the text of the wire is known
         self.assertEqual(cut(held, ""), "file")
 
 

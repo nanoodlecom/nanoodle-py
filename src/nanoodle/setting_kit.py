@@ -9,6 +9,7 @@ from collections import namedtuple
 from .catalog import MODEL_KINDS, catalog_item, supported
 from .fields import number_of
 from .graph import Node
+from .image_options import row_options
 from .model_settings import (catalog_format, choices_of, image_lists, image_settings, range_of, range_values,
                              sample_rule, track_modes, video_settings, word_list)
 from .models import SOUND_EFFECT_RE, TEMPERATURE_LOCKED_RE
@@ -16,8 +17,8 @@ from .price_tables import video_lora_on
 from .source_shape import source_shape
 from .steps import as_dict, model_of
 from .unset import _JS_SPACE, js_number, js_string, js_truthy
-from .video_reference import Entry, show_when_ok, video_entry, video_job
-from .wired_model import row_options
+from .video_jobs import params_of, show_when_ok, video_job_row
+from .video_reference import Entry, video_entry, video_job
 
 # The sizes offered for a picture model that lists none. Such a model gets any other size as well.
 _PICTURE_SIZES = (("1024x1024", "square"), ("1024x1536", "portrait"), ("1536x1024", "landscape"), ("auto", "auto"))
@@ -28,12 +29,12 @@ _SOUND_TYPES = ("mp3", "opus", "aac", "flac", "wav", "pcm")
 _MOST_SAMPLES = 16
 
 # One setting. ``options`` are the choices as (value, label), None for a number from ``low`` to ``high``, where
-# ``whole`` is one without decimals and ``time`` a length. ``onoff`` is a switch. ``saved`` is what goes out for the
-# value in the fields.
-# ``match``: an edit can take the shape of its picture, "" or the choice that says so. ``free``: any text will do,
-# ``own(text)``: this one will. ``locked``: the model leaves no choice.
-Setting = namedtuple("Setting", "port label options low high time whole onoff saved match free own locked",
-                     defaults=(None, None, None, False, False, False, None, None, False, None, False))
+# ``whole`` is one without decimals, ``time`` a length, and with ``percent`` "30%" is the number 30. ``numeric``: the
+# choices are numbers. ``onoff`` is a switch. ``saved`` is what goes out for the value in the fields. ``match``: an edit
+# can take the shape of its picture, "" or the choice that says so. ``free``: any text will do, ``own(text)``: this one
+# will. ``locked``: the model leaves no choice.
+Setting = namedtuple("Setting", "port label options low high time whole onoff saved match free own locked percent numeric",
+                     defaults=(None, None, None, False, False, False, None, None, False, None, False, False, False))
 
 
 def _list(values):
@@ -48,25 +49,7 @@ def _is_one_word(text):
     return not re.search("[%s]" % re.escape(_JS_SPACE), text)
 
 
-def _picture_params(row):
-    """The options that a picture model declares, in the form of a video entry."""
-    params = {}
-    for key, option in row_options(row).items():
-        param = {"label": (key[0].upper() + key[1:]).replace("_", " "), "default": option.get("default"),
-                 "hidden": option.get("hidden")}
-        if "only" in option:
-            param["showWhen"] = dict([option["only"]])
-        if option.get("values"):
-            param.update(type="select", options=[{"value": value} for value in option["values"]])
-        elif option.get("min") is not None:
-            param.update(type="integer" if option["int"] else "number", min=option["min"], max=option["max"])
-        elif option.get("onoff"):
-            param["type"] = "boolean"
-        params[key] = param
-    return params
-
-
-def _picture_settings(node, row, _entry):
+def _picture_settings(node, row):
     params = as_dict(supported(row))
     sizes, shapes = image_lists(node, params)
     send = image_settings(node, row, as_dict(node.fields.get("modelOpts")))[0]
@@ -97,8 +80,9 @@ def _clip_length(param, size):
     return {"options": options} if options else {"low": limits[0], "high": limits[1]}
 
 
-def _clip_settings(node, row, entry):
-    params, send, out = entry.params, video_settings(node, row)[0], []
+def _clip_settings(node, listed):
+    row = video_job_row(node.type, listed, as_dict(node.fields.get("modelOpts")))
+    params, send, out = params_of(row), video_settings(node, row)[0], []
 
     def add(port, key, options=None, **takes):
         out.append(Setting(port, port, options, saved=send.get(key), **takes))
@@ -204,7 +188,12 @@ def _chat_settings(model, row):
 
 
 _PIECE = [Setting("start", "start (sec)", low=0, time=True), Setting("length", "length (sec)", low=0, time=True)]
+_SPOT = [Setting("x", "Left to right (%)", low=0, high=100, percent=True),
+         Setting("y", "Top to bottom (%)", low=0, high=100, percent=True)]
+_PLACED = [Setting("scale", "Size (%)", low=1, high=400, percent=True), *_SPOT, Setting("start", "Start (s)", low=0, time=True)]
 _SIDES = [Setting("width", "width (px)", low=1, whole=True), Setting("height", "height (px)", low=1, whole=True)]
+# Of the steps without a model. The others cut a piece.
+_LOCAL = {"resize": _SIDES, "overlayvideo": _PLACED, "lettering": _SPOT, "vlettering": _SPOT}
 
 
 class SettingKit(object):
@@ -219,7 +208,7 @@ class SettingKit(object):
             job = video_job(node.type, self.entry, {})
             self.job_key = job and job.key
         elif self._kind == "image":
-            self.entry = Entry(None, None, _picture_params(row), {}, as_dict(row.get("pricing")), (), "", False, False)
+            self.entry = Entry(None, None, row_options(row), {}, as_dict(row.get("pricing")), (), "", False, False)
 
     def _with(self, fields):
         return Node(self._node.id, self._node.type, fields)
@@ -227,13 +216,13 @@ class SettingKit(object):
     def settings(self, fields):
         """The plain ones that the model has beside these ``fields``. One can change which choices another has."""
         if not self._kind:
-            return _SIDES if self._node.type == "resize" else _PIECE
+            return _LOCAL.get(self._node.type, _PIECE)
         if self._kind == "chat":
             return _chat_settings(model_of(self._node), self._row)
         if self._kind == "audio":
             return _sound_settings(self._with(fields), self._row, self._catalog)
         read = _clip_settings if self._kind == "video" else _picture_settings
-        return read(self._with(fields), self._row, self.entry)
+        return read(self._with(fields), self._row)
 
     def applies(self, show_when, fields):
         """Are the other choices such that an option with this showWhen counts?"""

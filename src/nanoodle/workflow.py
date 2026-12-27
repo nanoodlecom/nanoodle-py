@@ -30,7 +30,7 @@ from .endpoint import endpoint_out_port   # noqa: F401
 from .errors import GatedOutputError, RunError, UnsupportedNodeError   # noqa: F401
 from .graph import (NODE_TYPES, display_name, locked_node, topo_order, wire_issue,   # noqa: F401
                     wired_frames_floor)
-from .input_wires import competing_input_issues, unconditional_competing_input_issues   # noqa: F401
+from .input_wires import competing_input_issues   # noqa: F401
 from .iodef import resolve_input_key, resolve_setting_key   # noqa: F401
 from .media import MEDIA_INLINE_MAX, MediaRef, make_data_url   # noqa: F401
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt   # noqa: F401
@@ -212,14 +212,14 @@ class Workflow(object):
                   "inputs": self._normalize_inputs(inputs), "settings": settings, "base_url": engine.base_url}
         plan = plan_run(self._copy_graph(), catalog=catalog, **values)
         check_access(plan.graph, bool(self._api_key) or self._payment is not None, self._api_key, engine.base_url)
-        check_programs(plan.steps, catalog)
+        check_programs(plan.steps, catalog, deadline, cancel)
         check_films(plan.steps, deadline, cancel)
         if plan.missing:
             engine.set_run_deadline(deadline, limit)
             catalog = with_model_lists(engine, catalog, plan.missing, cancel)
             if not engine.cancelled():      # else the run ends before its first step
                 plan = plan_run(self._copy_graph(), catalog=catalog, is_last=True, **values)
-                check_programs(plan.steps, catalog)
+                check_programs(plan.steps, catalog, deadline, cancel)
         check_sounds(plan.steps, catalog, deadline, cancel)
         return GraphRun(plan.graph, plan.order, plan.wires, self._make_engine, catalog=catalog,
                         prompt_caps=self._prompt_caps, parts=self._parts, asked_lists=plan.missing,

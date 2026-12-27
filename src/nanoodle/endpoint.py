@@ -15,6 +15,7 @@ import re
 from .errors import NanoodleError
 from .fields import indented_json, is_blank
 from .media import MediaRef, b64_image_mime, is_data_url, is_page_type, make_data_url, media_type, sniff_mime
+from .reply import first_link, reply_text
 from .steps import api_message, as_dict, first_text
 from .transport import same_origin
 from .unset import _JS_SPACE, js_string, js_trim
@@ -327,11 +328,10 @@ def _parse_chat(j, _media):
     choices = as_dict(j).get("choices")
     first = choices[0] if isinstance(choices, list) and choices else None
     txt = as_dict(as_dict(first).get("message")).get("content")
-    if isinstance(txt, list):
-        return {"text": "".join(first_text(as_dict(p).get("text")) or "" for p in txt)}
     if txt is None:
         raise _unusable("no text in response — return " + _shape_hint("chat"))
-    return {"text": js_string(txt)}
+    text = reply_text(txt)
+    return {"text": js_string(txt) if text is None else text}
 
 
 def _parse_image(j, media):
@@ -339,7 +339,7 @@ def _parse_image(j, media):
     urls = []
     for d in map(as_dict, items if isinstance(items, list) else ()):
         b64 = first_text(d.get("b64_json"))
-        url = "data:%s;base64,%s" % (b64_image_mime(b64), b64) if b64 else first_text(d.get("url"))
+        url = "data:%s;base64,%s" % (b64_image_mime(b64), b64) if b64 else first_link(d.get("url"))
         if url:
             urls.append(url)
     if not urls:
@@ -355,7 +355,7 @@ def _parse_video(j, media):
     video = out.get("video")
     if isinstance(video, list) and video:
         video = video[0]
-    url = first_text(j.get("url"), j.get("videoUrl"), as_dict(video).get("url"), out.get("url"), data.get("url"))
+    url = first_link(j.get("url"), j.get("videoUrl"), as_dict(video).get("url"), out.get("url"), data.get("url"))
     if not url:
         raise _unusable('no video url in response — return { "url" } or NanoGPT { output: { video: { url } } }')
     return {"video": media(url)}
@@ -364,7 +364,7 @@ def _parse_video(j, media):
 def _parse_audio_json(j, media):
     j = as_dict(j)
     data = as_dict(j.get("data"))
-    url = first_text(j.get("url"), j.get("audioUrl"), data.get("url"), data.get("audioUrl"))
+    url = first_link(j.get("url"), j.get("audioUrl"), data.get("url"), data.get("audioUrl"))
     if not url:
         raise _unusable('no audio url in response — return { "url" } or a binary audio body')
     return {"audio": media(url)}
