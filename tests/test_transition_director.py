@@ -1,0 +1,173 @@
+"""Directing transitions through the Python API with only a loopback provider."""
+
+import json
+import unittest
+
+from nanoodle import NanoodleError, RunError, Workflow
+from tests.harness import MockNanoGPT, chat_response
+
+
+def step(name, kind, **fields):
+    if kind == "motiondirector":
+        fields = {"prompt": "Change the motion", "model": "test-chat", **fields}
+    return {"id": name, "type": kind, "fields": fields}
+
+
+def through(source, target, port="plan", output="text"):
+    return {"nodes": [source, target], "links": [
+        {"from": {"node": source["id"], "port": output}, "to": {"node": target["id"], "port": port}}]}
+
+
+SCATTER = '''--- a/motion.json
++++ b/motion.json
+@@ -2 +2 @@
+-  "scatter": 83,
++  "scatter": 34.5,'''
+DIRECTION = '''--- a/motion.json
++++ b/motion.json
+@@ -3 +3 @@
+-  "direction": "right",
++  "direction": "up",'''
+
+
+class TransitionInterfaceTest(unittest.TestCase):
+    def test_text_plans_and_default_target(self):
+        data = {"nodes": [step("d", "motiondirector"), step("p", "particlemorph", plan={"scatter": 74}),
+                          step("i", "inktransition", plan={"direction": "center"})]}
+        wf = Workflow.from_dict(data)
+        settings = {s.key: s for s in wf.settings}
+        self.assertEqual(settings["d.target"].default, "animate2d")
+        self.assertEqual(settings["d.target"].options, ["animate2d", "particlemorph", "inktransition"])
+        self.assertEqual(settings["p.plan"].default, '{"scatter":74}')
+        self.assertEqual(settings["i.plan"].default, '{"direction":"center"}')
+        self.assertEqual(settings["p.scatter"].default, "83")
+        self.assertEqual(settings["i.direction"].default, "right")
+        self.assertEqual(data["nodes"][1]["fields"]["plan"], {"scatter": 74})
+        self.assertEqual([item["type"] for item in wf.estimate().items], ["motiondirector"])
+
+    def test_an_optional_second_upload_still_leaves_an_end_word(self):
+        for optional in (False, True):
+            data = through(step("pic", "upload", optional=optional), step("p", "particlemorph"), "image2", "image")
+            settings = {s.key for s in Workflow.from_dict(data).settings}
+            self.assertEqual("p.word" in settings, optional)
+        data = through(step("title", "text", text="LIFE"), step("p", "particlemorph"), "word")
+        self.assertNotIn("p.word", [s.key for s in Workflow.from_dict(data).settings])
+
+    def test_a_missing_picture_source_does_not_hide_the_end_word_on_inspect(self):
+        data = through(step("pic", "upload"), step("p", "particlemorph"), "image2", "image")
+        del data["nodes"][0]
+        wf = Workflow.from_dict(data)
+        self.assertIn("p.word", [s.key for s in wf.settings])
+        with self.assertRaises(NanoodleError) as caught:
+            wf.run()
+        self.assertEqual(caught.exception.code, "missing-wire-node")
+
+    def test_the_second_picture_and_wired_settings_have_distinct_types(self):
+        for kind in ("particlemorph", "inktransition"):
+            with self.subTest(kind=kind):
+                film = step("film", kind)
+                text = step("words", "text", text="{}")
+                image = step("art", "upload")
+                for data, expected in [(through(text, film, "image2"), "Connect a picture"),
+                                       (through(image, film, "plan", "image"), "Connect a text output")]:
+                    wf = Workflow.from_dict(data)
+                    with self.assertRaisesRegex(NanoodleError, expected) as caught:
+                        wf.run()
+                    self.assertEqual(caught.exception.code, "invalid-target-port")
+
+
+class TransitionDirectorTest(unittest.TestCase):
+    def setUp(self):
+        self.server = MockNanoGPT().start()
+        self.addCleanup(self.server.stop)
+
+    def workflow(self, data, *answers):
+        self.server.script("POST", "/api/v1/chat/completions", [chat_response(a, cost_usd=.03) for a in answers])
+        return Workflow.from_dict(data, api_key="test-key", base_url=self.server.base_url)
+
+    def test_overrides_choose_the_brief_and_chain_matching_directors(self):
+        a = step("a", "motiondirector", model="models/gemini-demo", plan={"seed": 91})
+        b = step("b", "motiondirector", target="particlemorph", plan="stale")
+        second = SCATTER.replace("83", "34.5").replace('+  "scatter": 34.5', '+  "scatter": 67')
+        wf = self.workflow(through(a, b), SCATTER, second)
+        result = wf.run(settings={"a.target": " PARTICLEMORPH "})
+        first, last = (r.json["messages"] for r in self.server.requests)
+        self.assertIn("Particle morph. scatter", first[0]["content"])
+        self.assertNotIn("Ink transition", first[0]["content"])
+        self.assertTrue(first[1]["content"].startswith(first[0]["content"] + "\n"))
+        self.assertTrue(last[1]["content"].endswith(result.nodes["a"].out["text"]))
+        plan = {"scatter": 67, "duration": 8, "playback": "loop", "hold": 10, "seed": 91}
+        self.assertEqual(result.nodes["b"].out, {"text": json.dumps(plan, indent=2)})
+        self.assertAlmostEqual(result.cost_usd, .06)
+
+    def test_the_ink_plan_uses_only_the_directors_motion_fields(self):
+        node = step("d", "motiondirector", target="INKTRANSITION", plan={"duration": 3.5},
+                    word="private text", fit="contain", image="private picture", seed=99)
+        result = self.workflow({"nodes": [node]}, DIRECTION).run()
+        request, = self.server.requests
+        self.assertIn("Ink transition. detail", request.json["messages"][0]["content"])
+        self.assertNotIn("private", str(request.json))
+        self.assertNotIn("fit", request.json["messages"][1]["content"])
+        plan = {"detail": 74, "direction": "up", "duration": 3.5, "playback": "loop", "hold": 6, "seed": 42}
+        self.assertEqual(result.nodes["d"].out, {"text": json.dumps(plan, indent=2)})
+
+    def test_target_errors_precede_every_request(self):
+        source = step("d", "motiondirector", target="inktransition")
+        for kind, port, code in [
+                ("motiondirector", "plan", "invalid-setting"),
+                ("particlemorph", "plan", "invalid-setting"),
+                ("animate2d", "plan", "invalid-setting"),
+                ("particlemorph", "word", "invalid-input"),
+                ("particles", "effect", "invalid-input"),
+                ("animate2d", "layout", "invalid-input"),
+                ("animate2d", "clip", "invalid-input"),
+                ("motiondirector", "target", "unsupported-target-port")]:
+            with self.subTest(kind=kind, port=port):
+                wf = self.workflow(through(source, step("b", kind), port), DIRECTION)
+                with self.assertRaises(NanoodleError) as caught:
+                    wf.run()
+                self.assertNotIsInstance(caught.exception, RunError)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(self.server.requests, [])
+
+    def test_a_late_plan_does_not_hide_an_invalid_target(self):
+        data = through(step("s", "llm", model="test-chat", prompt="plan"),
+                       step("d", "motiondirector", target="ink"))
+        with self.assertRaisesRegex(NanoodleError, "Choose Animate 2D") as caught:
+            self.workflow(data, "{}").run()
+        self.assertEqual(caught.exception.code, "invalid-setting")
+        self.assertEqual(self.server.requests, [])
+
+    def test_a_mismatched_plan_is_reported_before_the_destination_target(self):
+        data = through(step("a", "motiondirector"), step("b", "motiondirector", target="ink"))
+        with self.assertRaisesRegex(NanoodleError, "matching animation") as caught:
+            self.workflow(data, SCATTER).run()
+        self.assertEqual(caught.exception.code, "invalid-setting")
+        self.assertEqual(self.server.requests, [])
+
+    def test_target_mismatch_after_an_uncertain_source_is_checked_on_delivery(self):
+        data = through(step("a", "motiondirector", target="particlemorph", onError="skip"),
+                       step("b", "motiondirector", target="inktransition"))
+        with self.assertRaises(RunError) as failure:
+            self.workflow(data, SCATTER).run()
+        nodes = failure.exception.result.nodes
+        self.assertEqual(nodes["a"].status, "done")
+        self.assertEqual(nodes["b"].code, "invalid-setting")
+        self.assertIn("matching animation", nodes["b"].error)
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_a_bad_edit_is_billed_once_and_never_repaired(self):
+        for answer, message in [(SCATTER.replace("34.5", "151"), "Set scatter"),
+                                (SCATTER.replace("34.5", '"5"'), "Set scatter"),
+                                (SCATTER.replace("34.5", "83"), "did not change"),
+                                (SCATTER.replace("34.5", '1, "scatter": 7'), "repeated")]:
+            with self.subTest(message=message):
+                self.server.reset()
+                wf = self.workflow({"nodes": [step("d", "motiondirector", target="particlemorph")]}, answer)
+                with self.assertRaises(RunError) as failure:
+                    wf.run()
+                d = failure.exception.result.nodes["d"]
+                self.assertEqual(d.code, "empty-result")
+                self.assertIn(message, d.error)
+                self.assertEqual(d.cost_usd, .03)
+                self.assertEqual(len(self.server.requests), 1)

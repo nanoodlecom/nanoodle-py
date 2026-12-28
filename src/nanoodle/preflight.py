@@ -30,6 +30,7 @@ from .media import MEDIA_INLINE_MAX, as_url, is_data_url, is_media_link, is_svg_
 from .missing_outputs import check_still_render, is_still_render
 from .model3d_request import is_mesh_link, move_views, needs_model3d_entry, wired_meshes
 from .models import SVG_MODELS
+from .motion_director import check_motion_targets
 from .own_links import LINKED_SOUND_STEPS, check_written_link
 from .picture_lists import takes_list
 from .picture_sets import Settled, check_pictures_planned, counts_pictures, list_asked_for, planned_list
@@ -521,6 +522,7 @@ def check_steps(planner, steps):
                    if node.type in ("mask", "qr") else None)
         with blamed(node):
             step = planner.step(node)
+            check_motion_targets(step.node, graph, wires.inbound(node.id), planner.certain)
             check_step(step.node, step.ports, step.later, planner.catalog, step.media, step.blank, step.lists, picture,
                        "text" in step.taken, step.spoken, planner.link_to(node), planner.meshes_to(node),
                        sources=partial(sources_of, graph, wires.inbound(node.id)))

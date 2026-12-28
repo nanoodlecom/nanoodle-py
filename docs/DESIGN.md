@@ -165,7 +165,7 @@ Every file in `src/nanoodle/`, by task:
 | `render3d.py`, `mesh_file.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D. The second one tells the kinds of 3D files apart |
 | `chromium.py` | Finds Chromium, and opens one of our pages in it, for Render 3D and the two rows below |
 | `page_drawing.py`, `drawing_turns.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules [one at a time](SPEC-engine.md#local-media), and SVG as pixels |
-| `vlettering.py`, `motion.py`, `page_film.py` | Video lettering, Particle backdrop and Animate 2D pass frames between the same browser and ffmpeg |
+| `vlettering.py`, `motion.py`, `page_film.py` | Video lettering, Particle backdrop, Animate 2D, Particle morph and Ink transition stream frames from Chromium to ffmpeg |
 | `motion_plan.py`, `motion_director.py`, `motion_diff.py` | Validate a [motion plan](SPEC-motion-diff.md), make one chat request and apply the reply in memory |
 | `makers.py`, `saved_drawing.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the script inside a picture of Draw 2D, the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
 | `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
@@ -187,12 +187,18 @@ These steps are a loop: a chat model writes a page, Chromium plays it, the model
 
 ## Motion director
 
-Motion director shares the [plan format](SPEC-motion-diff.md#the-plan) with Animate 2D.
-Preflight rejects invalid plans and files in text fields before a request. The normal
+Motion director shares its [plan format](SPEC-motion-diff.md#the-plan) with the
+animation named in `target`. `motion_plan.py` reads Animate 2D paths. `motion.py`
+reads [transition plans](SPEC-motion-diff.md#transition-plans) for Particle morph
+and Ink transition, preserving the line order of `motion.json`. A partial plan
+on a film step leaves its other controls in effect. A director supplies every
+plan value, so a saved control underneath that wire can be ignored.
+
+Preflight rejects mismatched targets, invalid plans and files in text fields before a request. The normal
 chat path accounts for the cost even when the step cannot use the answer.
 `motion_diff.py` applies only edits to `motion.json`, entirely in memory. The director
 checks every setting and rejects a missing, repeated or invalid key, or a plan
-that did not change. It makes no repair requests. The two local film steps use the
+that did not change. It makes no repair requests. The four local film steps use the
 packaged editor modules in Chromium. The director itself needs no browser.
 
 ## Money and keys in the code

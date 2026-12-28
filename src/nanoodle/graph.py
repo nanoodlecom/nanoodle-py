@@ -106,6 +106,8 @@ NODE_TYPES = {
     "motiondirector": {"title": "Motion director", "outputs": [("text", "text")], "network": True},
     "particles":  {"title": "Particle backdrop", "outputs": [("video", "video")], "static": ["background"]},
     "animate2d":  {"title": "Animate 2D",       "outputs": [("video", "video")], "static": ["image", "background"]},
+    "particlemorph": {"title": "Particle morph", "outputs": [("video", "video")], "static": ["image", "image2"]},
+    "inktransition": {"title": "Ink transition", "outputs": [("video", "video")], "static": ["image", "image2"]},
     "image":      {"title": "Image",            "outputs": [("image", "image")],
                    "extra_source_ports": ("images",), "network": True},
     "edit":       {"title": "Edit",             "outputs": [("image", "image")],
@@ -195,7 +197,9 @@ NODE_TYPES = {
 
 # The steps in which a chat model writes a program. They run two browsers as well.
 MAKER_TYPES = ("game", "draw2d", "build3d")
-MOTION_FILMS = ("particles", "animate2d")
+TRANSITION_FILMS = ("particlemorph", "inktransition")
+DIRECTOR_TARGETS = ("animate2d", *TRANSITION_FILMS)
+MOTION_FILMS = ("particles", *DIRECTOR_TARGETS)
 MOTION_STEPS = (*MOTION_FILMS, "motiondirector")
 
 # Field overrides consumed by the SDK runners. Keep their wireability independent
@@ -207,6 +211,7 @@ _VIDEO_FIELDS = ("model", "prompt", "size", "resolution", "aspect", "duration", 
 _AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
 _MAKER_FIELDS = ("model", "prompt", "rounds", "reasoningEffort")
 _PARTICLE_FIELDS = ("effect", "density", "cycles", "seed", "aspect", "duration")
+_TRANSITION_FIELDS = ("playback", "hold", "duration", "aspect", "seed", "plan")
 _WIRE_FIELDS = {
     "text": ("text",),
     "upload": ("image", "optional"),
@@ -223,6 +228,8 @@ _WIRE_FIELDS = {
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "particles": _PARTICLE_FIELDS,
     "animate2d": (*_PARTICLE_FIELDS, "path", "backdrop", "color", "plan", "layout", "clip"),
+    "particlemorph": ("mode", "word", "scatter", "backdrop", "color", *_TRANSITION_FIELDS),
+    "inktransition": ("direction", "detail", "fit", "color", *_TRANSITION_FIELDS),
     "motiondirector": ("model", "prompt", "plan"),
     "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
     "edit": (*_IMAGE_FIELDS, "variations"),
@@ -455,7 +462,7 @@ def _wrong_motion_wire(source, target, link):
             kind = "text"
         elif re.fullmatch(r"images|layers|picture[1-9][0-9]?|frame[1-9][0-9]*", port):
             kind = "image"
-    if link.to_port in ("image", "background"):
+    if link.to_port in ("image", "image2", "background"):
         if kind != "image":
             return "Connect a picture to this animation input."
     elif kind != "text":
@@ -478,7 +485,8 @@ def wire_problem(graph, link):
     if source.type in NODE_TYPES and not _is_source_port(source, link.from_port):
         return "invalid-source-port", (f'Node "{src}" has no output port "{link.from_port or "(missing)"}". '
                                        f'Reconnect its wire to node "{dst}".')
-    if target.type in NODE_TYPES and (port == "onError" or (target.type == "decide" and port == "branch")):
+    if target.type in NODE_TYPES and (port == "onError" or (target.type == "decide" and port == "branch")
+                                      or (target.type == "motiondirector" and port == "target")):
         return "unsupported-target-port", (
             f'{wire} uses unsupported target port "{port}" — it has to be fixed in the graph and cannot come from a wire')
     if target.type in NODE_TYPES and not is_input_port(target, port) and not is_field_target(target, port) and not (
@@ -632,7 +640,7 @@ def materialize(data, warnings=None):
         if fields is not None and not isinstance(fields, dict):
             raise invalid("has invalid fields (expected an object)")
         fields = dict(fields or {})
-        if ntype == "motiondirector" and isinstance(fields.get("plan"), dict):
+        if ntype in ("motiondirector", *TRANSITION_FILMS) and isinstance(fields.get("plan"), dict):
             fields["plan"] = json_text(fields["plan"])
         if raw.get("type") == "decide-branch":
             fields["branch"] = True

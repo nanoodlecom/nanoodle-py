@@ -1,4 +1,4 @@
-"""Particle backdrop and Animate 2D. Check the settings before a run without opening a browser.
+"""Particle backdrop, Animate 2D, Particle morph and Ink transition. Check settings without opening a browser.
 The packaged editor modules (page_assets/motion/) draw the frames, as they do on the website.
 """
 import math
@@ -11,10 +11,18 @@ from .graph import NODE_TYPES
 from .local_media import _data_url_from_file, h264_args, work_folder
 from .motion_plan import SCENES, read_json, read_plan
 from .page_film import PageFilm, pictures_for
+from .prompt_caps import utf16_len
 from .unset import js_keys, js_number, js_string, js_trim, js_truthy
 
 # Each scene also accepts the name on its card.
 _LABELS = ("fireflies", "silk current", "star trails", "aurora lake", "cherry blossoms", "spiral galaxy", "neon rain")
+_DURATION = "Set the animation length from 1 to 30 seconds."
+_SEED = "Set the pattern seed to a whole number from 0 to 9999."
+# These are also the lines, in order, of motion.json that a director can edit.
+_TRANSITIONS = {
+    "particlemorph": {"scatter": 83, "duration": 8, "playback": "loop", "hold": 10, "seed": 1},
+    "inktransition": {"detail": 74, "direction": "right", "duration": 8, "playback": "loop", "hold": 6, "seed": 42},
+}
 
 
 def _particles(fields, standalone, planned, effect):
@@ -31,7 +39,7 @@ def _particles(fields, standalone, planned, effect):
     if fields.get("density") not in (None, "", "light", "medium", "dense"):
         raise NanoodleError("Choose light, medium or dense for the particles.", code="invalid-setting")
     for key, low, high, message in (
-            ("seed", 0, 9999, "Set the pattern seed to a whole number from 0 to 9999."),
+            ("seed", 0, 9999, _SEED),
             ("cycles", 1, 4, "Choose 1 to 4 whole particle loops.")):
         value = fields.get(key)
         if value not in (None, ""):
@@ -47,7 +55,7 @@ def _movie(fields):
     if js_truthy(aspect) and aspect not in ("16:9", "9:16", "1:1"):
         raise NanoodleError("Choose a landscape, portrait or square frame.", code="invalid-setting")
     if duration not in (None, "") and not 1 <= js_number(duration) <= 30:
-        raise NanoodleError("Set the animation length from 1 to 30 seconds.", code="invalid-setting")
+        raise NanoodleError(_DURATION, code="invalid-setting")
     if js_truthy(backdrop) and backdrop not in ("auto", "sea", "solid"):
         raise NanoodleError("Choose Auto, Sea or Solid for the background.", code="invalid-setting")
     if js_truthy(color) and not re.fullmatch("#[a-fA-F0-9]{6}", js_string(color)):
@@ -56,6 +64,80 @@ def _movie(fields):
 
 def _whole(value, low, high):
     return type(value) in (int, float) and low <= value <= high and int(value) == value
+
+
+def read_transition_plan(ntype, value=None, fields=None, *, code="invalid-setting"):
+    """Fill a partial plan from the step's controls, then the editor defaults. Only controls accept numeric text."""
+    if not isinstance(ntype, str) or ntype not in _TRANSITIONS:
+        raise NanoodleError("Choose Animate 2D, Particle morph or Ink transition.", code=code)
+    defaults = _TRANSITIONS[ntype]
+    if value is None:
+        value = {}
+    elif isinstance(value, str):
+        text = js_trim(value)
+        value = read_json(text, "The motion plan", code=code) if text else {}
+    if not isinstance(value, dict) or value.keys() - defaults.keys():
+        message = ("Use scatter, duration, playback, hold or seed for Particle morph." if ntype == "particlemorph"
+                   else "Use detail, direction, duration, playback, hold or seed for Ink transition.")
+        raise NanoodleError(message, code=code)
+
+    plan = defaults.copy()
+    for name, default in defaults.items():
+        if name in value:
+            plan[name] = value[name]
+        elif fields and (v := fields.get(name)) not in (None, ""):
+            plan[name] = js_number(v) if isinstance(default, int) and isinstance(v, str) and js_trim(v) else v
+
+    def in_range(key, low, high):
+        return type(plan[key]) in (int, float) and low <= plan[key] <= high
+
+    if not in_range("duration", 1, 30):
+        raise NanoodleError(_DURATION, code=code)
+    if plan["playback"] not in ("loop", "once"):
+        raise NanoodleError("Choose one way or a return loop.", code=code)
+    if not in_range("hold", 0, 40):
+        raise NanoodleError("Set the hold at each end from 0 to 40 percent.", code=code)
+    if not _whole(plan["seed"], 0, 9999):
+        raise NanoodleError(_SEED, code=code)
+    if ntype == "particlemorph":
+        if not in_range("scatter", 0, 150):
+            raise NanoodleError("Set scatter from 0 to 150 percent.", code=code)
+    else:
+        if not in_range("detail", 0, 150):
+            raise NanoodleError("Set edge detail from 0 to 150 percent.", code=code)
+        if plan["direction"] not in ("right", "left", "up", "down", "center"):
+            raise NanoodleError("Choose an ink direction or spread from the center.", code=code)
+    return plan
+
+
+def _transition(ntype, fields, *, known, has, sources):
+    # A director supplies every motion setting. Another wire can carry a partial plan, leaving controls in use.
+    writers = () if known("plan") else sources("plan")
+    complete = writers and all(kind == "motiondirector" for _, _, kind in writers)
+    plan = read_transition_plan(ntype, fields.get("plan"), None if complete else fields)
+    _movie({"aspect": fields.get("aspect"), "color": fields.get("color"), "duration": plan["duration"]})
+    if ntype == "inktransition":
+        fit = fields.get("fit")
+        if js_truthy(fit) and fit not in ("cover", "contain"):
+            raise NanoodleError("Choose Fill frame or Fit picture.", code="invalid-setting")
+        return
+
+    mode = fields.get("mode")
+    if not js_truthy(mode):
+        mode = "morph"
+    if mode not in ("morph", "scatter", "gather"):
+        raise NanoodleError("Choose Morph, Scatter or Gather.", code="invalid-setting")
+    if has("image2"):
+        if mode != "morph":
+            raise NanoodleError("Only Morph uses an end image. Choose Morph or disconnect that picture.",
+                                code="invalid-setting")
+    elif known("mode") and mode == "morph" and (word := fields.get("word")) is not None:
+        if (not isinstance(word, str) or utf16_len(word) > 256 or len(js_trim(word)) > 64
+                or re.search(r"[\r\n]", js_trim(word))):
+            raise NanoodleError("Use one line of up to 64 characters for the end word.", code="invalid-setting")
+    backdrop = fields.get("backdrop")
+    if js_truthy(backdrop) and backdrop not in ("night", "solid"):
+        raise NanoodleError("Choose Night sky or Solid.", code="invalid-setting")
 
 
 def _text(value):
@@ -94,6 +176,8 @@ def _layout(value, name):
 def check_motion(ntype, fields, *, known, has, sources):
     """Check just the fields known so far. A plan or effect on its way may still switch on particles."""
     f = {key: value for key, value in fields.items() if known(key)}
+    if ntype in _TRANSITIONS:
+        return _transition(ntype, f, known=known, has=has, sources=sources)
     standalone = ntype == "particles"
     planned = "fireflies"
     if not standalone and known("plan"):
@@ -122,7 +206,8 @@ def draw_motion(engine, node, inp, on_cost):
     with engine.drawing_limit(step) as alive, work_folder() as folder:
         h264_args(cancel_check=engine.check_cancel)
         files = {}
-        pictures = pictures_for(folder, files, inp, ("image", "background"), engine.local_fetcher())
+        ports = ("image", "image2") if node.type in _TRANSITIONS else ("image", "background")
+        pictures = pictures_for(folder, files, inp, ports, engine.local_fetcher())
         film = PageFilm(folder, alive)
         film.draw(step, "motion", {"type": node.type, "fields": node.fields, **pictures}, files,
                   percent=partial(engine.note_percent, node), **engine.program_limits())

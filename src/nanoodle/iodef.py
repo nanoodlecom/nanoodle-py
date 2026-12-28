@@ -9,8 +9,8 @@ from .branches import is_answer, is_run_if
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
-from .graph import (EDIT_IMG_RE, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
-                    outputs_of, own_name, topo_order, wired_frames_floor)
+from .graph import (DIRECTOR_TARGETS, EDIT_IMG_RE, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count,
+                    locked_node, optional_node, outputs_of, own_name, topo_order, wired_frames_floor)
 from .motion_plan import SCENES
 from .steps import as_dict, keyframe_ports, model_of, sound_ports
 from .unset import folded, js_string, js_trim
@@ -120,6 +120,17 @@ _MOTION_SHAPE = ("aspect", "Shape", "select", "16:9", _ASPECTS[:3])
 _SCENE_SETTINGS = [("density", "Density", "select", "medium", ["light", "medium", "dense"]),
                    ("cycles", "Particle loops", "number", "1", None, {"min": 1, "max": 4}),
                    ("seed", "Pattern seed", "number", "1", None, {"min": 0, "max": 9999})]
+
+
+def _transition_settings(hold, seed):
+    return [("playback", "Playback", "select", "loop", ["loop", "once"]),
+            ("hold", "Hold each end (%)", "number", hold, None, {"min": 0, "max": 40}),
+            ("duration", "Length (s)", "number", "8", None, {"min": 1, "max": 30}),
+            _MOTION_SHAPE,
+            ("seed", "Pattern seed", "number", seed, None, {"min": 0, "max": 9999}),
+            ("plan", "Motion plan", "textarea", None, None)]
+
+
 SETTING_SPECS = {
     "llm": [("model", "Model", "model", None, None),
             ("temperature", "Temperature", "number", "0.8", None),
@@ -133,7 +144,19 @@ SETTING_SPECS = {
     "draw2d": _CRAFT,
     "build3d": _CRAFT,
     "motiondirector": [("model", "Model", "model", None, None),
+                       ("target", "Animation", "select", "animate2d", list(DIRECTOR_TARGETS)),
                        ("plan", "Starting plan", "textarea", None, None)],
+    "particlemorph": [("mode", "Action", "select", "morph", ["morph", "scatter", "gather"]),
+                      ("word", "End word", "text", "BLOOM", None, {"when": ("mode", "morph")}),
+                      ("scatter", "Scatter (%)", "number", "83", None, {"min": 0, "max": 150}),
+                      ("backdrop", "Background", "select", "night", ["night", "solid"]),
+                      ("color", "Background color", "color", "#101522", None, {"when": ("backdrop", "solid")}),
+                      *_transition_settings("10", "1")],
+    "inktransition": [("direction", "Ink direction", "select", "right", ["right", "left", "up", "down", "center"]),
+                      ("detail", "Edge detail (%)", "number", "74", None, {"min": 0, "max": 150}),
+                      ("fit", "Picture fit", "select", "cover", ["cover", "contain"]),
+                      ("color", "Background color", "color", "#0a1320", None),
+                      *_transition_settings("6", "42")],
     "particles": [("effect", "Particles", "select", "fireflies", list(SCENES), _OPEN),
                   *_SCENE_SETTINGS, _MOTION_SHAPE, _MOTION_LENGTH],
     "animate2d": [("path", "Path", "select", "drift", ["drift", "orbit", "figure8", "bounce", "still"],
@@ -606,6 +629,16 @@ def derive_outputs(graph):
     return out
 
 
+def _fixed_end_picture(graph, links):
+    """A Particle morph can end on a word if an optional picture input is left blank."""
+    for link in links:
+        if link.to_port == "image2":
+            source = graph.node(link.from_node)
+            if source and not (source.type == "upload" and optional_node(source)):
+                return True
+    return False
+
+
 def derive_settings(graph):
     out = []
     wires = WireIndex(graph.links)
@@ -621,6 +654,8 @@ def derive_settings(graph):
         for (field, label, kind, default, options, *extra) in rows:
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream
+            if node.type == "particlemorph" and field == "word" and _fixed_end_picture(graph, wires.inbound(node.id)):
+                continue
             limits = extra[0] if extra else {}
             others = limits.get("unless_set")
             if (limits.get("only_set") and not _is_set(node, field)) or (

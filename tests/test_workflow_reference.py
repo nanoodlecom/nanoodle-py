@@ -118,7 +118,8 @@ class WorkflowReference(unittest.TestCase):
                 # The first and a later wire of a numbered family such as ref1…
                 for port in [name[:-1], name[:-2] + "3"] if name.endswith("…") else [name]:
                     source = ("file", port) if port == "document" else ("source", "text")
-                    if kind in ("particles", "animate2d") and port in ("image", "background"):
+                    if kind in ("particles", "animate2d", "particlemorph", "inktransition") and port in (
+                            "image", "background", "image2"):
                         self.assertIn("Connect a picture", wire_issue(graph, Link("l0", *source, "step", port)))
                         source = ("picture", "image")
                     self.assertIsNone(wire_issue(graph, Link("l1", *source, "step", port)), (kind, port))

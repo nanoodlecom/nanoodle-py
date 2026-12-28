@@ -26,6 +26,7 @@ from .iodef import derive_outputs
 from .media import as_url
 from .missing_outputs import check_missing_files, check_still_render
 from .model3d_request import is_mesh_link, move_views, wired_meshes
+from .motion_director import check_motion_targets
 from .picture_sets import picture_out
 from .planned_settings import stored_settings
 from .prompt_caps import learn_prompt_cap, with_fitted_prompt
@@ -620,6 +621,7 @@ class GraphRun(object):
         with engine.step_limit(step.deadline, step.limit_ms and _node_timeout(step)):
             engine.check_cancel()
             node, not_sent = self._ready(step.node, step.links)
+            check_motion_targets(node, self.graph, step.links)
             fitted, trimmed = with_fitted_prompt(node, node.fields, catalog=self.catalog, learned=self.prompt_caps)
             node = Node(node.id, node.type, fitted, node.name)
             engine.check_cancel()

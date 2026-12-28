@@ -209,7 +209,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 | runs | node types |
 |---|---|
 | local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
-| local media† | resize, particles, animate2d, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
+| local media† | resize, particles, animate2d, particlemorph, inktransition, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
 | NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, motiondirector |
 
 Python also runs **depthshift**, a local step that makes a video out of a picture and
@@ -218,8 +218,9 @@ its depth map with FFmpeg.
 
 - † **FFmpeg:** these steps need `ffmpeg` and `ffprobe` on your `PATH`. Without them only `resize`,
   trimming of PCM WAV and joining of matching MP4 files with `dedup: false` work.
-- **Chromium:** `render3d`, `lettering`, `vlettering`, `particles`, `animate2d`, most looks of `qr`, the steps
-  marked ¶ and every step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
+- **Chromium:** `render3d`, `lettering`, `vlettering`, `particles`, `animate2d`,
+  `particlemorph`, `inktransition`, most looks of `qr`, the steps marked ¶ and
+  every step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
 - **composite, mask:** `composite` puts several pictures into one. `mask` makes a black and white
   picture for `inpaint` out of a cutout or by brightness.
 - **compare:** answers yes or no without a model: is the number in a text high enough, or is a
@@ -334,9 +335,35 @@ nanoodle-py run swim.json --out ./swim
   wires, from `sheet` to `image` and from `layout` to `layout`. Set `clip` to pick a row.
 - For the moving lights alone, use `particles`. Both steps also take a picture at `background`.
 - For a custom path, give `animate2d` a [motion plan](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-motion-diff.md#the-plan)
-  at `plan` or wire the `text` output of `motiondirector` there. **Motion director uses one paid
-  chat request.** It sends your description with the starting plan and applies the edit locally.
-  An edit that fails validation still costs that request. It never asks for a repair.
+  at `plan`.
+
+### Change one picture into another
+
+Save this as `morph.json` and run `nanoodle-py run morph.json --out ./morph`.
+The particles form the word SPRING. The film uses built-in art and runs offline.
+
+```json
+{
+  "nodes": [
+    { "id": "film", "type": "particlemorph",
+      "fields": { "word": "SPRING", "scatter": 95, "duration": 3, "playback": "once" } }
+  ],
+  "links": []
+}
+```
+
+Wire a starting picture to `image`. To end on another picture instead of a
+word, wire it to `image2`. Use `mode` `scatter` or `gather` with just the first
+picture. For a wash of ink between pictures, use `inktransition` and set
+`direction` to `left`, `right`, `up`, `down` or `center`. Both transitions
+make silent MP4s at 24 fps. Set `playback` to `loop` to return to the start.
+
+To edit the movement with **Motion director**, set its `target` to
+`animate2d` (the default), `particlemorph` or `inktransition`. Wire its
+`text` output to `plan` on the matching step. Motion director uses **one
+paid chat request**. It sends your description with the starting plan and
+applies the edit locally. An edit that fails validation still costs that
+request. It never asks for a repair.
 
 ### Render a 3D model locally
 
