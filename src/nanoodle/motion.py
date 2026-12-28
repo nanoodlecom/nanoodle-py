@@ -6,7 +6,7 @@ import re
 from functools import partial
 
 from .errors import NanoodleError
-from .fields import is_blank, json_text, number_of
+from .fields import json_text, number_of
 from .graph import NODE_TYPES
 from .local_media import _data_url_from_file, h264_args, work_folder
 from .motion_plan import INVALID_TARGET, SCENES, read_json, read_plan
@@ -110,10 +110,14 @@ def read_transition_plan(ntype, value=None, fields=None, *, code="invalid-settin
     return plan
 
 
-def _transition(ntype, fields, *, known, has, sources):
-    # A director supplies every motion setting. Another wire can carry a partial plan, leaving controls in use.
+def _director_supplies_plan(known, sources):
+    """Only directors are certain to replace all the motion controls when the plan arrives."""
     writers = () if known("plan") else sources("plan")
-    complete = writers and all(kind == "motiondirector" for _, _, kind in writers)
+    return bool(writers) and all(kind == "motiondirector" for _, _, kind in writers)
+
+
+def _transition(ntype, fields, *, known, has, sources):
+    complete = _director_supplies_plan(known, sources)
     plan = read_transition_plan(ntype, fields.get("plan"), None if complete else fields)
     _movie({"aspect": fields.get("aspect"), "color": fields.get("color"), "duration": plan["duration"]})
     if ntype == "inktransition":
@@ -131,6 +135,9 @@ def _transition(ntype, fields, *, known, has, sources):
         if mode != "morph":
             raise NanoodleError("Only Morph uses an end image. Choose Morph or disconnect that picture.",
                                 code="invalid-setting")
+        fit = fields.get("fit")
+        if js_truthy(fit) and fit not in ("auto", "original"):
+            raise NanoodleError("Choose Auto-fit both or Original.", code="invalid-setting")
     elif known("mode") and mode == "morph" and (word := fields.get("word")) is not None:
         if (not isinstance(word, str) or utf16_len(word) > 256 or len(js_trim(word)) > 64
                 or re.search(r"[\r\n]", js_trim(word))):
@@ -180,9 +187,10 @@ def check_motion(ntype, fields, *, known, has, sources):
         return _transition(ntype, f, known=known, has=has, sources=sources)
     standalone = ntype == "particles"
     planned = "fireflies"
-    if not standalone and known("plan"):
-        plan = f.get("plan")
-        planned = read_plan(f.get("path") if is_blank(plan) else plan)["effect"]
+    if not standalone and not _director_supplies_plan(known, sources):
+        plan = read_plan(f.get("plan"), f, path_pending=not known("path"))
+        if known("plan"):
+            planned = plan["effect"]
     _particles(f, standalone, planned, f.get("effect") if known("effect") else "fireflies")
     _movie(f)
     if standalone:

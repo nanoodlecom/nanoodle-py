@@ -52,6 +52,18 @@ class TransitionPlanTest(unittest.TestCase):
         with self.assertRaisesRegex(NanoodleError, "Fill frame"):
             check("inktransition", {**fields, "fit": "wrong"}, later=("plan",), writers=("motiondirector",))
 
+    def test_picture_fit_is_used_only_if_an_end_picture_arrives(self):
+        for fit in (None, "", "auto", "original"):
+            check("particlemorph", {"fit": fit}, end=True)
+        for fit in ("cover", "contain", "AUTO", ["auto"]):
+            with self.subTest(fit=fit):
+                check("particlemorph", {"fit": fit})
+                check("particlemorph", {"fit": fit}, end=True, later=("fit",))
+                with self.assertRaisesRegex(NanoodleError, "Choose Auto-fit both or Original"):
+                    check("particlemorph", {"fit": fit}, end=True)
+        with self.assertRaisesRegex(NanoodleError, "Only Morph uses"):
+            check("particlemorph", {"fit": "bad", "mode": "scatter"}, end=True)
+
     def test_only_a_morph_without_an_end_image_needs_a_word(self):
         check("particlemorph", {"word": "\n" + "🌼" * 64 + "\r"})
         for word in ("🌼" * 65, "a" + " " * 256, "A\nB", True):

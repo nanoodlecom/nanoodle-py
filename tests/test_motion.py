@@ -10,7 +10,9 @@ import unittest
 from nanoodle import NanoodleError, Workflow
 from nanoodle.chromium import open_page
 from nanoodle.motion import check_motion
+from nanoodle.motion_plan import read_plan
 from nanoodle.page_drawing import ASSETS
+from tests.harness import MockNanoGPT
 
 _LAYOUT = {"cell": [32, 32], "clips": {"run": {"row": 0, "frames": 2, "seconds": 0.5}}}
 
@@ -21,6 +23,62 @@ def check(fields, *, kind="animate2d", later=(), image=True, wires=None):
 
 
 class CheckMotionTest(unittest.TestCase):
+    def test_partial_plans_override_only_the_fields_they_name(self):
+        fields = {"path": " Orbit ", "size": "39", "travel": "12.5", "cycles": "4", "effect": "rain"}
+        base = {**read_plan("orbit"), "size": 39, "travel": 12.5}
+        self.assertEqual(read_plan("  ", fields), base)
+        self.assertEqual(read_plan(" Bounce ", fields), {**base, "path": "bounce"})
+        for plan in ({"size": 65}, '{"size":65}', '```json\n{"size":65}\n```'):
+            with self.subTest(plan=plan):
+                self.assertEqual(read_plan(plan, {**fields, "size": -1}), {**base, "size": 65})
+        self.assertEqual(read_plan({"travel": 0}, fields), {**base, "travel": 0})
+        self.assertEqual(read_plan({}, {"size": "", "travel": "0x10", "path": " "}),
+                         {**read_plan(), "travel": 16})
+        for name, value in (("size", 0), ("travel", " "), ("size", True), ("travel", 46), ("size", 101),
+                            ("path", "climb")):
+            with self.subTest(name=name, value=value), self.assertRaises(NanoodleError):
+                read_plan({}, {name: value})
+        with self.assertRaisesRegex(NanoodleError, "Set size"):
+            read_plan({"size": "65"}, fields)
+
+    def test_a_generated_plan_has_to_allow_for_partial_results(self):
+        fields = {"size": -1, "travel": "broken", "plan": "stale"}
+        director = ("director", "text", "motiondirector")
+        text = ("answer", "text", "llm")
+        check(fields, later=("plan",), wires={"plan": [director]})
+        check(fields, later=("plan", "size", "travel"), wires={"plan": [text]})
+        for writers in ([text], [director, text]):
+            with self.subTest(writers=writers), self.assertRaisesRegex(NanoodleError, "Set size"):
+                check(fields, later=("plan",), wires={"plan": writers})
+
+    def test_a_path_wire_can_still_choose_custom_but_the_points_must_work(self):
+        points = [[0, 20, 70], [50, 40, 90]]
+        check({"plan": {"points": points}}, later=("path",))
+        with self.assertRaisesRegex(NanoodleError, "2 to 16"):
+            check({"plan": {"points": points[:1]}}, later=("path",))
+        with self.assertRaisesRegex(NanoodleError, "Only a custom path"):
+            check({"plan": {"path": "orbit", "points": points}}, later=("path",))
+
+    def test_bad_fallback_controls_refuse_the_graph_before_a_paid_step(self):
+        with MockNanoGPT() as mock:
+            for source, port, fields, message in (
+                    ("llm", "plan", {"size": 0}, "Set size"),
+                    ("text", "plan", {"size": -1, "travel": 46}, "Set travel"),
+                    ("text", "size", {"size": 42}, "Set size"),
+                    ("choice", "travel", {}, "Set travel")):
+                text = '{"size":65}' if port == "plan" else "too far"
+                paid = {"id": "llm", "type": "llm", "fields": {"model": "chat", "prompt": "Move"}}
+                film = {"id": "film", "type": "animate2d", "fields": fields}
+                nodes = [paid, film]
+                if source != "llm":
+                    nodes.append({"id": source, "type": source, "fields": {"text": text, "options": text}})
+                link = {"from": {"node": source, "port": "text"}, "to": {"node": "film", "port": port}}
+                wf = Workflow.from_dict({"nodes": nodes, "links": [link]}, api_key="test-key", base_url=mock.base_url)
+                with self.subTest(port=port, source=source), self.assertRaisesRegex(NanoodleError, message) as caught:
+                    wf.run()
+                self.assertEqual((caught.exception.code, caught.exception.node_id), ("invalid-setting", "film"))
+                self.assertEqual(mock.requests, [])
+
     def test_unknown_wires_replace_the_saved_value(self):
         check({"plan": "bad", "effect": "snow", "layout": "{", "clip": "run"}, later=("plan", "effect", "layout"))
         check({"plan": " ", "path": "bad"}, later=("path",))
@@ -72,7 +130,7 @@ class MotionPageTest(unittest.TestCase):
                   " Orbit ", "custom", "{", "[]", '{"effect":"rain"}', {"path": "still", "x": 101}, _LAYOUT, "run"]
         rng, cases = random.Random(7), []
         for kind in ("particles", "animate2d"):
-            names = settings if kind == "particles" else [*settings, "path", "plan", "layout", "clip"]
+            names = settings if kind == "particles" else [*settings, "path", "size", "travel", "plan", "layout", "clip"]
             cases.extend((kind, {key: value}) for key in names for value in values)
             cases.extend((kind, {rng.choice(names): rng.choice(values) for _ in range(3)}) for _ in range(300))
         with tempfile.TemporaryDirectory() as folder, open_page(

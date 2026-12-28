@@ -334,6 +334,9 @@ nanoodle-py run swim.json --out ./swim
 - To move your own picture, wire it to `image`. A sprite sheet from `draw2d` needs two
   wires, from `sheet` to `image` and from `layout` to `layout`. Set `clip` to pick a row.
 - For the moving lights alone, use `particles`. Both steps also take a picture at `background`.
+- Set `size` from 1 to 100 percent of the shorter side of the frame. Set `travel` from
+  0 to 45 percent of each axis. The defaults are 42 and 18. A partial plan such as
+  `{"size":65}` keeps the step's `path` and `travel`. Motion director supplies all three.
 - For a custom path, give `animate2d` a [motion plan](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-motion-diff.md#the-plan)
   at `plan`.
 
@@ -353,8 +356,10 @@ The particles form the word SPRING. The film uses built-in art and runs offline.
 ```
 
 Wire a starting picture to `image`. To end on another picture instead of a
-word, wire it to `image2`. Use `mode` `scatter` or `gather` with just the first
-picture. For a wash of ink between pictures, use `inktransition` and set
+word, wire it to `image2`. Set `fit` to `auto` to center the visible subjects and
+trim transparent margins. The default, `original`, preserves the padding in both
+pictures. Use `mode` `scatter` or `gather` with just the first picture.
+For a wash of ink between pictures, use `inktransition` and set
 `direction` to `left`, `right`, `up`, `down` or `center`. Both transitions
 make silent MP4s at 24 fps. Set `playback` to `loop` to return to the start.
 

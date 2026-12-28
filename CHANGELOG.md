@@ -12,10 +12,12 @@
   It applies the reply in memory and validates the result. If the reply cannot be used,
   the step reports `empty-result` with its cost and makes no further requests.
 - **Animate 2D** (`animate2d`) moves a cutout or a Draw 2D sprite sheet along a path.
-  Set a path directly or wire in the plan from Motion director.
+  Set `path`, `size` and `travel` directly. A partial plan replaces just the controls
+  it names. A plan from Motion director replaces all three.
 - **Particle backdrop** (`particles`) renders a loop of moving lights.
 - **Particle morph** (`particlemorph`) turns a picture into particles that form a
-  word or another picture. **Ink transition** (`inktransition`) reveals a second
+  word or another picture. Use `fit` set to `auto` to center both visible subjects,
+  or keep `original` for existing artwork. **Ink transition** (`inktransition`) reveals a second
   picture along a spreading ink edge. Both accept a partial plan on `plan`.
   All four local film steps use the editor's drawing code, Chromium and FFmpeg
   to make silent MP4s.

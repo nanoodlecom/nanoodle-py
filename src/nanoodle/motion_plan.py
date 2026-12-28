@@ -7,11 +7,13 @@ from .errors import NanoodleError
 from .fields import indented_json
 from .graph import DIRECTOR_TARGETS
 from .prompt_caps import utf16_len
-from .unset import js_trim
+from .unset import js_number, js_trim
 
 SCENES = ("fireflies", "current", "stars", "aurora", "petals", "galaxy", "rain")
 INVALID_TARGET = "Choose Animate 2D, Particle morph or Ink transition."
-_PATHS = ("drift", "orbit", "figure8", "bounce", "still", "custom")
+PATH_CHOICES = ("drift", "orbit", "figure8", "bounce", "still")
+PLAN_CONTROLS = ("path", "size", "travel")
+_PATHS = (*PATH_CHOICES, "custom")
 # Keep the keys in the order of the lines in motion.json. A model edits that file by line.
 _DEFAULTS = {"path": "drift", "x": 50, "y": 50, "size": 42, "travel": 18, "tilt": 0, "cycles": 1, "trail": 0,
              "effect": "none", "points": []}
@@ -62,8 +64,8 @@ def _valid_points(points):
     return True
 
 
-def read_plan(value=None, *, code="invalid-setting"):
-    """Read a path name or a partial plan, filling defaults. Never run anything from it."""
+def read_plan(value=None, fields=None, *, code="invalid-setting", path_pending=False):
+    """Fill gaps in a plan from the Animate 2D controls, then from the editor defaults."""
     def refuse(message):
         raise NanoodleError(message, code=code)
 
@@ -82,6 +84,20 @@ def read_plan(value=None, *, code="invalid-setting"):
     if not isinstance(value, dict) or value.keys() - _DEFAULTS.keys():
         refuse("Use a motion plan with path, x, y, size, travel, tilt, cycles, trail, effect or points.")
     plan = {**_DEFAULTS, "points": [], **value}
+    # Only the card's controls accept numeric text. Its cycles and effect belong to the particle layer.
+    for key in PLAN_CONTROLS:
+        if key in value or not fields or (control := fields.get(key)) in (None, ""):
+            continue
+        if isinstance(control, str):
+            raw = js_trim(control)
+            if key == "path":
+                control = raw.lower() or _DEFAULTS[key]
+            elif raw:
+                control = js_number(raw)
+        plan[key] = control
+    # During preflight a wire may still choose "custom". Check the points now and the delivered path later.
+    if path_pending and "path" not in value and isinstance(plan["points"], list) and plan["points"]:
+        plan["path"] = "custom"
     if plan["path"] not in _PATHS:
         refuse("Choose drift, orbit, figure8, bounce, still or custom.")
     if plan["effect"] not in ("none", *SCENES):

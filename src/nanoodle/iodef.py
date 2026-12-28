@@ -11,7 +11,7 @@ from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
 from .graph import (DIRECTOR_TARGETS, EDIT_IMG_RE, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count,
                     locked_node, optional_node, outputs_of, own_name, topo_order, wired_frames_floor)
-from .motion_plan import SCENES
+from .motion_plan import PATH_CHOICES, PLAN_CONTROLS, SCENES
 from .steps import as_dict, keyframe_ports, model_of, sound_ports
 from .unset import folded, js_string, js_trim
 from .video_reference import keyframe_field, shots_for_prompt, video_entry
@@ -98,7 +98,7 @@ INPUT_SPECS = {
 # SETTING_SPECS (play.html 3234-3310) — per-node knobs that are not IO shape:
 # field, label, kind, default, options, and where needed {"min", "max", "open", "when"}. ``always``: with a wire into this
 # port it counts whatever ``when`` says. ``only_set``: listed only when the workflow holds a value. ``unless_set``: not
-# listed when each of those fields holds one or is wired.
+# listed when each of those fields holds one or is wired. ``needs``: listed only when this input is wired.
 _OPEN = {"open": True}
 _LAYER = {"when": ("layout", "layer")}
 _KEEP_SOUND = {"when": ("keepSound", True)}
@@ -147,6 +147,7 @@ SETTING_SPECS = {
                        ("target", "Animation", "select", "animate2d", list(DIRECTOR_TARGETS)),
                        ("plan", "Starting plan", "textarea", None, None)],
     "particlemorph": [("mode", "Action", "select", "morph", ["morph", "scatter", "gather"]),
+                      ("fit", "Picture fit", "select", "original", ["auto", "original"], {"needs": "image2"}),
                       ("word", "End word", "text", "BLOOM", None, {"when": ("mode", "morph")}),
                       ("scatter", "Scatter (%)", "number", "83", None, {"min": 0, "max": 150}),
                       ("backdrop", "Background", "select", "night", ["night", "solid"]),
@@ -159,8 +160,9 @@ SETTING_SPECS = {
                       *_transition_settings("6", "42")],
     "particles": [("effect", "Particles", "select", "fireflies", list(SCENES), _OPEN),
                   *_SCENE_SETTINGS, _MOTION_SHAPE, _MOTION_LENGTH],
-    "animate2d": [("path", "Path", "select", "drift", ["drift", "orbit", "figure8", "bounce", "still"],
-                   {"unless_set": ("plan",)}),
+    "animate2d": [("path", "Path", "select", "drift", list(PATH_CHOICES)),
+                  ("size", "Size (%)", "number", "42", None, {"min": 1, "max": 100}),
+                  ("travel", "Travel (%)", "number", "18", None, {"min": 0, "max": 45}),
                   _MOTION_LENGTH, _MOTION_SHAPE,
                   ("backdrop", "Background (when none is wired)", "select", "auto", ["auto", "sea", "solid"]),
                   ("color", "Background color (when nothing else is behind the picture)", "color", "#101522", None),
@@ -641,6 +643,27 @@ def _fixed_end_picture(graph, links):
     return False
 
 
+def _planned_controls(graph, links):
+    """Settings all the plan sources already supply, including a Choice made solely of path names."""
+    covered = ()
+    for link in links:
+        if link.to_port != "plan":
+            continue
+        source = graph.node(link.from_node)
+        if not source:
+            continue
+        if source.type == "motiondirector":
+            covered = covered or PLAN_CONTROLS
+        elif source.type == "choice":
+            names = choice_options(source.fields.get("options"))
+            if not names or not all(name.lower() in PATH_CHOICES for name in names):
+                return ()
+            covered = ("path",)
+        else:
+            return ()
+    return covered
+
+
 def derive_settings(graph):
     out = []
     wires = WireIndex(graph.links)
@@ -648,6 +671,9 @@ def derive_settings(graph):
         name = own_name(node)
         locked = locked_node(node)
         rows = list(SETTING_SPECS.get(node.type, ()))
+        if node.type == "animate2d":
+            planned = _planned_controls(graph, wires.inbound(node.id))
+            rows = [row for row in rows if row[0] not in planned]
         if node.type == "vedit":
             rows += map(_keyframe_setting, keyframe_ports({link.to_port for link in wires.inbound(node.id)}))
         if node.type == "mixaudio":
@@ -659,6 +685,8 @@ def derive_settings(graph):
             if node.type == "particlemorph" and field == "word" and _fixed_end_picture(graph, wires.inbound(node.id)):
                 continue
             limits = extra[0] if extra else {}
+            if "needs" in limits and not wires.fed(node.id, limits["needs"]):
+                continue
             others = limits.get("unless_set")
             if (limits.get("only_set") and not _is_set(node, field)) or (
                     others and all(_is_set(node, other) or wires.fed(node.id, other) for other in others)):

@@ -37,6 +37,29 @@ DIRECTION = '''--- a/motion.json
 
 
 class TransitionInterfaceTest(unittest.TestCase):
+    def test_animate_controls_are_hidden_only_when_all_plan_writers_supply_them(self):
+        film = step("f", "animate2d", plan={"size": 84})
+        controls = {"path", "size", "travel"}
+        director = step("d", "motiondirector")
+        paths = step("paths", "choice", options="  Orbit \n\nSTILL\r\n")
+        mixed = step("mixed", "choice", options='drift\n{"size":42}')
+        text = step("text", "text", text="bounce")
+        for sources, shown in (([], controls), ([text], controls), ([mixed], controls), ([director], set()),
+                               ([paths], {"size", "travel"}), ([paths, director], {"size", "travel"}),
+                               ([director, mixed], controls), ([step("blank", "choice", options=" ")], controls)):
+            data = {"nodes": [film, *sources], "links": [through(n, film)["links"][0] for n in sources]}
+            with self.subTest(sources=[n["id"] for n in sources]):
+                wf = Workflow.from_dict(data)
+                self.assertEqual({s.field for s in wf.settings if s.node_id == "f"} & controls, shown)
+        wf = Workflow.from_dict({"nodes": [film]})
+        settings = {s.field: s for s in wf.settings}
+        for field, saved, low, high in (("size", "42", 1, 100), ("travel", "18", 0, 45)):
+            spec = settings[field]
+            self.assertEqual((spec.kind, spec.default, spec.min, spec.max), ("number", saved, low, high))
+            wired = Workflow.from_dict(through(text, film, field))
+            self.assertNotIn(field, {s.field for s in wired.settings if s.node_id == "f"})
+        self.assertEqual(wf.estimate().items, [])
+
     def test_invalid_targets_stay_visible_and_never_receive_a_quote(self):
         for target in INVALID_TARGETS:
             with self.subTest(target=target):
@@ -79,9 +102,12 @@ class TransitionInterfaceTest(unittest.TestCase):
     def test_an_optional_second_upload_still_leaves_an_end_word(self):
         for optional in (False, True):
             data = through(step("pic", "upload", optional=optional), step("p", "particlemorph"), "image2", "image")
-            settings = {s.key for s in Workflow.from_dict(data).settings}
+            settings = {s.key: s for s in Workflow.from_dict(data).settings}
             self.assertEqual("p.word" in settings, optional)
+            fit = settings["p.fit"]
+            self.assertEqual((fit.default, fit.options), ("original", ["auto", "original"]))
         data = through(step("title", "text", text="LIFE"), step("p", "particlemorph"), "word")
+        self.assertNotIn("p.fit", [s.key for s in Workflow.from_dict(data).settings])
         self.assertNotIn("p.word", [s.key for s in Workflow.from_dict(data).settings])
 
     def test_a_missing_picture_source_does_not_hide_the_end_word_on_inspect(self):
@@ -115,6 +141,20 @@ class TransitionDirectorTest(unittest.TestCase):
     def workflow(self, data, *answers):
         self.server.script("POST", "/api/v1/chat/completions", [chat_response(a, cost_usd=.03) for a in answers])
         return Workflow.from_dict(data, api_key="test-key", base_url=self.server.base_url)
+
+    def test_bad_morph_fit_stops_the_model_drawing_the_second_picture(self):
+        image = step("i", "image", model="art", prompt="cloud")
+        for wired in (False, True):
+            data = through(image, step("f", "particlemorph", fit="stretch"), "image2", "image")
+            if wired:
+                data["nodes"][1]["fields"]["fit"] = "auto"
+                data["nodes"].append(step("bad", "text", text="cover"))
+                data["links"].append({"from": {"node": "bad", "port": "text"}, "to": {"node": "f", "port": "fit"}})
+            wf = self.workflow(data)
+            with self.subTest(wired=wired), self.assertRaisesRegex(NanoodleError, "Auto-fit both") as caught:
+                wf.run()
+            self.assertEqual((caught.exception.code, caught.exception.node_id), ("invalid-setting", "f"))
+            self.assertEqual(self.server.requests, [])
 
     def test_overrides_choose_the_brief_and_chain_matching_directors(self):
         a = step("a", "motiondirector", model="models/gemini-demo", plan={"seed": 91})
