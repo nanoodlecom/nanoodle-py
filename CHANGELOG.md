@@ -2,13 +2,10 @@
 
 ## 0.16.0 (2026-12-28)
 
-- **Transition image** (`transitionimage`) offers Particle morph and Ink transition under one `effect` setting. Existing `particlemorph` and `inktransition` workflows keep their effect, connections and output names. Motion director targets the selected effect.
-- **Transition video** (`transitionvideo`) joins two clips with a crossfade or a wipe in any of four directions. `duration` sets the overlap in seconds. Sound fades across the join. The step runs locally with FFmpeg.
-
-## 0.15.0 (2026-12-28)
-
 ### New
 
+- **Transition image** (`transitionimage`) offers Particle morph and Ink transition under one `effect` setting. Existing `particlemorph` and `inktransition` workflows keep their effect, connections and output names. Motion director targets the selected effect.
+- **Transition video** (`transitionvideo`) joins two clips with a crossfade or a wipe in any of four directions. `duration` sets the overlap in seconds. Sound fades across the join. If the sound starts before the first picture or ends after the last, the video holds that picture. The step runs locally with FFmpeg.
 - **Motion director** (`motiondirector`) edits an animation or transition plan with
   one chat request. Set `target` to `animate2d`, `particlemorph` or `inktransition`.
   Only an omitted target defaults to `animate2d`. Runs and cost estimates reject
@@ -21,11 +18,11 @@
   Set `path`, `size` and `travel` directly. A partial plan replaces just the controls
   it names. A plan from Motion director replaces all three.
 - **Particle backdrop** (`particles`) renders a loop of moving lights.
-- **Particle morph** (`particlemorph`) turns a picture into particles that form a
-  word or another picture. Use `fit` set to `auto` to center both visible subjects,
-  or keep `original` for existing artwork. **Ink transition** (`inktransition`) reveals a second
+- **Particle morph** turns a picture into particles that form a
+  word or another picture. Use `morphFit` set to `auto` to center both visible subjects,
+  or keep `original` for existing artwork. **Ink transition** reveals a second
   picture along a spreading ink edge. Both accept a partial plan on `plan`.
-  All four local film steps use the editor's drawing code, Chromium and FFmpeg
+  These animations use the editor’s drawing code, Chromium and FFmpeg
   to make silent MP4s.
 
 ### Changed
