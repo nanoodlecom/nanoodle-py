@@ -150,6 +150,24 @@ def js_string(v):
     return "[object Object]"
 
 
+_ARRAY_INDEX_RE = re.compile(r"0|[1-9][0-9]{0,9}")
+
+
+def js_keys(d):
+    """JavaScript lists array indices first, from the smallest, then the other keys as written.
+    For example, "0" and "10" count as indices while "07", "-1" and "1.5" keep their order.
+    """
+    whole, rest = [], []
+    for k in d:
+        s = k if isinstance(k, str) else js_string(k)
+        if _ARRAY_INDEX_RE.fullmatch(s) and int(s) < 2 ** 32 - 1:
+            whole.append((int(s), k))
+        else:
+            rest.append(k)
+    whole.sort(key=lambda x: x[0])
+    return [k for _n, k in whole] + rest
+
+
 def js_parse_float(v):
     """``v`` read the way JavaScript's parseFloat() reads it: the leading number of its text, else NaN."""
     if isinstance(v, bool) or v is None:

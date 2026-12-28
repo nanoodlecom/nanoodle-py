@@ -139,6 +139,11 @@ def run_llm(engine, node, inp, on_cost):
     return {"text": text, "thinking": thinking} if thinking and is_true(node.fields.get("showThinking")) else {"text": text}
 
 
+def ask_director(engine, node, on_cost, messages):
+    """One plain, non-streaming chat answer to edit motion.json."""
+    return _reply(_chat(engine, node, on_cost, messages, temperature=0))[0]
+
+
 def ask_maker(engine, node, on_cost, messages, repair, effort, heard):
     """The text of one answer for a step in which a model writes a program (makers.py). ``repair`` asks the
     small model for repairs and not the step's own."""

@@ -9,7 +9,7 @@ from .billing import cost_from_headers, cost_from_json, cost_of
 from .catalog import catalog_item, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL, clean_voice_error, clean_voice_extra, clean_voice_source
 from .errors import NanoodleError
-from .fields import is_blank, is_scalar, strict_json
+from .fields import is_blank, is_scalar, safe_json
 from .http_pool import origin_of
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, split_song, video_sound
 from .long_recording import limits_matter, sound_type, transcribe_in_parts
@@ -50,15 +50,15 @@ def extra_json(node):
     if not extra or is_blank(extra):
         return {}
     try:
-        parsed = strict_json(extra) if isinstance(extra, str) else extra
+        parsed = safe_json(extra) if isinstance(extra, str) else extra
     except (ValueError, RecursionError):
-        parsed = None
+        raise NanoodleError("advanced params: invalid JSON in extraJson", code="invalid-setting") from None
     if not isinstance(parsed, dict):
         raise NanoodleError("advanced params: extraJson must be a JSON object", code="invalid-setting")
     return parsed
 
 
-def _settings(node, row):
+def audio_params(node, row):
     """(what a Music, Speech or Remix request sends: the step's own settings, and the advanced parameters over them;
     the entries of not_sent)."""
     extra, (send, not_sent) = extra_json(node), audio_settings(node, row)
@@ -80,7 +80,7 @@ def _settings(node, row):
 
 def _audio_params(engine, node):
     """The request keys of a Speech or Remix step."""
-    return engine.own_settings(node, _settings(node, catalog_item(engine.catalog, "audio", model_of(node))))
+    return engine.own_settings(node, audio_params(node, catalog_item(engine.catalog, "audio", model_of(node))))
 
 
 def opens_track(node, row):
@@ -178,7 +178,7 @@ def _generate_all(engine, node, on_cost, text, extra, job=None):
 
 def run_music(engine, node, inp, on_cost):
     row = catalog_item(engine.catalog, "audio", model_of(node))
-    body = engine.own_settings(node, with_music_files(inp, *_settings(node, row), row))
+    body = engine.own_settings(node, with_music_files(inp, *audio_params(node, row), row))
     return {"audio": engine._media_ref(_generate(engine, node, on_cost, prompt_of(node, "no text"), body))}
 
 

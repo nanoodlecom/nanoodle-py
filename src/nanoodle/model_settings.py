@@ -274,6 +274,8 @@ def image_settings(node, row, taken=None, source=None):
 
     choice = None
     if fields.get("matchSource") is True and node.type != "image":
+        if params is None and not mask:
+            not_sent.append({"field": "matchSource", "value": True})
         field, key, listed = ("aspect", "aspect_ratio", shapes) if shapes else ("size", "size", sizes)
         chosen = taken.get(key) if send.get(key) is None else send[key]
         matched, values = source_shape(listed, chosen, source)
@@ -585,6 +587,11 @@ def audio_settings(node, row):
 
 # ---- the warning ----------------------------------------------------------------
 
+def nothing_says(entry):
+    """Was the setting dropped only because no list says that the model takes it?"""
+    return "used" not in entry and not (entry.get("filled_in") or entry.get("opens") or entry.get("when"))
+
+
 def not_sent_message(entry, model):
     """The warning for one entry of not_sent. A "used" that is None is the model's own default, which
     the catalog does not name."""
@@ -605,7 +612,7 @@ def not_sent_message(entry, model):
                               for key, values in entry["when"].items())
         return "%s was not sent, because %s takes it only with %s. Set that too, or clear %s." % (
             field, model, beside, field)
-    if "used" not in entry:
+    if nothing_says(entry):
         return ("%s was not sent, because nothing says that %s takes it. "
                 "Pass a model catalog that has this model with --catalog.%s" % (field, model, by_hand))
     if entry.get("copy"):

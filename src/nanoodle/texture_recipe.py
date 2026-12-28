@@ -44,10 +44,10 @@ def texture_recipe(raw):
     """
     if not isinstance(raw, dict):
         return None
-    version = _whole(raw.get("v"), 2)
+    version = _whole(raw.get("v"), 3)
     if not version:
         return None
-    a, b = (_material(raw.get(key), version == 2) for key in "ab")
+    a, b = (_material(raw.get(key), version >= 2) for key in "ab")
     if raw.get("b") == -1 or b == a:    # a material is never blended with itself
         b = -1
     amounts = {"mix": 1} if version == 1 else {"pattern": 1, "surface": 1, "wear": 3}

@@ -17,6 +17,11 @@ For the [starter workflow](https://raw.githubusercontent.com/nanoodlecom/nanoodl
 
 Get the lists from the provider's public model pages, such as `https://nano-gpt.com/api/v1/video-models`, and pass the `data` list of each. Without an argument, `estimate` uses the `catalog` that the workflow was loaded with. `estimate_graph_cost(graph, catalogs)` does the same for a parsed graph.
 
+Motion director defaults to `animate2d` only when `target` is absent. Estimates
+check this choice even without a catalog. A blank, null or unknown target raises
+`NanoodleError` with code `invalid-setting`. The accepted names are `animate2d`,
+`particlemorph` and `inktransition`, in any case with optional outer whitespace.
+
 ## The answer
 
 | Key | Meaning |
@@ -39,7 +44,7 @@ Get the lists from the provider's public model pages, such as `https://nano-gpt.
 ## What is priced
 
 The estimate prices what the run sends, with the [same defaults](SPEC-engine.md#empty-lengths-and-sizes). Empty means not set, `0` included.
-Give the run the same lists, with `catalog` or `--catalog`. Without them it [leaves out settings](SPEC-engine.md#settings-that-only-some-models-take) that only the list knows and sends a length as it was saved, so the bill can differ.
+Give the run the same lists with `catalog` or `--catalog`. A run can [look up missing model entries](SPEC-engine.md#when-a-run-asks-for-a-list). The estimate works offline, so using different lists can change the forecast.
 
 An upload step that is still empty counts as filled, also when it is optional: the run can fill it. References over the limit of a video model are not sent and cost nothing.
 
@@ -48,6 +53,7 @@ An upload step that is still empty counts as filled, also when it is optional: t
 | Text steps | 1000 tokens in, 500 or `maxTokens` out | a sound, a clip or a document is wired in: it is billed by its length. Never exact. `maxTokens` below 1 has no price |
 | Game | what a finished game took in our tests: 2000 tokens in and 35,000 out for the build, and 25,000 in and 10,000 out for repairs. Only one of the two when a game is given, or when `rounds` is 0 | always |
 | Draw 2D, Build 3D | 1500 tokens in and 7000 out for the build, and 12,000 in and 2500 out for a look at it. Six times the tokens out at another effort than `low` | always |
+| Motion director | 950 tokens for the instructions and plan, plus a token per four UTF-16 units of the prompt and starting plan rounded to the nearest token, and 500 tokens out. Texts that only the run can supply count as `<wired prompt>` or `<wired plan>` | never exact |
 | Decide | the tokens in, twice for `pick`. The price comes from the list `decision`, else from `chat` | never exact |
 | Image size | the size that the run sends: the one on the step when the model offers it, else its first size. With `matchSource` the size that goes with the picture | the list has no price for that size, or the sizes that `matchSource` can choose have different prices and the picture is not known |
 | Image settings | the prices of the chosen `rendering_speed`, and a web search on top | the list does not have that speed |

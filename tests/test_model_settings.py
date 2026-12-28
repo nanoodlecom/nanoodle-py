@@ -52,10 +52,11 @@ class Reading(unittest.TestCase):
                                       'Change or clear the setting.' % shown)
 
     def test_advanced_parameters_are_strict_json(self):
-        for text in ('{"seed": NaN}', '{"seed": Infinity}', "[" * 100000):
+        for text in ('{"seed": NaN}', '{"seed": Infinity}', "[" * 100000, '{"n":' + "[" * 600 + "]" * 600 + "}"):
             with self.assertRaises(NanoodleError) as caught:
                 extra_json(Node("m", "music", {"extraJson": text}))
             self.assertEqual(caught.exception.code, "invalid-setting")
+            self.assertIn("invalid JSON in extraJson", str(caught.exception))
 
 
 if __name__ == "__main__":

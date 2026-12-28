@@ -139,6 +139,14 @@ class InterfaceTest(unittest.TestCase):
                 setting_value(spec, value, "warm")
             self.assertEqual(ctx.exception.code, "invalid-setting")
 
+    def test_motion_overrides_are_normalized_even_when_they_repeat_a_saved_value(self):
+        fields = {"color": "FFFFFF", "backdrop": " SEA "}
+        wf = Workflow.from_dict({"nodes": [{"id": "n", "type": "animate2d", "fields": fields}]})
+        settings = {s.field: s for s in wf.settings}
+        self.assertEqual(setting_value(settings["color"], " FFFFFF ", fields["color"]), "#ffffff")
+        self.assertEqual(setting_value(settings["color"], 336699, fields["color"]), "#336699")
+        self.assertEqual(setting_value(settings["backdrop"], "SEA", fields["backdrop"]), "sea")
+
     def test_a_locked_setting(self):
         wf = Workflow.from_dict({"nodes": [
             {"id": "l", "type": "llm", "fields": {"model": "m", "prompt": "p", "locked": True}}]}, api_key="k")

@@ -54,6 +54,10 @@ class AudioSwitchTest(unittest.TestCase):
         cases = [
             (_usd(pro, bare, ON), 0.26, "seedance pro untouched"),
             (_usd(pro, dict(bare, modelOpts={"generateAudio": False}), ON), 0.13, "seedance pro off"),
+            (_usd(pro, dict(bare, modelOpts={"generate_audio": False}), ON), 0.13, "switch saved in snake case"),
+            (_usd(pro, dict(bare, modelOpts={"generateAudio": False}), SNAKE), 0.13, "switch saved in camel case"),
+            (_usd(pro, dict(bare, modelOpts={"generateAudio": False, "generate_audio": True}), ON),
+             0.13, "the listed spelling wins"),
             (_usd(pro, dict(bare, modelOpts={"generateAudio": True}), ON), 0.26, "seedance pro on"),
             (_usd(pro, bare), 0.13, "seedance pro no descriptor"),
             (_usd(fast, bare, ON), 0.20, "seedance fast untouched"),

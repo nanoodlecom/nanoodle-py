@@ -8,7 +8,7 @@ from decimal import ROUND_HALF_UP, Context, Decimal
 from functools import reduce
 
 from .errors import NanoodleError
-from .fields import strict_json
+from .fields import safe_json
 from .steps import as_dict
 from .unset import js_number, js_parse_float, js_string, js_trim, js_truthy
 from .video_jobs import option_values
@@ -18,7 +18,7 @@ def json_list(text):
     """The list in a JSON text, or None. An LLM may fence its answer."""
     text = re.sub(r"^```[A-Za-z0-9_]*|```\Z", "", js_trim(js_string(text)))
     try:
-        found = strict_json(js_trim(text))
+        found = safe_json(js_trim(text))
     except (ValueError, RecursionError):
         return None
     return found if isinstance(found, list) and found else None

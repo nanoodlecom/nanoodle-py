@@ -1,6 +1,6 @@
-"""The provider's lists of models. A run asks for one only when it cannot read a wire into a setting, tell whether a
-model takes a voice sample, or ask for a job without it, and no catalog was given that has the model
-(planned_settings.lacks_list).
+"""The provider's lists of models. A run asks for one when it needs to place a saved or wired setting, tell what
+files a model takes, split a long text or recording, or ask for a job, and no catalog was given that has the model
+(planned_settings.lacks_list, saved_settings.needs_entry).
 """
 
 import threading

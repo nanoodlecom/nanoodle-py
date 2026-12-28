@@ -100,7 +100,7 @@ class ShotListTest(unittest.TestCase):
         for text in ("```json\n[1]\n```", "```[1]```", " \n```\u00a0[1]\u00a0``` "):
             with self.subTest(text):
                 self.assertEqual(json_list(text), [1])
-        for text in ("[1" + " " * 200_000 + "x", "```" + "\n" * 200_000 + "x"):
+        for text in ("[1" + " " * 200_000 + "x", "```" + "\n" * 200_000 + "x", "[" * 600 + "]" * 600):
             self.assertIsNone(json_list(text))
 
 

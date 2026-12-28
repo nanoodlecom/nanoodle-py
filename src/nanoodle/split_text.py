@@ -8,7 +8,7 @@ import re
 from itertools import islice
 
 from .errors import NanoodleError
-from .fields import json_text
+from .fields import is_deep, json_text
 from .unset import _JS_SPACE, js_string, js_trim
 
 # What a step takes when its file does not say, and how many things at most.
@@ -126,17 +126,6 @@ def _is_json(text):
     return len(parts) == 1
 
 
-def _items(value):
-    return value.values() if isinstance(value, dict) else value
-
-
-def _is_deep(value):
-    level = [value]
-    for _ in range(_DEEPEST):
-        level = [item for found in level for item in _items(found) if isinstance(item, (dict, list))]
-    return bool(level)
-
-
 def _parsed(text):
     """The object or list that a text is, None when it is none, _BROKEN when it is too deep."""
     try:
@@ -147,7 +136,7 @@ def _parsed(text):
         return _BROKEN if _is_json(text) else None
     if not isinstance(value, (dict, list)):
         return None
-    return _BROKEN if _is_deep(value) else value
+    return _BROKEN if is_deep(value, _DEEPEST) else value
 
 
 def _ends(text, starts):

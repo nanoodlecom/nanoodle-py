@@ -12,7 +12,7 @@ from .models import TEMPERATURE_LOCKED_RE
 from .source_shape import is_automatic
 from .steps import as_dict, model_of
 from .unset import is_unset, js_string, js_trim, js_truthy
-from .video_jobs import described, is_other_talk, show_when_ok
+from .video_jobs import described, is_other_talk, show_when_ok, with_named_switch
 from .video_reference import video_entry, video_lost_mode, video_mode_ok
 
 
@@ -70,8 +70,10 @@ def _for_entry(node, entry, clips):
     """The options that the new model describes too, each with one of its values. One that needs another choice goes
     with that choice. A job that this video step cannot do is no value, but one that another step does stays, and stops
     the run."""
-    opts = {}
-    for key, value in as_dict(node.fields.get("modelOpts")).items():
+    opts, saved = {}, as_dict(node.fields.get("modelOpts"))
+    if clips:
+        saved = with_named_switch(entry, saved)
+    for key, value in saved.items():
         param = entry.params.get(key)
         if not isinstance(param, (dict, list)) or value is None or value == "" or (
                 clips and is_other_talk(entry, key, value)):

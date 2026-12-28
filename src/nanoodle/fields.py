@@ -96,6 +96,27 @@ def strict_json(text):
     return json.loads(text, parse_constant=refuse)
 
 
+def is_deep(value, levels=300):
+    """Are more containers nested than the recursive readers can handle? Count a shared object once per level."""
+    if not isinstance(value, (dict, list, tuple)):
+        return False
+    inside = [value]
+    for _ in range(levels):
+        items = (item for each in inside for item in (each.values() if isinstance(each, dict) else each))
+        inside = list({id(item): item for item in items if isinstance(item, (dict, list, tuple))}.values())
+        if not inside:
+            return False
+    return True
+
+
+def safe_json(text):
+    """Read text that a step can pass on as JSON, refusing very deeply nested values before use."""
+    value = strict_json(text)
+    if is_deep(value):
+        raise ValueError("JSON nested too deeply")
+    return value
+
+
 def indented_json(value, indent=""):
     """JSON to read, exactly as JavaScript's JSON.stringify(value, null, 2) writes it."""
     if not value or not isinstance(value, (dict, list)):

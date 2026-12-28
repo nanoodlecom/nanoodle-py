@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.16.0 (2026-12-28)
+
+### New
+
+- **Transition image** (`transitionimage`) offers Particle morph and Ink transition under one `effect` setting. Existing `particlemorph` and `inktransition` workflows keep their effect, connections and output names. Motion director targets the selected effect.
+- **Transition video** (`transitionvideo`) joins two clips with a crossfade or a wipe in any of four directions. `duration` sets the overlap in seconds. Sound fades across the join. If the sound starts before the first picture or ends after the last, the video holds that picture. The step runs locally with FFmpeg.
+- **Motion director** (`motiondirector`) edits an animation or transition plan with
+  one chat request. Set `target` to `animate2d`, `particlemorph` or `inktransition`.
+  Only an omitted target defaults to `animate2d`. Runs and cost estimates reject
+  blank, null and unrecognized targets. Python checks the starting plan and rejects
+  files in text inputs before spending. It also stops before the chat request if
+  an animation would use the entire plan as a single setting such as size or path.
+  It applies the reply in memory and validates the result. If the reply cannot be used,
+  the step reports `empty-result` with its cost and makes no further requests.
+- **Animate 2D** (`animate2d`) moves a cutout or a Draw 2D sprite sheet along a path.
+  Set `path`, `size` and `travel` directly. A partial plan replaces just the controls
+  it names. A plan from Motion director replaces all three.
+- **Particle backdrop** (`particles`) renders a loop of moving lights.
+- **Particle morph** turns a picture into particles that form a
+  word or another picture. Use `morphFit` set to `auto` to center both visible subjects,
+  or keep `original` for existing artwork. **Ink transition** reveals a second
+  picture along a spreading ink edge. Both accept a partial plan on `plan`.
+  These animations use the editor’s drawing code, Chromium and FFmpeg
+  to make silent MP4s.
+
+### Changed
+
+- Runs look up public model lists when a saved setting needs the model’s supported
+  options. The lookup sends no API key. Inspection and cost estimates stay offline.
+- Video requests and estimates use the sound switch spelling the model accepts.
+  A wired options object can choose a different video job. Preflight rejects an
+  input only when none of the possible jobs take it.
+- Saved image shapes, MOSS LoRAs and Texture maker v3 recipes now follow the editor.
+- Known invalid numbers, colors, JSON, links and timeouts on wires stop the run
+  before paid work. Wire errors identify the affected nodes and suggest a fix.
+  Very deeply nested JSON is rejected and a one-character speech limit keeps
+  an emoji intact.
+
 ## 0.14.0 (2026-12-27)
 
 ### New

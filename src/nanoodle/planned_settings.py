@@ -90,7 +90,7 @@ def lacks_list(ntype, model, links, catalog, counts):
     """Does this step wait for the list with its model? Without it nothing says how to read a text for a setting, or
     whether the model takes a voice sample, a picture or a video. The settings of a chat model are always the same.
     ``counts``: it matters how many pictures the step makes, how long the parts of its text or recording can be, or how to
-    ask for a job."""
+    ask for a job or send the settings it holds."""
     kind = MODEL_KINDS.get(ntype)
     has_sample = ntype == "tts" and any(link.to_port == "audio" for link in links)
     if not kind or ntype == "llm" or not (

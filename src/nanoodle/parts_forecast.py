@@ -30,7 +30,7 @@ class Requests(NamedTuple):
     most: int                   # when the provider cannot open the link
 
 
-def _known_text(node, wiring, port):
+def known_text(node, wiring, port):
     """The text that wires are sure to bring to this port, as brought_to says it."""
     def text_of(link):
         source = wiring.step(link.from_node)
@@ -40,7 +40,7 @@ def _known_text(node, wiring, port):
 
 def spoken_texts(node, row, wiring):
     """The texts that a Speech step sends, each of them a request. [] when nobody knows the text yet."""
-    held = _known_text(node, wiring, "prompt")
+    held = known_text(node, wiring, "prompt")
     # An empty optional input leaves the step's own text.
     text = node.fields.get("prompt") if held is None else "" if held is UNKNOWN else held
     return texts_to_speak(node, "" if text is None else js_string(text), {"audio": [row]})
@@ -64,7 +64,7 @@ def length_of(source, wiring):
         seconds = cut_length(cut.type, cut.fields.get("start"), cut.fields.get("length"),
                              math.inf if seconds is None else seconds)
         seconds = seconds if 0 < seconds < math.inf else None
-        known = known and all(_known_text(cut, wiring, port) is not UNKNOWN for port in ("start", "length"))
+        known = known and all(known_text(cut, wiring, port) is not UNKNOWN for port in ("start", "length"))
     return Length(seconds, known)
 
 

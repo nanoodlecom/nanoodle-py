@@ -39,7 +39,7 @@ node conformance/run.mjs --cmd "PYTHONPATH=./src python -m nanoodle" --filter sm
 node conformance/sync.mjs --check                     # are the shared copies unchanged
 ```
 
-To test Render 3D, Lettering, Video lettering, Texture maker recipes, Game, Draw 2D and Build 3D, install the extra `render3d`, set `NANOODLE_CHROME` to a Chrome or Chromium, and set `NANOODLE_TEST_RENDER3D=1`. Without that last variable the unit tests that need a browser are skipped. The cases of the kit for these steps are skipped when it finds no browser, and fail when the extra is missing. Where Chromium's sandbox cannot start, as in a container, also set `NANOODLE_CHROME_NO_SANDBOX=1`: the tests of Game, Draw 2D and Build 3D run only pages from this repo.
+To test Render 3D, Lettering, Video lettering, Particle backdrop, Animate 2D, Texture maker recipes, Game, Draw 2D and Build 3D, install the extra `render3d`, set `NANOODLE_CHROME` to a Chrome or Chromium, and set `NANOODLE_TEST_RENDER3D=1`. Without that last variable the unit tests that need a browser are skipped. The cases of the kit for these steps are skipped when it finds no browser, and fail when the extra is missing. Where Chromium's sandbox cannot start, as in a container, also set `NANOODLE_CHROME_NO_SANDBOX=1`: the tests of Game, Draw 2D and Build 3D run only pages from this repo.
 
 Free commands to try a change by hand (save [greeting.json](https://nanoodle.com/guide/greeting.json) first):
 
@@ -57,6 +57,7 @@ python -m nanoodle run greeting.json --json
 | `src/nanoodle/graph.py`, `src/nanoodle/iodef.py` | Step types: ports, fields, inputs and settings |
 | `src/nanoodle/requirements.py`, `src/nanoodle/preflight.py` | What is checked before anything is paid for |
 | `src/nanoodle/chat_nodes.py`, `src/nanoodle/image_nodes.py`, `src/nanoodle/video_nodes.py`, `src/nanoodle/audio_nodes.py`, `src/nanoodle/endpoint.py` | What each kind of step sends |
+| `src/nanoodle/motion_plan.py`, `src/nanoodle/motion_director.py`, `src/nanoodle/motion_diff.py`, `src/nanoodle/motion.py` | Validate, edit and draw a motion plan |
 | `src/nanoodle/transport.py`, `src/nanoodle/billing.py`, `src/nanoodle/x402.py` | Requests, redirects, prices, payments |
 | `src/nanoodle/cli/` | The command line |
 | `docs/SPEC-*.md`, `docs/report.schema.json` | Behaviour of all three executors. Copies, do not edit |

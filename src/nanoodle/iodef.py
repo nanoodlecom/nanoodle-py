@@ -9,8 +9,9 @@ from .branches import is_answer, is_run_if
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
-from .graph import (EDIT_IMG_RE, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
-                    outputs_of, own_name, topo_order, wired_frames_floor)
+from .graph import (DIRECTOR_TARGETS, EDIT_IMG_RE, IMAGE_TRANSITIONS, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count,
+                    locked_node, optional_node, outputs_of, own_name, topo_order, wired_frames_floor)
+from .motion_plan import PATH_CHOICES, PLAN_CONTROLS, SCENES
 from .steps import as_dict, keyframe_ports, model_of, sound_ports
 from .unset import folded, js_string, js_trim
 from .video_reference import keyframe_field, shots_for_prompt, video_entry
@@ -81,6 +82,7 @@ INPUT_SPECS = {
                 ("game",   "Game to change",    "textarea", True, None)],
     "draw2d":  [("prompt", "Drawing",           "textarea", False, None)],
     "build3d": [("prompt", "3D model",          "textarea", False, None)],
+    "motiondirector": [("prompt", "How should it move?", "textarea", False, None)],
     "image":   [("prompt", "Image prompt",      "textarea", False, None)],
     "tvideo":  [("prompt", "Video prompt",      "textarea", False, None)],
     "music":   [("prompt", "Style / prompt",    "textarea", False, None)],
@@ -96,7 +98,7 @@ INPUT_SPECS = {
 # SETTING_SPECS (play.html 3234-3310) — per-node knobs that are not IO shape:
 # field, label, kind, default, options, and where needed {"min", "max", "open", "when"}. ``always``: with a wire into this
 # port it counts whatever ``when`` says. ``only_set``: listed only when the workflow holds a value. ``unless_set``: not
-# listed when each of those fields holds one or is wired.
+# listed when each of those fields holds one or is wired. ``needs``: listed only when this input is wired.
 _OPEN = {"open": True}
 _LAYER = {"when": ("layout", "layer")}
 _KEEP_SOUND = {"when": ("keepSound", True)}
@@ -113,6 +115,27 @@ _EFFORTS = ["default", "low", "medium", "high"]
 _CRAFT = [("model", "Model", "model", None, None),
           ("rounds", "Improvements at most", "number", "2", None),
           ("reasoningEffort", "Reasoning effort", "select", "low", _EFFORTS, _OPEN)]
+_MOTION_LENGTH = ("duration", "Length (s)", "number", "5", None, {"min": 1, "max": 30})
+_MOTION_SHAPE = ("aspect", "Shape", "select", "16:9", _ASPECTS[:3])
+_SCENE_SETTINGS = [("density", "Density", "select", "medium", ["light", "medium", "dense"]),
+                   ("cycles", "Particle loops", "number", "1", None, {"min": 1, "max": 4}),
+                   ("seed", "Pattern seed", "number", "1", None, {"min": 0, "max": 9999})]
+
+
+_MORPH = {"when": ("effect", "particlemorph")}
+_INK = {"when": ("effect", "inktransition")}
+_INK_DEFAULTS = {"hold": "6", "seed": "42", "color": "#0a1320"}
+
+
+def _transition_settings(hold, seed):
+    return [("playback", "Playback", "select", "loop", ["loop", "once"]),
+            ("hold", "Hold each end (%)", "number", hold, None, {"min": 0, "max": 40}),
+            ("duration", "Length (s)", "number", "8", None, {"min": 1, "max": 30}),
+            _MOTION_SHAPE,
+            ("seed", "Pattern seed", "number", seed, None, {"min": 0, "max": 9999}),
+            ("plan", "Motion plan", "textarea", None, None)]
+
+
 SETTING_SPECS = {
     "llm": [("model", "Model", "model", None, None),
             ("temperature", "Temperature", "number", "0.8", None),
@@ -125,6 +148,31 @@ SETTING_SPECS = {
              ("reasoningEffort", "Reasoning effort", "select", "default", _EFFORTS, _OPEN)],
     "draw2d": _CRAFT,
     "build3d": _CRAFT,
+    "motiondirector": [("model", "Model", "model", None, None),
+                       ("target", "Animation", "select", "animate2d", list(DIRECTOR_TARGETS)),
+                       ("plan", "Starting plan", "textarea", None, None)],
+    "transitionimage": [
+        ("effect", "Effect", "select", "particlemorph", list(IMAGE_TRANSITIONS)),
+        ("mode", "Action", "select", "morph", ["morph", "scatter", "gather"], _MORPH),
+        ("morphFit", "Picture fit (Morph with an end image)", "select", "original", ["auto", "original"], {**_MORPH, "needs": "image2"}),
+        ("word", "End word (Morph without an end image)", "text", "BLOOM", None, _MORPH),
+        ("scatter", "Scatter (%)", "number", "83", None, {**_MORPH, "min": 0, "max": 150}),
+        ("backdrop", "Background", "select", "night", ["night", "solid"], _MORPH),
+        ("direction", "Ink direction", "select", "right", ["right", "left", "up", "down", "center"], _INK),
+        ("detail", "Edge detail (%)", "number", "74", None, {**_INK, "min": 0, "max": 150}),
+        ("fit", "Picture fit", "select", "cover", ["cover", "contain"], _INK),
+        ("color", "Background color", "color", "#101522", None),
+        *_transition_settings("10", "1")],
+    "particles": [("effect", "Particles", "select", "fireflies", list(SCENES), _OPEN),
+                  *_SCENE_SETTINGS, _MOTION_SHAPE, _MOTION_LENGTH],
+    "animate2d": [("path", "Path", "select", "drift", list(PATH_CHOICES)),
+                  ("size", "Size (%)", "number", "42", None, {"min": 1, "max": 100}),
+                  ("travel", "Travel (%)", "number", "18", None, {"min": 0, "max": 45}),
+                  _MOTION_LENGTH, _MOTION_SHAPE,
+                  ("backdrop", "Background (when none is wired)", "select", "auto", ["auto", "sea", "solid"]),
+                  ("color", "Background color (when nothing else is behind the picture)", "color", "#101522", None),
+                  ("effect", "Particles", "select", "plan", ["plan", "none", *SCENES], _OPEN),
+                  *_SCENE_SETTINGS],
     "vision": [("model", "Model", "model", None, None),
                ("q", "Question", "textarea", "Describe this image.", None)],
     "decide": [("model", "Model", "model", None, None),
@@ -313,6 +361,9 @@ SETTING_SPECS = {
                   ("length", "Length (s)", "number", None, None),
                   ("size", "Size", "select", "send", ["send", "keep", "1920", "1280", "854", "640"])],
     # An exact position takes over from the place. Out of range is moved into it, so there are no limits to refuse by.
+    "transitionvideo": [("effect", "Effect", "select", "crossfade",
+                         ["crossfade", "wipeleft", "wiperight", "wipeup", "wipedown"]),
+                        ("duration", "Overlap (s)", "number", "1", None, {"min": 0.1, "max": 10})],
     "overlayvideo": [("place", "Place", "select", "bottom right",
                       ["top left", "top", "top right", "left", "middle", "right", "bottom left", "bottom", "bottom right"],
                       {"unless_set": ("x", "y")}),
@@ -348,6 +399,8 @@ def _is_set(node, field):
 
 
 def _field_default(node, field, spec_default):
+    if node.type == "motiondirector" and field == "target":
+        return node.fields.get(field, spec_default)
     return node.fields[field] if _is_set(node, field) else spec_default
 
 
@@ -588,6 +641,37 @@ def derive_outputs(graph):
     return out
 
 
+def _fixed_end_picture(graph, links):
+    """A Particle morph can end on a word if an optional picture input is left blank."""
+    for link in links:
+        if link.to_port == "image2":
+            source = graph.node(link.from_node)
+            if source and not (source.type == "upload" and optional_node(source)):
+                return True
+    return False
+
+
+def _planned_controls(graph, links):
+    """Settings all the plan sources already supply, including a Choice made solely of path names."""
+    covered = ()
+    for link in links:
+        if link.to_port != "plan":
+            continue
+        source = graph.node(link.from_node)
+        if not source:
+            continue
+        if source.type == "motiondirector":
+            covered = covered or PLAN_CONTROLS
+        elif source.type == "choice":
+            names = choice_options(source.fields.get("options"))
+            if not names or not all(name.lower() in PATH_CHOICES for name in names):
+                return ()
+            covered = ("path",)
+        else:
+            return ()
+    return covered
+
+
 def derive_settings(graph):
     out = []
     wires = WireIndex(graph.links)
@@ -595,6 +679,9 @@ def derive_settings(graph):
         name = own_name(node)
         locked = locked_node(node)
         rows = list(SETTING_SPECS.get(node.type, ()))
+        if node.type == "animate2d":
+            planned = _planned_controls(graph, wires.inbound(node.id))
+            rows = [row for row in rows if row[0] not in planned]
         if node.type == "vedit":
             rows += map(_keyframe_setting, keyframe_ports({link.to_port for link in wires.inbound(node.id)}))
         if node.type == "mixaudio":
@@ -603,7 +690,11 @@ def derive_settings(graph):
         for (field, label, kind, default, options, *extra) in rows:
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream
+            if node.type == "transitionimage" and field == "word" and _fixed_end_picture(graph, wires.inbound(node.id)):
+                continue
             limits = extra[0] if extra else {}
+            if "needs" in limits and not wires.fed(node.id, limits["needs"]):
+                continue
             others = limits.get("unless_set")
             if (limits.get("only_set") and not _is_set(node, field)) or (
                     others and all(_is_set(node, other) or wires.fed(node.id, other) for other in others)):
@@ -614,6 +705,8 @@ def derive_settings(graph):
             if node.type == "vframes" and field == "frames":
                 # Shape-affecting: never offer a count below the highest wired frame.
                 smin = wired_frames_floor(wires, node.id)
+            if node.type == "transitionimage" and node.fields.get("effect") == "inktransition":
+                default = _INK_DEFAULTS.get(field, default)
             if node.type == "slice-3d" and is_word(node.fields.get("preset"), "character"):
                 from .sprite_geometry import preset_fields
                 value = preset_fields(node.fields).get(field, default)

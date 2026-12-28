@@ -211,7 +211,7 @@ class SourceWireTest(unittest.TestCase):
 
     def test_undeclared_source_is_retained_for_inspect_and_rejected_before_running(self):
         wf = Workflow.from_dict(self._graph("text", "obsoletePort"), api_key="", http=tripwire_http)
-        issue = 'wire source.obsoletePort → sink.text uses undeclared source port "obsoletePort" on Text'
+        issue = 'Node "source" has no output port "obsoletePort". Reconnect its wire to node "sink".'
         self.assertEqual(wf.warnings, [issue])
         self.assertEqual(wf.graph.links[0].id, "wire")
         events = []
@@ -244,7 +244,7 @@ class SourceWireTest(unittest.TestCase):
             with self.subTest(port=port):
                 graph = materialize(self._graph("vframes", port))
                 self.assertEqual(len(graph.warnings), 1)
-                self.assertIn("undeclared source port", graph.warnings[0])
+                self.assertIn('Node "source" has no output port', graph.warnings[0])
 
 
 class TargetWireTest(unittest.TestCase):
@@ -264,7 +264,7 @@ class TargetWireTest(unittest.TestCase):
             with self.subTest(node_type=node_type, port=port):
                 wf = Workflow.from_dict(self._graph(node_type, port), api_key="", http=tripwire_http)
                 self.assertEqual([l.id for l in wf.graph.links], ["wire"])
-                self.assertIn("cannot come from a wire" if port == "branch" else "undeclared target port",
+                self.assertIn("cannot come from a wire" if port == "branch" else 'Node "sink" has no input port',
                               wf.warnings[0])
                 events = []
                 with self.assertRaises(NanoodleError) as ctx:

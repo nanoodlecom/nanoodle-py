@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "nanoodle"
 STARTER = ROOT / "tests" / "fixtures" / "starter-graph.json"
 POSTER = ROOT / "examples" / "agent-skill" / "poster-generator" / "workflows" / "poster.noodle-graph.json"
-SHARED = ["docs/SPEC-engine.md", "docs/SPEC-format.md", "docs/SPEC-io.md", "docs/SPEC-report.md"]
+SHARED = ["docs/SPEC-engine.md", "docs/SPEC-format.md", "docs/SPEC-io.md", "docs/SPEC-motion-diff.md", "docs/SPEC-report.md"]
 OWN = ["README.md", "AGENTS.md", "docs/DESIGN.md", "docs/ESTIMATE.md", "docs/agent-skills.md",
        "docs/vector-and-video-workflows.md"]
 PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC")

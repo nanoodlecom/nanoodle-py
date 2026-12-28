@@ -212,8 +212,9 @@ class VframesNodeTest(unittest.TestCase):
                 self.assertIsInstance(result["thumb"], MediaRef)
         self.assertEqual(wf.graph.node("frames").fields["frames"], "1")
         # What a wire sends was meant, so a count that cannot be read is not replaced by a default.
-        with self.assertRaisesRegex(RunError, 'frames expects a number, got "invalid"'):
+        with self.assertRaisesRegex(NanoodleError, 'frames expects a number — got "invalid"') as error:
             wf.run({"Video": video, "count.text": "invalid"})
+        self.assertNotIsInstance(error.exception, RunError)
 
 
 @unittest.skipUnless(HAS_FFMPEG and shutil.which("ffprobe"), "ffmpeg and ffprobe not on PATH")

@@ -153,10 +153,11 @@ in a row, add `--set frames.stride=1`.
 
 ### Use the selected video settings
 
-Each video model has its own names for length, resolution and frame rate. Save
-[NanoGPT’s list](https://nano-gpt.com/api/v1/video-models) as `video-models.json` and
-pass it along. Without it the resolution and the frame rate are left out, and the provider
-may use a more expensive one. Inspecting is free, running is not.
+Each video model has its own names for length, resolution and frame rate. A run
+looks up the public model list for free when it needs those names. To check the
+settings offline or use the same list for a forecast and a run, save
+[NanoGPT’s list](https://nano-gpt.com/api/v1/video-models) as `video-models.json`.
+Inspecting is free. Generating a video costs money.
 
 ```sh
 nanoodle-py inspect film.json --catalog video-models.json
@@ -208,18 +209,18 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 | runs | node types |
 |---|---|
 | local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
-| local media† | resize, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
-| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶ |
+| local media† | resize, particles, animate2d, transitionimage, transitionvideo, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
+| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, motiondirector |
 
-These are all steps of the editor but its three newest, Particle backdrop, Animate 2D
-and Motion director, which are not in this version. One more step is not in the editor: **depthshift**
-makes a moving video out of a picture and its depth map. It is local and needs FFmpeg.
+Python also runs **depthshift**, a local step that makes a video out of a picture and
+its depth map with FFmpeg.
 [Every step with its ports, fields and needs](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-format.md#node-types-and-ports).
 
 - † **FFmpeg:** these steps need `ffmpeg` and `ffprobe` on your `PATH`. Without them only `resize`,
   trimming of PCM WAV and joining of matching MP4 files with `dedup: false` work.
-- **Chromium:** `render3d`, `lettering`, `vlettering`, most looks of `qr`, the steps marked ¶ and every
-  step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
+- **Chromium:** `render3d`, `lettering`, `vlettering`, `particles`, `animate2d`,
+  `transitionimage`, most looks of `qr`, the steps marked ¶ and
+  every step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
 - **composite, mask:** `composite` puts several pictures into one. `mask` makes a black and white
   picture for `inpaint` out of a cutout or by brightness.
 - **compare:** answers yes or no without a model: is the number in a text high enough, or is a
@@ -309,6 +310,74 @@ nanoodle-py run knight.json --input "3D model=A stout knight. Clips: idle, walk,
   other GLB file, also one with a skeleton, and adds parts and animations to it.
 
 With `google/gemini-4-helium`, one drawing or model cost 0.05 to 0.12 USD in our tests.
+
+### Animate a picture locally
+
+With [Chromium](#render-a-3d-model-locally) and FFmpeg installed, save this as `swim.json`.
+It makes a jellyfish swim in a figure eight, with lights behind it. The result is a
+silent MP4 that loops. This works offline without a key.
+
+```json
+{
+  "nodes": [
+    { "id": "film", "type": "animate2d",
+      "fields": { "path": "figure8", "backdrop": "sea", "effect": "current", "duration": 3 } }
+  ],
+  "links": []
+}
+```
+
+```sh
+nanoodle-py run swim.json --out ./swim
+```
+
+- To move your own picture, wire it to `image`. A sprite sheet from `draw2d` needs two
+  wires, from `sheet` to `image` and from `layout` to `layout`. Set `clip` to pick a row.
+- For the moving lights alone, use `particles`. Both steps also take a picture at `background`.
+- Set `size` from 1 to 100 percent of the shorter side of the frame. Set `travel` from
+  0 to 45 percent of each axis. The defaults are 42 and 18. A partial plan such as
+  `{"size":65}` keeps the step's `path` and `travel`. Motion director supplies all three.
+- For a custom path, give `animate2d` a [motion plan](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-motion-diff.md#the-plan)
+  at `plan`.
+
+### Change one picture into another
+
+Save this as `morph.json` and run `nanoodle-py run morph.json --out ./morph`.
+The particles form the word SPRING. The film uses built-in art and runs offline.
+
+```json
+{
+  "nodes": [
+    { "id": "film", "type": "transitionimage",
+      "fields": { "effect": "particlemorph", "word": "SPRING", "scatter": 95, "duration": 3, "playback": "once" } }
+  ],
+  "links": []
+}
+```
+
+Wire a starting picture to `image`. To end on another picture instead of a
+word, wire it to `image2`. Set `morphFit` to `auto` to center the visible subjects and
+trim transparent margins. The default, `original`, preserves the padding in both
+pictures. Use `mode` `scatter` or `gather` with just the first picture.
+For a wash of ink between pictures, set `effect` to `inktransition` and set
+`direction` to `left`, `right`, `up`, `down` or `center`. Both transitions
+make silent MP4s at 24 fps. Set `playback` to `loop` to return to the start.
+
+To edit the movement with **Motion director**, set its `target` to
+`animate2d` (the default), `particlemorph` or `inktransition`. Wire its
+`text` output to `plan` on the step with the matching effect. Motion director uses **one
+paid chat request**. It sends your description with the starting plan and
+applies the edit locally. An edit that fails validation still costs that
+request. It never asks for a repair.
+
+Old `particlemorph` and `inktransition` steps still run. They load as `transitionimage` with
+the matching `effect` and keep their original output names.
+
+**Transition video** (`transitionvideo`) joins clips on `video` and `video2`. Set `effect` to
+`crossfade` (default), `wipeleft`, `wiperight`, `wipeup` or `wipedown`. The sound fades over the
+same overlap. Set `duration` to 0.1 through 10 seconds (default 1). Short clips reduce the
+overlap automatically. Two 3-second clips with a 1-second overlap make a 5-second MP4.
+This step runs locally with FFmpeg. Use `combine` for straight cuts.
 
 ### Render a 3D model locally
 
@@ -563,6 +632,7 @@ What all three executors must do is written down, and a shared set of cases chec
 | [SPEC-format](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-format.md) | The file, all steps and their ports, share links |
 | [SPEC-io](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-io.md) | Names and values of inputs, settings and outputs |
 | [SPEC-engine](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md) | Order, failures, cost, requests, local media |
+| [SPEC-motion-diff](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-motion-diff.md) | Motion plans and how Motion director edits one |
 | [SPEC-report](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-report.md) | Command line, report, error codes, differences between the languages |
 | [report.schema.json](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/report.schema.json) | The report as a JSON Schema |
 | [Conformance kit](https://github.com/nanoodlecom/nanoodle-py/blob/main/conformance/README.md) | The shared cases |

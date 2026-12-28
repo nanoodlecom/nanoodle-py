@@ -51,7 +51,7 @@ from .area_price import band_price, block_price, block_tariffs, held_size, megap
 from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
-from .fields import is_blank, is_filled, round_half_up
+from .fields import is_blank, is_filled, json_text, round_half_up
 from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Link, Node, feeds_input
 from .image_options import image_model_opts, option_cost, row_options
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
@@ -59,8 +59,9 @@ from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views, settings_in_use
 from .model_settings import audio_settings, image_settings, video_settings
 from .models import LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys, current_model
+from .motion_plan import director_target
 from .music_files import least_for_video, music_file_key
-from .parts_forecast import Length, length_of, parts_note, recording_parts, spoken_texts
+from .parts_forecast import Length, known_text, length_of, parts_note, recording_parts, spoken_texts
 from .picture_lists import takes_list
 from .picture_sets import MAX_PICTURES, Settled, pictures_asked, pictures_planned
 from .planned_settings import UNKNOWN, sure_text, with_known_settings
@@ -70,13 +71,13 @@ from .prompt_caps import utf16_len
 from .setting_ports import option_key
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
-from .video_jobs import SOUND_SWITCH, is_sound_job, job_options, talk_key, video_job_row
+from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
 from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
 from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
                               video_sent_keys, with_shot_secs)
 
 # Fallback assumptions when a run's real quantity isn't knowable up front.
-EST = {"llmInTokens": 1000, "llmOutTokens": 500, "ttsChars": 600,
+EST = {"llmInTokens": 1000, "llmOutTokens": 500, "motionIn": 950, "ttsChars": 600,
        "audioSeconds": 30, "sttMinutes": 1, "songSeconds": 180, "clipSeconds": 5, "videoFps": 30,
        # Measured on finished games, drawings and 3D models: what one build takes, and one repair or look at it.
        "gameIn": 2000, "gameOut": 35000, "gameRepairIn": 25000, "gameRepairOut": 10000,
@@ -299,6 +300,8 @@ def _as_planned(graph, catalogs):
     the run can be given others, so such a step stays a guess."""
     nodes, links, steps = _nodes(graph), _links(graph), {}
     for node in nodes:
+        if _ntype(node) == "motiondirector":
+            director_target(_fields(node), node_id=_nid(node))
         if isinstance(_nid(node), Hashable):
             steps.setdefault(_nid(node), _as_step(node))
     known = with_known_settings(Graph(steps, [wire for wire in map(_as_link, links) if isinstance(
@@ -582,10 +585,14 @@ def apply_video_quote_pricing(model_id, pricing):
 
 
 def video_price_fields(params, fields):
-    """A model with no duration param bills its own length. Drop a stale knob."""
+    """Price the switch spelling the model receives. A model without a duration parameter bills its own length."""
     pp = params or {}
     if not fields:
         return fields
+    saved = _opts(fields)
+    named = with_named_switch(Described(pp, {}), saved)
+    if named is not saved:
+        fields = dict(fields, modelOpts=named)
     dur = fields.get("duration")
     if dur is None or dur == "" or pp.get("duration") or pp.get("seconds"):
         return fields
@@ -2927,6 +2934,17 @@ def _node_unit_usd(node, m, wiring):
         more = 1 if is_unset(f.get("reasoningEffort")) or f["reasoningEffort"] == "low" else 6
         return chat_unit_usd(pricing, build * EST["craftIn"] + look * EST["craftLookIn"],
                              more * (build * EST["craftOut"] + look * EST["craftLookOut"]))
+    if ntype == "motiondirector":
+        # The brief and the canonical plan take about 950 tokens. Count unknown texts as editor placeholders.
+        def length(field):
+            text = known_text(node, wiring, field)
+            if text is UNKNOWN:
+                text = f"<wired {field}>"
+            elif text is None:
+                text = "" if f.get(field) is None else f[field]
+            return utf16_len(text if isinstance(text, str) else json_text(text))
+        return chat_unit_usd(pricing, EST["motionIn"] + _round((length("prompt") + length("plan")) / 4),
+                             EST["llmOutTokens"])
     if kind == "chat":
         if ntype == "llm" and wiring.ports(node, _CLIP_RE):
             _guess("a sound, a clip or a document is billed by its length, which is not known")
@@ -3417,6 +3435,8 @@ def _pricing_row(kind, model_id, model):
 
 def node_unit_usd(node, catalogs=None, graph=None):
     """USD for one execution, or None when the node is free or unpriceable."""
+    if _ntype(node) == "motiondirector":
+        director_target(_fields(node), node_id=_nid(node))
     by_kind = _entries_by_kind(catalogs)
     kind, model_id, entries = _listed(node, by_kind)
     if not entries:
@@ -3428,6 +3448,8 @@ def node_unit_usd(node, catalogs=None, graph=None):
 def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Optional[Mapping[str, list]] = None,
                         strict: bool = False) -> Estimate:
     """Sum a graph's per-run forecast.
+
+    An invalid Motion director target raises ``NanoodleError`` even without a catalog.
 
     ``catalogs`` is ``{"chat": [...], "image": [...], "video": [...], "audio": [...],
     "model3d": [...], "decision": [...]}`` — the same arrays ``/api/v1/*-models`` return,

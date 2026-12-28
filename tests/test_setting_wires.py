@@ -103,7 +103,7 @@ class WiredTextsTest(unittest.TestCase):
 
 
 class ModelListTest(MockedTest):
-    """The list of models that a run asks for when it cannot read a wire without it."""
+    """The list a run needs to read a wire or place a saved setting."""
 
     LIST = "/api/v1/image-models"
 
@@ -123,6 +123,30 @@ class ModelListTest(MockedTest):
         once = [("GET", self.LIST, False, None), ("POST", "/v1/images/generations", True, "high")]
         self.assertEqual([(request.method, request.path, "test-key" in str(request.headers), (request.json or {}).get("quality"))
                           for request in self.mock.requests], once * 2)
+
+    def test_a_saved_shape_asks_once_for_the_list_and_leaves_the_saved_options_alone(self):
+        self.mock.script("GET", self.LIST, {"json": {"data": CATALOG["image"]}})
+        self.mock.script("POST", "/v1/images/generations", image_response([PNG], cost=0))
+        fields = {"model": "steps", "prompt": "p", "aspect": "9:16", "modelOpts": {"aspect_ratio": "1:1"}}
+        wf = self.wf_dict({"nodes": [{"id": nid, "type": "image", "fields": fields} for nid in ("a", "b")]})
+        wf.estimate()
+        self.assertEqual(self.mock.requests, [])
+        with self.assertWarnsRegex(RuntimeWarning, "aspect_ratio"):
+            wf.run()
+        self.assertEqual([req.method for req in self.mock.requests], ["GET", "POST", "POST"])
+        self.assertNotIn("test-key", str(self.mock.requests[0].headers))
+        self.assertEqual([req.json["aspect_ratio"] for req in self.mock.requests[1:]], ["9:16", "9:16"])
+        self.assertEqual(wf.graph.node("a").fields["modelOpts"], {"aspect_ratio": "1:1"})
+
+    def test_known_broken_options_refuse_even_a_list_lookup(self):
+        for text in ("[1]", '{"n":' + "[" * 600 + "]" * 600 + "}"):
+            wired = graph("modelOpts", text, "tvideo", "clip")
+            wired["nodes"][1]["fields"]["resolution"] = "480p"
+            error = self.refused(self.wf_dict(wired))
+            self.assertNotIsInstance(error, RunError)
+            self.assertEqual((error.code, error.node_id), ("invalid-setting", "n"))
+            self.assertIn("modelOpts expects a JSON object", str(error))
+            self.assertEqual(self.mock.requests, [])
 
     def test_a_run_that_is_stopped_while_it_waits_sends_nothing_more(self):
         self.mock.script("GET", self.LIST, {"delay": 3, "json": {"data": CATALOG["image"]}})

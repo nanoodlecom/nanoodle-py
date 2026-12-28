@@ -1111,7 +1111,7 @@ EVERY_CATS = {
     "model3d": [{"id": "m/one", "pricing": {"per_run": 0.2}}],
 }
 EVERY_MODELS = {
-    "llm": "c/chat", "vision": "c/chat", "decide": "c/chat", "decide-branch": "c/chat",
+    "llm": "c/chat", "vision": "c/chat", "motiondirector": "c/chat", "decide": "c/chat", "decide-branch": "c/chat",
     "image": "i/one", "edit": "i/one", "inpaint": "i/one",
     "tvideo": "v/clip", "ivideo": "v/clip", "vedit": "v/clip", "lipsync": "v/clip", "music": "x/gen", "remix": "x/gen",
     "tts": "x/gen", "transcribe": "x/stt", "cleanvoice": "x/gen", "model3d": "m/one",

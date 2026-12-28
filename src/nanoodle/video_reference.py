@@ -25,7 +25,7 @@ from .sound_files import least_sound
 from .steps import as_dict, port_number
 from .unset import _JS_SPACE, js_number, js_parse_float, js_string, js_trim, js_truthy
 from .video_jobs import (MODE_KEYS, TALK, described, first_given, is_alias, is_layout_job, is_other_talk, is_set, is_sound_job,
-                         mode_of, option_values, param_of, show_when_ok, talk_key)
+                         mode_of, option_values, param_of, show_when_ok, talk_key, with_named_switch)
 
 # The names under which entries list their references, by the word a port starts with.
 REF_KEYS = {
@@ -418,8 +418,9 @@ def video_filled(inp):
 def video_job_opts(ntype, entry, opts, wired):
     """The model options to send. They name the job when the catalog's default is one this step cannot
     feed, or when wired references need another one. A task that was saved on Video edit is left out on the other steps,
-    which make a new clip, and so is a saved picture where a wire brings the character. Otherwise they are the saved
-    options, untouched."""
+    which make a new clip, and so is a saved picture where a wire brings the character. Give the sound switch the
+    name the model reads."""
+    opts = with_named_switch(entry, opts)
     if entry.params is not None:
         gone = {key for key in MODE_KEYS if is_other_talk(entry, key, opts.get(key))}
         if js_truthy(opts.get("task")) and not video_mode_ok(ntype, entry, "task", opts["task"]):

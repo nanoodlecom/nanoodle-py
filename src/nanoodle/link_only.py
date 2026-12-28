@@ -10,7 +10,7 @@ from .cleanvoice import CLEANVOICE_FILE
 from .decide import decide_mode
 from .errors import NanoodleError
 from .fields import number_of
-from .graph import IMG_PORT_RE, PICTURE_STEPS
+from .graph import IMG_PORT_RE, MOTION_FILMS, PICTURE_STEPS
 from .linked_sound import CLIP_FILE, SONG_FILE
 from .media import as_url
 from .steps import model_of, port_number
@@ -21,8 +21,9 @@ from .video_reference import video_port_with_file
 _HOLDS = {"upload": "image", "aupload": "audio", "vupload": "video", "mupload": "model"}
 # Steps that always make a new file here. What a model makes can be a link or a file, which shows only when it has run.
 _MAKES_FILE = frozenset((
-    "trim", "extractaudio", "mixaudio", "soundtrack", "combine", "overlayvideo", "vlettering", "vframes", "resize", "mask", "composite",
+    "trim", "extractaudio", "mixaudio", "soundtrack", "combine", "transitionvideo", "overlayvideo", "vlettering", "vframes", "resize", "mask", "composite",
     "lettering", "qr", "draw2d", "build3d", "game", "render3d", "slice-3d", "sprite-stack-render", "depthshift",
+    *MOTION_FILMS,
     "videosound"))
 # Some models of the steps that draw a picture answer with a link. The others answer with the picture itself.
 _LINKS_RE = re.compile("recraft-ai/", re.I)

@@ -412,10 +412,12 @@ class ValuesTest(RunCase):
 
     def test_a_wired_number_that_cannot_be_read_is_an_error(self):
         nodes, links = [step("t", "text", text="abc"), llm("a")], [link("t", "text", "a", "maxTokens")]
-        error = self.fail_graph(nodes, links)
-        self.assertEqual((error.code, error.result.nodes["a"].error),
-                         ("invalid-setting", 'maxTokens expects a number, got "abc"'))
-        self.assertEqual((self.http.bodies, error.result.cost_exact), ([], True))
+        with self.assertRaises(NanoodleError) as ctx:
+            self.run_graph([llm("paid"), *nodes], links)
+        self.assertNotIsInstance(ctx.exception, RunError)
+        self.assertEqual((ctx.exception.code, str(ctx.exception)),
+                         ("invalid-setting", 'maxTokens expects a number — got "abc" (node a)'))
+        self.assertEqual(self.http.bodies, [])
         nodes[0]["fields"]["text"] = " 25 "
         self.run_graph(nodes, links)
         self.assertEqual(self.http.bodies[0]["max_tokens"], 25)

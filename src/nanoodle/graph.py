@@ -9,7 +9,7 @@ import re
 
 from .branches import is_run_if, plan_branches, takes_run_if
 from .errors import LoadWarning, NanoodleError
-from .fields import is_true, number_of, strict_json
+from .fields import is_deep, is_true, json_text, number_of, strict_json
 from .media import is_data_url
 from .models import RETIRED_DECIDE_MODELS, current_model
 from .public_link import saved_link
@@ -63,6 +63,13 @@ def frame_count(fields, wires, node_id):
     return max(1, min(MAX_FRAMES, int(asked or 1)), wired_frames_floor(wires, node_id))
 
 
+def ensure_wired_frames(fields, wires, node_id):
+    """Keep every wired frame reachable. Leave any other out-of-range request for validation."""
+    floor = wired_frames_floor(wires, node_id)
+    if floor > max(1, number_of(fields.get("frames")) or 1):
+        fields["frames"] = floor
+
+
 _REFERENCES = [REF_PORT_RE, REF_VIDEO_PORT_RE, REF_AUDIO_PORT_RE]
 _PEOPLE = ["presenter_image", "presenter_audio", "guest_image", "guest_audio"]
 _STEMS = ("vocals", "drums", "bass", "guitar", "piano", "other")
@@ -96,6 +103,10 @@ NODE_TYPES = {
                    "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
     "build3d":    {"title": "Build 3D",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
                    "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
+    "motiondirector": {"title": "Motion director", "outputs": [("text", "text")], "network": True},
+    "particles":  {"title": "Particle backdrop", "outputs": [("video", "video")], "static": ["background"]},
+    "animate2d":  {"title": "Animate 2D",       "outputs": [("video", "video")], "static": ["image", "background"]},
+    "transitionimage": {"title": "Transition image", "outputs": [("video", "video")], "static": ["image", "image2"]},
     "image":      {"title": "Image",            "outputs": [("image", "image")],
                    "extra_source_ports": ("images",), "network": True},
     "edit":       {"title": "Edit",             "outputs": [("image", "image")],
@@ -162,6 +173,8 @@ NODE_TYPES = {
                    "dynamic": [SOUND_PORT_RE]},
     "trimvideo":  {"title": "Trim video",       "outputs": [("video", "video")],
                    "static": ["video"]},
+    "transitionvideo": {"title": "Transition video", "outputs": [("video", "video")],
+                        "static": ["video", "video2"]},
     "overlayvideo": {"title": "Overlay video",  "outputs": [("video", "video")],
                      "static": ["video", "top"]},
     "extractaudio": {"title": "Extract audio",  "outputs": [("audio", "audio")],
@@ -185,6 +198,10 @@ NODE_TYPES = {
 
 # The steps in which a chat model writes a program. They run two browsers as well.
 MAKER_TYPES = ("game", "draw2d", "build3d")
+IMAGE_TRANSITIONS = ("particlemorph", "inktransition")
+DIRECTOR_TARGETS = ("animate2d", *IMAGE_TRANSITIONS)
+MOTION_FILMS = ("particles", "animate2d", "transitionimage")
+MOTION_STEPS = (*MOTION_FILMS, "motiondirector")
 
 # Field overrides consumed by the SDK runners. Keep their wireability independent
 # of stored values and modes: for example a Choice can set a downstream model.
@@ -194,6 +211,8 @@ _IMAGE_FIELDS = ("model", "prompt", "size", "seed", "modelOpts", "customCivitaiA
 _VIDEO_FIELDS = ("model", "prompt", "size", "resolution", "aspect", "duration", "fps", "num_samples", "modelOpts")
 _AUDIO_FIELDS = ("model", "prompt", "response_format", "extraJson")
 _MAKER_FIELDS = ("model", "prompt", "rounds", "reasoningEffort")
+_PARTICLE_FIELDS = ("effect", "density", "cycles", "seed", "aspect", "duration")
+_TRANSITION_FIELDS = ("playback", "hold", "duration", "aspect", "seed", "plan")
 _WIRE_FIELDS = {
     "text": ("text",),
     "upload": ("image", "optional"),
@@ -208,6 +227,11 @@ _WIRE_FIELDS = {
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
+    "particles": _PARTICLE_FIELDS,
+    "animate2d": (*_PARTICLE_FIELDS, "path", "size", "travel", "backdrop", "color", "plan", "layout", "clip"),
+    "transitionimage": ("effect", "mode", "morphFit", "word", "scatter", "backdrop", "direction", "detail", "fit", "color",
+                        *_TRANSITION_FIELDS),
+    "motiondirector": ("model", "prompt", "plan"),
     "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
     "edit": (*_IMAGE_FIELDS, "variations"),
     "inpaint": (*_IMAGE_FIELDS, "variations"),
@@ -237,6 +261,7 @@ _WIRE_FIELDS = {
     "soundtrack": ("loop", "keepSound", "videoVolume", "audioVolume"),
     "mixaudio": ("mode",),
     "trimvideo": ("start", "length", "size"),
+    "transitionvideo": ("effect", "duration"),
     "overlayvideo": ("place", "x", "y", "scale", "start", "ending", "sound"),
     "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
     "remix": (*_AUDIO_FIELDS, "lyrics", "duration", "music_mode", "strength", "repainting_start", "repainting_end"),
@@ -399,11 +424,6 @@ def output_ports(ntype, ports):
     return [(port, kinds.get(port, port)) for port in ports]
 
 
-def _wire_path(link):
-    source, target = ("(missing)" if node is None else node for node in (link.from_node, link.to_node))
-    return "wire %s.%s → %s.%s" % (source, link.from_port, target, link.to_port)
-
-
 def is_input_port(node, port):
     spec = node.spec()
     return isinstance(port, str) and (port in spec.get("static", ())
@@ -425,32 +445,70 @@ def is_field_target(node, port):
             or (port == "timeoutMs" and not node.spec().get("note")))
 
 
+def sources_of(graph, links, port):
+    """Source node, output port and type for checking a paired sprite sheet and layout."""
+    return [(link.from_node, link.from_port, graph.node(link.from_node).type)
+            for link in links if link.to_port == port]
+
+
+def _wrong_motion_wire(source, target, link):
+    """Keep a file out of a paid prompt, even in hand-written graphs."""
+    if target.type not in (*MOTION_STEPS, "transitionvideo") or is_run_if(link):
+        return None
+    port = link.from_port
+    kind = dict(outputs_of(source)).get(port)
+    if kind is None:
+        if source.type == "endpoint":
+            kind = "image" if port == "images" else port
+        elif port in ("decision", "yes", "no"):
+            kind = "text"
+        elif re.fullmatch(r"images|layers|picture[1-9][0-9]?|frame[1-9][0-9]*", port):
+            kind = "image"
+    if target.type == "transitionvideo":
+        video = link.to_port in ("video", "video2")
+        if kind != ("video" if video else "text"):
+            return "Connect a video to this clip input." if video else "Connect text to this transition setting."
+        return None
+    if link.to_port in ("image", "image2", "background"):
+        if kind != "image":
+            return "Connect a picture to this animation input."
+    elif kind != "text":
+        return "Connect a text output to this motion setting."
+    return None
+
+
 def wire_problem(graph, link):
     """The first structural problem of a wire kept for inspection as (code, message), or None."""
     source, target = graph.node(link.from_node), graph.node(link.to_node)
-    wire = _wire_path(link)
-    if source is None:
-        return "missing-wire-node", '%s references missing source node "%s"' % (wire, link.from_node or "")
-    if target is None:
-        return "missing-wire-node", '%s references missing target node "%s"' % (wire, link.to_node or "")
-    if source.type in NODE_TYPES and not _is_source_port(source, link.from_port):
-        return "invalid-source-port", ('%s uses undeclared source port "%s" on %s'
-                                       % (wire, link.from_port, display_name(source)))
+    src, dst = ("(missing)" if nid is None else nid for nid in (link.from_node, link.to_node))
     port = link.to_port
-    if port == "onError" or (target.type == "decide" and port == "branch"):
+    wire = f"wire {src}.{link.from_port} → {dst}.{port}"
+    if source is None:
+        return "missing-wire-node", (f'Wire to node "{dst}" references missing source node "{src}". '
+                                     'Reconnect or remove the wire.')
+    if target is None:
+        return "missing-wire-node", (f'Wire from node "{src}" references missing target node "{dst}". '
+                                     'Reconnect or remove the wire.')
+    if source.type in NODE_TYPES and not _is_source_port(source, link.from_port):
+        return "invalid-source-port", (f'Node "{src}" has no output port "{link.from_port or "(missing)"}". '
+                                       f'Reconnect its wire to node "{dst}".')
+    if target.type in NODE_TYPES and (port == "onError" or (target.type == "decide" and port == "branch")
+                                      or (target.type == "motiondirector" and port == "target")):
         return "unsupported-target-port", (
-            '%s feeds "%s" of %s, which decides how the graph runs and cannot come from a wire.'
-            % (wire, port, display_name(target)))
+            f'{wire} uses unsupported target port "{port}" — it has to be fixed in the graph and cannot come from a wire')
     if target.type in NODE_TYPES and not is_input_port(target, port) and not is_field_target(target, port) and not (
             is_run_if(link) and takes_run_if(target.type)):
-        return "invalid-target-port", ('%s uses undeclared target port "%s" on %s'
-                                       % (wire, port, display_name(target)))
+        return "invalid-target-port", (f'Node "{dst}" has no input port "{port or "(missing)"}". '
+                                       f'Reconnect its wire from node "{src}".')
     if source.type in NODE_TYPES and target.type in NODE_TYPES:
+        wrong = _wrong_motion_wire(source, target, link)
+        if wrong:
+            return "invalid-target-port", f"{wire}: {wrong}"
         # Anywhere else the file would go out as megabytes of base64 in a paid prompt.
         if source.type == "dupload" and link.from_port == "document":
             if port != "document":
-                return "invalid-target-port", ("%s: a document goes only into the “document” port of an LLM step — wire "
-                                               "“text” to %s" % (wire, display_name(target)))
+                return "invalid-target-port", (f'Node "{src}" gives a document, and "{port}" of node "{dst}" takes none. '
+                                               'Use its text output, or a "document" port.')
         elif target.type == "llm" and port == "document":
             return "invalid-target-port", ("%s: the “document” port takes only the “document” output of a Document input"
                                            % wire)
@@ -501,8 +559,6 @@ def _scrub_media_placeholders(nid, fields, warnings, ntype=None):
 
 
 _TOO_DEEP = "invalid workflow JSON — nested too deeply"
-# Lists and objects inside each other. No workflow needs as many, and what reads them calls itself for each.
-_DEEPEST = 300
 
 
 def parse_graph_json(data):
@@ -513,16 +569,6 @@ def parse_graph_json(data):
         raise NanoodleError(_TOO_DEEP, code="invalid-json") from None
     except ValueError as error:
         raise NanoodleError("invalid workflow JSON — %s" % error, code="invalid-json") from error
-
-
-def _check_depth(data):
-    inside = [data]
-    for _ in range(_DEEPEST):
-        items = (item for each in inside for item in (each.values() if isinstance(each, dict) else each))
-        inside = list({id(item): item for item in items if isinstance(item, (dict, list, tuple))}.values())
-        if not inside:
-            return
-    raise NanoodleError(_TOO_DEEP, code="invalid-json")
 
 
 _NOT_A_GRAPH = "workflow JSON must be an object with a 'nodes' list"
@@ -561,13 +607,15 @@ def materialize(data, warnings=None):
     raw_nodes = data.get("nodes")
     if not isinstance(raw_nodes, (list, tuple)):
         raise NanoodleError(_NOT_A_GRAPH, code="invalid-graph")
-    _check_depth(data)
+    if is_deep(data):
+        raise NanoodleError(_TOO_DEEP, code="invalid-json")
     raw_links = data.get("links")
     if raw_links is not None and not isinstance(raw_links, (list, tuple)):
         raise NanoodleError("workflow JSON must have its 'links' as a list", code="invalid-graph")
     warnings = warnings if warnings is not None else []
 
     nodes = {}
+    legacy_morphs = set()
     for position, raw in enumerate(raw_nodes, 1):
         def invalid(issue):
             return NanoodleError(f"node at position {position} {issue}", code="invalid-node-record")
@@ -584,6 +632,8 @@ def materialize(data, warnings=None):
         ntype = raw.get("type")
         if not isinstance(ntype, str) or not js_trim(ntype):
             raise invalid("has a missing or invalid type (expected a non-empty string)")
+        if ntype in IMAGE_TRANSITIONS:
+            ntype = "transitionimage"
         if ntype == "audio":  # legacy alias
             ntype = "tts"
         if ntype == "decide-branch":
@@ -600,6 +650,19 @@ def materialize(data, warnings=None):
         if fields is not None and not isinstance(fields, dict):
             raise invalid("has invalid fields (expected an object)")
         fields = dict(fields or {})
+        name = _node_name(raw)
+        if raw["type"] in IMAGE_TRANSITIONS:
+            fields["effect"] = raw["type"]
+            if raw["type"] == "particlemorph":
+                legacy_morphs.add(nid)
+            if raw["type"] == "particlemorph" and fields.get("fit") is not None:
+                fit = fields.pop("fit")
+                if fields.get("morphFit") is None:
+                    fields["morphFit"] = fit
+            if not js_trim(name or ""):  # preserve the original output key
+                name = "Ink transition" if raw["type"] == "inktransition" else "Particle morph"
+        if ntype in ("motiondirector", "transitionimage") and isinstance(fields.get("plan"), dict):
+            fields["plan"] = json_text(fields["plan"])
         if raw.get("type") == "decide-branch":
             fields["branch"] = True
         if ntype == "decide" and js_trim(js_string(fields.get("model"))) in RETIRED_DECIDE_MODELS:
@@ -612,7 +675,7 @@ def materialize(data, warnings=None):
             fields[linked[0]] = linked[1]
         elif recipe:    # the saved picture of the step, which is drawn when it runs
             fields["image"] = recipe
-        nodes[nid] = Node(nid, ntype, fields, _node_name(raw))
+        nodes[nid] = Node(nid, ntype, fields, name)
 
     graph = Graph(nodes, [], warnings)
     for raw in raw_links or ():
@@ -620,6 +683,8 @@ def materialize(data, warnings=None):
         (fn, fp), (tn, tp) = _endpoint(raw.get("from")), _endpoint(raw.get("to"))
         # migration: legacy music/tts inbound "text" port is now "prompt"
         target = graph.node(tn)
+        if tp == "fit" and tn in legacy_morphs:
+            tp = "morphFit"
         if tp == "text" and target is not None and target.type in ("music", "tts"):
             tp = "prompt"
         link = Link(raw.get("id"), fn, fp, tn, tp)

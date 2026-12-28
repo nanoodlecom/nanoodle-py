@@ -5,7 +5,7 @@ import math
 import re
 
 from .errors import NanoodleError
-from .fields import json_text, round_half_up, wired_text
+from .fields import is_deep, json_text, round_half_up, wired_text
 from .steps import as_dict
 from .unset import js_parse_float, js_string, js_trim, js_truthy
 
@@ -71,7 +71,9 @@ def _plain_text(answer):
     nested = as_dict(answer.get("data"))
     text = next((v for v in (answer.get("transcription"), answer.get("text"), nested.get("transcription"),
                              nested.get("text")) if v is not None), None)
-    return js_string(text) if isinstance(text, list) else None if text is None else wired_text(text)
+    if text is None or is_deep(text):
+        return None
+    return js_string(text) if isinstance(text, list) else wired_text(text)
 
 
 def _words_of(answer):
@@ -126,7 +128,7 @@ def _pieces(listed):
     for item in listed if isinstance(listed, list) else ():
         item = as_dict(item)
         text = next((item[key] for key in ("text", "word") if item.get(key) is not None), "")
-        if item.get("type") != "spacing" and js_trim(js_string(text)):
+        if item.get("type") != "spacing" and not is_deep(item) and js_trim(js_string(text)):
             pieces.append({
                 "start": js_parse_float(item.get("start")), "end": js_parse_float(item.get("end")),
                 "text": js_trim(js_string(text)),

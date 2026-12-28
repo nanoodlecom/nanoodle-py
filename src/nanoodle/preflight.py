@@ -17,10 +17,10 @@ from .content import absolute_link
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
 from .fitted_sound import Held, check_held, held_too_large
-from .graph import (NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, display_name, field_wires, locked_node,
-                    optional_node, picture_number, topo_order, wire_problem)
+from .graph import (MOTION_STEPS, NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, display_name, ensure_wired_frames,
+                    field_wires, locked_node, optional_node, picture_number, sources_of, topo_order, wire_problem)
 from .input_wires import can_omit_output, conditional_nodes
-from .inputs import input_value, setting_value, stored_field, takes_text, tidy_fields, wired_field
+from .inputs import input_value, may_misread, setting_value, stored_field, takes_text, tidy_fields, wired_field
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .known_picture import known_picture
@@ -30,6 +30,7 @@ from .media import MEDIA_INLINE_MAX, as_url, is_data_url, is_media_link, is_svg_
 from .missing_outputs import check_still_render, is_still_render
 from .model3d_request import is_mesh_link, move_views, needs_model3d_entry, wired_meshes
 from .models import SVG_MODELS
+from .motion_director import check_motion_targets
 from .own_links import LINKED_SOUND_STEPS, check_written_link
 from .picture_lists import takes_list
 from .picture_sets import Settled, check_pictures_planned, counts_pictures, list_asked_for, planned_list
@@ -40,6 +41,7 @@ from .qr_code import or_plain, own_sides
 from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
                            portrait_room, sound_too_long)
 from .run_only_if import opens_run_if
+from .saved_settings import needs_entry
 from .setting_ports import is_setting_port
 from .shared_inputs import static_competing_input_issues
 from .speech_parts import texts_to_speak
@@ -102,7 +104,7 @@ _CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsy
                                         "vedit"),
                               "refaudio": ("tvideo", "ivideo", "vedit"),
                               "presenter_audio": ("tvideo", "vedit"), "guest_audio": ("tvideo", "vedit")},
-                  "vupload": {"video": ("trimvideo", "overlayvideo", "extractaudio", "vframes", "vlettering"),
+                  "vupload": {"video": ("trimvideo", "transitionvideo", "overlayvideo", "extractaudio", "vframes", "vlettering"),
                               "top": ("overlayvideo",), "vid": ("game",)},
                   "mupload": {"mesh": ("game", "build3d")}}
 
@@ -136,9 +138,15 @@ def apply_inputs(graph, found):
 def _apply_settings(graph, resolver, settings):
     """Write the overrides. Values that cannot be used are reported together."""
     refused = []
+    # A saved Particle morph accepts its old fit key even if this run switches
+    # effects. Use the saved effects so option order cannot change the meaning.
+    morphs = {n.id for n in graph.nodes.values()
+              if n.type == "transitionimage" and n.fields.get("effect") == "particlemorph"}
     for key, value in settings.items():
         spec = resolver.resolve(key)
         target = graph.node(spec.node_id)
+        if spec.field == "fit" and target.id in morphs and value in ("auto", "original"):
+            spec = resolver.resolve(target.id + ".morphFit")
         if spec.locked:
             raise NanoodleError("setting %r targets locked node %s (%s)"
                                 % (key, target.id, display_name(target)), code="locked",
@@ -249,7 +257,9 @@ def _brought_fields(node, links, text_of):
     """What these wires are sure to put into the fields of a step. The settings that planned_settings reads are not among
     them."""
     brought = {}
-    for port in dict.fromkeys(link.to_port for link in links):
+    # As at run time, check the timeout after the other wired fields.
+    ports = dict.fromkeys(link.to_port for link in links)
+    for port in sorted(ports, key=lambda port: port == "timeoutMs"):
         text = UNKNOWN if is_setting_port(node.type, port) else brought_to(port, links, text_of)
         if text is not UNKNOWN:
             brought[port] = stored_field(node, port) if text is None else wired_field(node, port, text)
@@ -311,18 +321,26 @@ class _Planner(object):
         return model is not UNKNOWN and len(texts_to_speak(
             Node(node.id, node.type, {"model": model}), self._spoken(node), self.catalog)) > 1
 
-    def _is_listed_job(self, node):
+    def _is_listed_job(self, node, model, fills):
         """Only the entry of a model says how to ask for some jobs of a video, what becomes of the prompt beside a list of
         shots, and how a 3D model takes more than one picture."""
-        model = self._model(node)
+        if MODEL_KINDS.get(node.type) == "video" and brought_to("modelOpts", fills, self.text_of) is UNKNOWN:
+            return True
         return needs_video_list(node.type, None if model is UNKNOWN else model, as_dict(node.fields.get("modelOpts"))) or any(
             (link.to_port == "multi_prompt" or (node.type == "model3d" and needs_model3d_entry(link))) and self._brings(link)
             for link in self.wires.inbound(node.id))
 
-    def lacks_list(self, node):
+    def lacks_list(self, node, planned=None):
+        fills, model = self._fills(node), self._model(node)
+        if planned is None:
+            try:
+                fields = {**node.fields, **self._brings_early(node, fills)}
+                planned = Node(node.id, node.type, fields, node.name)
+            except NanoodleError:
+                planned = node  # settle reports the error if this step is certain to run
         counts = (counts_pictures(node, self.wires.outbound(node.id)) or self._is_long(node)
-                  or self._is_listed_job(node))
-        return lacks_list(node.type, self._model(node), self._bringing(node.id), self.catalog, counts)
+                  or self._is_listed_job(planned, model, fills) or needs_entry(planned, model, fills, self.text_of))
+        return lacks_list(node.type, model, self._bringing(node.id), self.catalog, counts)
 
     def missing(self):
         """The kinds of the lists that some step waits for."""
@@ -333,6 +351,24 @@ class _Planner(object):
         """Is this wire not left without a value by a run that goes on? A game can lack each of its pictures."""
         source = self.graph.node(link.from_node)
         return link.from_node in self.certain and source.type != "game" and not can_omit_output(source, link.from_port)
+
+    def _sure_picture(self, link):
+        """An optional upload may have to wait for another step to supply its picture."""
+        if not self._is_sure(link):
+            return False
+        source, later = self.settled[link.from_node]
+        if source.type != "upload":
+            return True
+        if "image" in later:
+            return not optional_node(source) and "optional" not in later
+        return not is_blank(source.fields.get("image"))
+
+    def sure_motion_port(self, nid, port):
+        """One guaranteed picture activates fit. Every writer must be certain for a scalar control."""
+        links = (link for link in self.wires.inbound(nid) if link.to_port == port)
+        if port == "image2":
+            return any(map(self._sure_picture, links))
+        return all(map(self._is_sure, links))
 
     def _setting_text(self, link):
         """What a wire brings to a setting. A file that an input step holds is no text for one, which its base64 or its link
@@ -354,23 +390,31 @@ class _Planner(object):
         return (source.type not in ("decide", "compare", "endpoint") and not optional_node(source)
                 and source.fields.get("onError") != "skip")
 
-    def _fields(self, node):
-        """(the fields of a step as they will run, the names of those that only the run can tell)."""
-        fills, model, unlisted = self._fills(node), self._model(node), self.lacks_list(node)
-        # The editor looks this far ahead for a film, which may stand behind steps that cost money. The others are
-        # free, and what they cannot do is certain. A blank text is certain for every step.
-        ahead = node.type in ("vlettering", "upload", "aupload", "vupload", "dupload", "split", "compare")
+    def _brings_early(self, node, fills):
+        """Check known numbers, colors, JSON and blank texts before any paid step, plus all fields for these steps."""
+        ahead = node.type in (*MOTION_STEPS, "transitionvideo", "vlettering", "upload", "aupload", "vupload", "dupload", "split", "compare")
 
         def is_blank_text(port):
             text = brought_to(port, fills, self.text_of)
             return isinstance(text, str) and not js_trim(text)
-        brought = _brought_fields(node, [link for link in fills if ahead or is_blank_text(link.to_port)], self.text_of)
-        fields, known = node.fields, set()
+        early = [link for link in fills if ahead or may_misread(node.type, link.to_port) or is_blank_text(link.to_port)]
+        brought = _brought_fields(node, early, self.text_of)
+        if node.type == "vframes" and "frames" in brought:
+            ensure_wired_frames(brought, self.wires, node.id)
+        return brought
+
+    def _fields(self, node):
+        """(the fields of a step as they will run, the names of those that only the run can tell)."""
+        fills = self._fills(node)
+        brought = self._brings_early(node, fills)
+        fields, known = {**node.fields, **brought}, set()
+        planned = Node(node.id, node.type, fields, node.name)
+        model, unlisted = self._model(node), self.lacks_list(node, planned)
         if unlisted and self.is_last:
             refuse_unread(node.type, fills, self._brings_text)
         waits = unlisted and not self.is_last
         if model is not UNKNOWN and not waits:
-            fields, known = planned_settings(node, model, fills, self._setting_text, self.catalog)
+            fields, known = planned_settings(planned, model, fills, self._setting_text, self.catalog)
         later = {port for port in self._pending(node) - brought.keys() - known
                  if brought_to(port, fills, self.text_of) is not None}
         # The list is asked for next, and then all this is checked again.
@@ -502,12 +546,17 @@ def check_steps(planner, steps):
                    if node.type in ("mask", "qr") else None)
         with blamed(node):
             step = planner.step(node)
+            check_motion_targets(step.node, graph, wires.inbound(node.id), planner.certain,
+                                 effect_known="effect" not in step.later)
             check_step(step.node, step.ports, step.later, planner.catalog, step.media, step.blank, step.lists, picture,
-                       "text" in step.taken, step.spoken, planner.link_to(node), planner.meshes_to(node))
+                       "text" in step.taken, step.spoken, planner.link_to(node), planner.meshes_to(node),
+                       sources=partial(sources_of, graph, wires.inbound(node.id)),
+                       sure_motion_port=partial(planner.sure_motion_port, node.id))
             planner.check_words(node)
             check_still_render(wires.inbound(node.id), planner.still_of, lambda link: True)
             _check_locked_inputs(step.node, {*step.ports, *step.blank, *step.later})
-        held = None if step.later & {"model", "extraJson"} else held_too_large(step.node, step.media, planner.catalog)
+        held = (None if step.later & {"model", "modelOpts", "extraJson"}
+                else held_too_large(step.node, step.media, planner.catalog))
         planned.append(step._replace(held=held))
     # A "run only if" that waits for a picture nobody makes would never let its step run.
     for node in graph.nodes.values():

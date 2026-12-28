@@ -1,9 +1,9 @@
 """Reading the price tables of a catalog, and the notes on where that took a guess."""
 
 import math
-import re
 import threading
 
+from .unset import js_keys as _js_keys
 from .unset import js_number, js_string, js_trim
 
 
@@ -96,26 +96,6 @@ def _probed(fn):
         return {"v": fn(), "why": why}
     finally:
         _state.guesses = saved
-
-
-_ARRAY_INDEX_RE = re.compile(r"0|[1-9][0-9]{0,9}")
-
-
-def _js_keys(d):
-    """The keys of ``d`` in the order JavaScript lists an object's keys: whole
-    numbers written plainly ("0", "10"; not "07", "-1" or "1.5") first, from
-    the smallest, then the others as written. A catalog parsed in JavaScript
-    comes out in that order, so where the estimate takes a first key or keeps
-    the first of equal entries, both libraries pick the same one."""
-    whole, rest = [], []
-    for k in d:
-        s = k if isinstance(k, str) else js_string(k)
-        if _ARRAY_INDEX_RE.fullmatch(s) and int(s) < 2 ** 32 - 1:
-            whole.append((int(s), k))
-        else:
-            rest.append(k)
-    whole.sort(key=lambda x: x[0])
-    return [k for _n, k in whole] + rest
 
 
 def _tier_entry(map_, tier):

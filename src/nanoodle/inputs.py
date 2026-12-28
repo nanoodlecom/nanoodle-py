@@ -12,11 +12,13 @@ import re
 from .documents import check_document, store_document
 from .errors import NanoodleError
 from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
-                     strict_json, text_of, timeout_ms, wired_text)
+                     safe_json, text_of, timeout_ms, wired_text)
+from .graph import MOTION_FILMS
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import (MEDIA_INLINE_MAX, MediaRef, as_url, is_data_url, kind_of_file, make_data_url, media_from_file,
                     request_too_large)
 from .models import current_model
+from .motion_plan import director_target
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
 
@@ -33,6 +35,8 @@ def _field_kinds():
              ("inpaint", "image"): "image", ("inpaint", "mask"): "image", ("model3d", "image"): "image"}
     for specs in (INPUT_SPECS, SETTING_SPECS):
         for ntype, rows in specs.items():
+            if ntype in (*MOTION_FILMS, "transitionvideo"):   # these steps validate raw settings
+                continue
             kinds.update({(ntype, row[0]): row[2] for row in rows})
     return kinds
 
@@ -44,7 +48,8 @@ def _option_words(options):
 def _field_words():
     """(node type, field) -> the words of every yes/no field and closed list of choices, for known_word."""
     words = {(ntype, field): BOOLEAN_WORDS if kind == "boolean" else _option_words(options)
-             for ntype, rows in SETTING_SPECS.items() for field, _label, kind, _default, options, *more in rows
+             for ntype, rows in SETTING_SPECS.items() if ntype not in (*MOTION_FILMS, "transitionvideo")
+             for field, _label, kind, _default, options, *more in rows
              if kind == "boolean" or (kind == "select" and options and not (more and more[0].get("open")))}
     del words["decide", "gate"]     # it stops everything below it, so only true and "true" switch it on
     return words
@@ -63,7 +68,7 @@ _TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode"), "llm": ("documen
 def _json_of(kind):
     def read(text):
         try:
-            value = strict_json(text)
+            value = safe_json(text)
         except (ValueError, RecursionError):
             return None
         return value if isinstance(value, kind) else None
@@ -72,6 +77,12 @@ def _json_of(kind):
 
 # Fields that hold an object or a list. By wire they arrive as JSON text.
 _WIRED_JSON = {"modelOpts": (_json_of(dict), "a JSON object"), "loras": (_json_of(list), "a JSON list")}
+
+
+def may_misread(ntype, field):
+    """Could the step refuse the text of a wire as a number, color, JSON, timeout or link?"""
+    return (_FIELD_KINDS.get((ntype, field)) in _READERS or field in _WIRED_JSON
+            or field in ("extraJson", "timeoutMs") or (field == "url" and ntype != "endpoint"))
 
 
 # ---- run inputs ------------------------------------------------------------------
@@ -180,37 +191,41 @@ def setting_value(spec, value, stored):
     "true", a mode it does not know falls back to the first mode, and a number
     it cannot read is dropped. A typo would therefore become a different run.
     Normalize what is clearly meant (True, "yes", "JSON" in any case) and refuse
-    the rest before the first request. The ``stored`` value may always be sent back.
+    the rest before the first request. A repeated value is accepted unless it names an invalid animation.
     """
     def refuse(message, *args):
         return NanoodleError("setting %r " % spec.key + message % args, code="invalid-setting")
 
+    if spec.field == "target":  # Motion director must choose an animation even on a repeated override.
+        return director_target({"target": value})
     if isinstance(value, (dict, list, tuple, set, bytes, bytearray, MediaRef)):
         raise refuse("expects a single value — got %s", kind_name(value))
     if is_blank(value):
         return value
-    if js_trim(js_string(value)) == js_trim(js_string("" if stored is None else stored)):
-        return js_string(value)
+    # Normalize even a repeated override. Motion films read the stored fields verbatim.
+    same = js_trim(js_string(value)) == js_trim(js_string("" if stored is None else stored))
     if spec.kind == "boolean":
         word = known_word(BOOLEAN_WORDS, value)
-        if word in ("true", "false"):
-            return word
+        if same or word in ("true", "false"):
+            return js_string(word)
         raise refuse("is a switch — use true or false, got %r", value)
     if spec.kind in _READERS:
         read, what = _READERS[spec.kind]
-        number = read(value)
-        if number is None:
+        parsed = read(value)
+        if same:
+            return parsed if spec.kind == "color" and parsed else js_string(value)
+        if parsed is None:
             raise refuse("expects %s — got %r", what, value)
-        if spec.min is not None and number < spec.min:
+        if spec.min is not None and parsed < spec.min:
             raise refuse("must be at least %s — got %r", js_string(spec.min), value)
-        if spec.max is not None and number > spec.max:
+        if spec.max is not None and parsed > spec.max:
             raise refuse("must be at most %s — got %r", js_string(spec.max), value)
-        return value
+        return parsed if spec.kind == "color" else value
     options = fixed_setting_options(spec)
     if options:
         option = known_word(_option_words(options), value)
-        if option in options:
-            return option
+        if same or option in options:
+            return js_string(option)
         raise NanoodleError("invalid choice %r for setting %s — options: %s"
                             % (value, spec.key, ", ".join(options)), code="invalid-setting")
     return js_string(value)     # as the editor saves it
@@ -242,6 +257,9 @@ def _read_field(node, field):
 
 def tidy_fields(node, wired):
     """Read the stored fields, but none of the ``wired`` ones: see ``stored_field``."""
+    # This setting cannot be wired. Check it after overrides, even on a conditional or skippable step.
+    if node.type == "motiondirector" and "target" in node.fields:
+        node.fields["target"] = director_target(node.fields, node_id=node.id)
     for field in node.fields:
         if field not in wired:
             node.fields[field] = _read_field(node, field)
@@ -275,7 +293,7 @@ def wired_field(node, field, value):
         read, what = _READERS.get(kind) or _WIRED_JSON[field]
         value = read(text)
         if value is None:
-            raise NanoodleError("%s expects %s, got %s" % (field, what, shown(text[:60])), code="invalid-setting")
+            raise NanoodleError("%s expects %s — got %s" % (field, what, shown(text[:60])), code="invalid-setting")
         return value
     if kind == "model" and text:
         return current_model(node.type, text)
