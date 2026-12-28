@@ -491,7 +491,8 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
 
 
 def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(), lists=None, picture=None,
-               text_wired=False, spoken="", link=lambda port: None, meshes=lambda port: (), sources=lambda port: ()):
+               text_wired=False, spoken="", link=lambda port: None, meshes=lambda port: (), sources=lambda port: (),
+               sure_motion_port=lambda port: True):
     """Raise the first reason ``node`` cannot run.
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
@@ -503,6 +504,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     port bring a "file", a "drawn" picture, an "http" or an "https" link? None when that is not known (link_only.py).
     ``meshes(port)``: the kinds of 3D file that input steps bring to a port, "" where nobody knows.
     ``sources(port)``: all wired sources in preflight, the ones that supplied a value during the run.
+    ``sure_motion_port(port)``: whether the end picture or the writers of a motion setting are certain.
     """
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     lists, media = lists or {}, media or {}
@@ -561,7 +563,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     if node.type in MOTION_FILMS:
         from .motion import check_motion
         check_motion(node.type, node.fields, known=lambda field: field not in wired_fields,
-                     has=ports.__contains__, sources=sources)
+                     has=ports.__contains__, sources=sources, sure=sure_motion_port)
     else:
         _check_settings(node, wired_fields, catalog)
     if node.type == "mixaudio" and "mode" not in wired_fields:

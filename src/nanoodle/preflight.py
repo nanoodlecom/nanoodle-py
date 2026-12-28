@@ -346,6 +346,24 @@ class _Planner(object):
         source = self.graph.node(link.from_node)
         return link.from_node in self.certain and source.type != "game" and not can_omit_output(source, link.from_port)
 
+    def _sure_picture(self, link):
+        """An optional upload may have to wait for another step to supply its picture."""
+        if not self._is_sure(link):
+            return False
+        source, later = self.settled[link.from_node]
+        if source.type != "upload":
+            return True
+        if "image" in later:
+            return not optional_node(source) and "optional" not in later
+        return not is_blank(source.fields.get("image"))
+
+    def sure_motion_port(self, nid, port):
+        """One guaranteed picture activates fit. Every writer must be certain for a scalar control."""
+        links = (link for link in self.wires.inbound(nid) if link.to_port == port)
+        if port == "image2":
+            return any(map(self._sure_picture, links))
+        return all(map(self._is_sure, links))
+
     def _setting_text(self, link):
         """What a wire brings to a setting. A file that an input step holds is no text for one, which its base64 or its link
         tells before the run."""
@@ -525,7 +543,8 @@ def check_steps(planner, steps):
             check_motion_targets(step.node, graph, wires.inbound(node.id), planner.certain)
             check_step(step.node, step.ports, step.later, planner.catalog, step.media, step.blank, step.lists, picture,
                        "text" in step.taken, step.spoken, planner.link_to(node), planner.meshes_to(node),
-                       sources=partial(sources_of, graph, wires.inbound(node.id)))
+                       sources=partial(sources_of, graph, wires.inbound(node.id)),
+                       sure_motion_port=partial(planner.sure_motion_port, node.id))
             planner.check_words(node)
             check_still_render(wires.inbound(node.id), planner.still_of, lambda link: True)
             _check_locked_inputs(step.node, {*step.ports, *step.blank, *step.later})

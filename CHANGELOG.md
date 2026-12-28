@@ -8,7 +8,8 @@
   one chat request. Set `target` to `animate2d`, `particlemorph` or `inktransition`.
   Only an omitted target defaults to `animate2d`. Runs and cost estimates reject
   blank, null and unrecognized targets. Python checks the starting plan and rejects
-  files in text inputs before spending.
+  files in text inputs before spending. It also stops before the chat request if
+  an animation would use the entire plan as a single setting such as size or path.
   It applies the reply in memory and validates the result. If the reply cannot be used,
   the step reports `empty-result` with its cost and makes no further requests.
 - **Animate 2D** (`animate2d`) moves a cutout or a Draw 2D sprite sheet along a path.

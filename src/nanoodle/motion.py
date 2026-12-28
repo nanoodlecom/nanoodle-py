@@ -9,7 +9,7 @@ from .errors import NanoodleError
 from .fields import json_text, number_of
 from .graph import NODE_TYPES
 from .local_media import _data_url_from_file, h264_args, work_folder
-from .motion_plan import INVALID_TARGET, SCENES, read_json, read_plan
+from .motion_plan import INVALID_TARGET, PLAN_CONTROLS, SCENES, read_json, read_plan
 from .page_film import PageFilm, pictures_for
 from .prompt_caps import utf16_len
 from .unset import js_keys, js_number, js_string, js_trim, js_truthy
@@ -110,14 +110,44 @@ def read_transition_plan(ntype, value=None, fields=None, *, code="invalid-settin
     return plan
 
 
-def _director_supplies_plan(known, sources):
-    """Only directors are certain to replace all the motion controls when the plan arrives."""
-    writers = () if known("plan") else sources("plan")
+def _all_directors(writers):
     return bool(writers) and all(kind == "motiondirector" for _, _, kind in writers)
 
 
-def _transition(ntype, fields, *, known, has, sources):
-    complete = _director_supplies_plan(known, sources)
+def _check_director_controls(ntype, fields, known, has, sources, sure):
+    """A director emits JSON object text. Use the normal setting checks on that shape before buying the edit."""
+    def check(*controls):
+        for name in controls:
+            if not known(name) and _all_directors(sources(name)) and sure(name):
+                fields[name] = "{}"
+
+    check("aspect")
+    if ntype in _TRANSITIONS:
+        check("color")
+        if known("plan"):
+            check(*_TRANSITIONS[ntype])
+        if ntype == "inktransition":
+            check("fit")
+        else:
+            check("mode", "backdrop")
+            if not known("fit") and has("image2") and sure("image2"):
+                check("fit")
+        return
+
+    check("duration")
+    if ntype == "animate2d":
+        check("backdrop", "color")
+        if known("plan"):
+            check(*PLAN_CONTROLS)
+        # The particle layer can still be switched off by a pending effect or plan.
+        effect = fields.get("effect")
+        explicit = isinstance(effect, str) and js_trim(effect).lower() not in ("", "plan")
+        if not known("effect") or (not explicit and not known("plan")):
+            return
+    check("density", "cycles", "seed")
+
+
+def _transition(ntype, fields, *, known, has, complete):
     plan = read_transition_plan(ntype, fields.get("plan"), None if complete else fields)
     _movie({"aspect": fields.get("aspect"), "color": fields.get("color"), "duration": plan["duration"]})
     if ntype == "inktransition":
@@ -180,15 +210,17 @@ def _layout(value, name):
     return True
 
 
-def check_motion(ntype, fields, *, known, has, sources):
+def check_motion(ntype, fields, *, known, has, sources, sure=lambda port: True):
     """Check just the fields known so far. A plan or effect on its way may still switch on particles."""
     f = {key: value for key, value in fields.items() if known(key)}
+    _check_director_controls(ntype, f, known, has, sources, sure)
+    complete = not known("plan") and _all_directors(sources("plan"))
     if ntype in _TRANSITIONS:
-        return _transition(ntype, f, known=known, has=has, sources=sources)
+        return _transition(ntype, f, known=known, has=has, complete=complete)
     standalone = ntype == "particles"
     planned = "fireflies"
-    if not standalone and not _director_supplies_plan(known, sources):
-        plan = read_plan(f.get("plan"), f, path_pending=not known("path"))
+    if not standalone and not complete:
+        plan = read_plan(f.get("plan"), f, path_pending=not known("path") and "path" not in f)
         if known("plan"):
             planned = plan["effect"]
     _particles(f, standalone, planned, f.get("effect") if known("effect") else "fireflies")
