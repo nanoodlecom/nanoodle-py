@@ -68,6 +68,23 @@ def show_when_ok(show_when, opts, entry):
     return True
 
 
+# The same switch has two spellings across different video models.
+SOUND_SWITCHES = ("generate_audio", "generateAudio")
+
+
+def with_named_switch(entry, opts):
+    """Use the model's spelling only when it lists just one as a switch. A value under that name wins."""
+    if entry.params:
+        for key, other in (SOUND_SWITCHES, SOUND_SWITCHES[::-1]):
+            if (param_of(entry, key).get("type") not in ("switch", "boolean")
+                    or js_truthy(entry.params.get(other)) or opts.get(other) is None):
+                continue
+            named = dict(opts)
+            named[key] = first_given(named.get(key), named.pop(other))
+            return named
+    return opts
+
+
 def mode_of(entry, opts):
     """The mode that these options ask for: the saved one, else the default of the entry."""
     return first_given(opts.get("mode"), entry.defaults.get("mode"), param_of(entry, "mode").get("default"))
@@ -104,6 +121,8 @@ def is_layout_job(opts):
 # is no list.
 _TALK_MODELS = re.compile(r"bytedance/seedance-2\.6(?:-flash)?|alibaba/happy-wan(?:/prime)?"
                           r"|pruna-ai/p-video-2-pro(?:/text-to-video)?")
+# By default these make a clip from a picture. Their entry says how to name a different job.
+NAMED_JOB_MODELS = ("kling-4.0", "vidu-q4")
 
 
 def needs_video_list(ntype, model, opts):

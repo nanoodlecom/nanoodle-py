@@ -151,7 +151,7 @@ Every file in `src/nanoodle/`, by task:
 | `public_link.py`, `web_address.py` | The `url` of an Image, Audio or Video input, addresses as a browser reads them, and which hosts are not public |
 | `requirements.py`, `known_picture.py`, `model_settings.py`, `models.py`, `catalog.py`, `prompt_caps.py` | What a step needs, which of its settings a model gets, and what single models need |
 | `model_needs.py`, `link_only.py`, `own_links.py`, `open_options.py` | What stops a step before anything is paid: an input that the model needs and the step has no port for, more files than it takes, a file where only a public link will do, a text with a link to the user's own network, and all of this while an earlier step still writes an option of the model |
-| `setting_ports.py`, `setting_kit.py`, `wired_settings.py`, `planned_settings.py`, `model_lists.py` | Text wires into settings: which ports take one, what the model offers there, how a text is read, what is known before the run, and the lists of models that it takes |
+| `setting_ports.py`, `setting_kit.py`, `wired_settings.py`, `planned_settings.py`, `saved_settings.py`, `model_lists.py` | Text wires into settings, how to read a text, which saved settings need model lists and what can be known before the run |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
 | `video_reference.py`, `video_jobs.py`, `shot_list.py`, `model3d_request.py` | What a video or 3D model takes besides its text, and which job it does: how a portrait that talks, new lips and a film from a layout are asked for and priced, and a list of shots in place of the prompt |
 | `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `voice_sample.py`, `music_files.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
@@ -165,7 +165,8 @@ Every file in `src/nanoodle/`, by task:
 | `render3d.py`, `mesh_file.py`, `sprite_animation.py`, `sprite_avif.py`, `sprite_bmp.py`, `sprite_codecs.py`, `sprite_geometry.py`, `sprite_gif.py`, `sprite_gltf_tracks.py`, `sprite_model.py`, `sprite_orientation.py`, `sprite_stack.py`, `sprite_video.py` | Local 3D. The second one tells the kinds of 3D files apart |
 | `chromium.py` | Finds Chromium, and opens one of our pages in it, for Render 3D and the two rows below |
 | `page_drawing.py`, `drawing_turns.py`, `texture_recipe.py`, `page_assets/` | Lettering, QR codes in a material and Texture maker recipes, drawn by the website's own modules [one at a time](SPEC-engine.md#local-media), and SVG as pixels |
-| `vlettering.py` | Video lettering: passes pictures between the page and ffmpeg |
+| `vlettering.py`, `motion.py`, `page_film.py` | Video lettering, Particle backdrop and Animate 2D pass frames between the same browser and ffmpeg |
+| `motion_plan.py`, `motion_director.py`, `motion_diff.py` | Validate a [motion plan](SPEC-motion-diff.md), make one chat request and apply the reply in memory |
 | `makers.py`, `saved_drawing.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the script inside a picture of Draw 2D, the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
 | `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
 | `documents.py`, `split_text.py`, `compare.py` | Reading and checking the file of a Document input, what a Split text step takes out of a text, and what a Compare answers |
@@ -183,6 +184,16 @@ These steps are a loop: a chat model writes a page, Chromium plays it, the model
 - Each of these steps has one asyncio loop on a thread of its own. Requests and files go through `engine` on other threads, so a step limit, Ctrl-C and SIGTERM end both browsers also while a page hangs.
 - What goes to Playwright in a message takes long, half a minute for 60 MB. So its helper program fetches each page from a `PageServer` on this computer, once for all plays of that page.
 - `chat_stream.py` puts a streamed answer together. When the stream breaks, what came so far is kept and paid for, and nothing is sent again.
+
+## Motion director
+
+Motion director shares the [plan format](SPEC-motion-diff.md#the-plan) with Animate 2D.
+Preflight rejects invalid plans and files in text fields before a request. The normal
+chat path accounts for the cost even when the step cannot use the answer.
+`motion_diff.py` applies only edits to `motion.json`, entirely in memory. The director
+checks every setting and rejects a missing, repeated or invalid key, or a plan
+that did not change. It makes no repair requests. The two local film steps use the
+packaged editor modules in Chromium. The director itself needs no browser.
 
 ## Money and keys in the code
 

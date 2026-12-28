@@ -35,6 +35,7 @@ needs_browser = unittest.skipUnless(os.environ.get("NANOODLE_TEST_RENDER3D"), "r
 FIRST = {"v": 1, "a": 50, "b": -1, "mix": 0, "seed": 1, "size": 256}
 OWN = "A" * 43
 SECOND = {"v": 2, "a": 50, "b": OWN, "pattern": 0.2, "surface": 1, "wear": 3, "seed": 0, "size": 512}
+THIRD = {**SECOND, "v": 3}
 
 
 def workflow(*nodes):
@@ -50,7 +51,7 @@ def recipes():
     values = [None, float("nan"), float("inf"), True, "", "1", [1], {}, -2, -1, -0.0, 0, 0.5, 1, 1.0, 2, 3, 3.5, 50, 50.0,
               256, 512, 1023, 1024, 4294967295, 4294967296, OWN, OWN * 2, OWN * 3, OWN + "\n", "A" * 42 + "B", "*" * 42 + "A"]
     out = [None, 0, "x", []]
-    for base in (FIRST, SECOND):
+    for base in (FIRST, SECOND, THIRD):
         for key in (*base, "other"):
             out += [{**base, key: value} for value in values]
             out.append({name: value for name, value in base.items() if name != key})
@@ -69,6 +70,8 @@ class ChecksBeforeTheRunTest(unittest.TestCase):
         self.assertEqual(texture_recipe({**FIRST, "note": "x"}), FIRST)
         self.assertEqual(texture_recipe({**FIRST, "a": 50.0, "b": 50, "mix": -0.0}), FIRST)
         self.assertEqual(texture_recipe(SECOND), SECOND)
+        self.assertEqual(texture_recipe(THIRD), THIRD)
+        self.assertIsNone(texture_recipe({**THIRD, "v": 4}))
         for bad in ({"v": 3}, {"v": True}, {"a": -1}, {"a": 1024}, {"a": OWN}, {"b": None}, {"mix": 1.1}, {"seed": 0.5},
                     {"seed": 2 ** 32}, {"size": 300}, {"size": "256"}):
             with self.subTest(bad=bad):

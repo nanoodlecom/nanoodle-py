@@ -1,9 +1,8 @@
 """Reading the opt-in model catalog (``Workflow(catalog=...)``).
 
-The library fetches a list only where nothing can run without it (model_lists.py).
-Every other gate is permissive: without a catalog, for a model it does not list, or
-where its row says nothing, a request goes out as the graph has it. Only what the
-catalog states about the model changes a request.
+A run can fetch a missing list to place a setting or plan a job (model_lists.py).
+When a saved setting needs the model's entry and none is available, the step
+reports any setting it cannot send. A wire into a setting requires an entry.
 """
 
 import re
@@ -17,6 +16,7 @@ from .unset import js_string, js_trim, js_truthy
 # not here is a free local step.
 MODEL_KINDS = {
     "llm": "chat", "vision": "chat", "game": "chat", "draw2d": "chat", "build3d": "chat",
+    "motiondirector": "chat",
     "decide": "decision", "decide-branch": "decision",
     "image": "image", "edit": "image", "inpaint": "image",
     "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",

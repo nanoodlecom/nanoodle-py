@@ -1,8 +1,8 @@
 """Run one step at a time against NanoGPT: sending, paying, polling and stopping.
 
 ``Engine`` owns what every step shares. The requests themselves are put together
-in chat_nodes, image_nodes, audio_nodes and video_nodes. The catalog is never
-fetched: endpoint choice is by node TYPE only.
+in chat_nodes, image_nodes, audio_nodes and video_nodes. A run may fetch
+public model lists for settings. The node type determines its endpoint.
 """
 
 import atexit
@@ -28,11 +28,12 @@ from .drawing_turns import my_turn
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of, yes_no
 from .fitted_sound import with_fitted_sounds
-from .graph import CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, VID_PORT_RE, display_name
+from .graph import CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, MOTION_FILMS, VID_PORT_RE, display_name
 from .link_only import link_kind
 from .media import (GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, inline_sizes, is_page_type, media_type,
                     request_too_large, sniff_mime)
 from .model_settings import not_sent_message
+from .motion_director import run_director
 from .paid_parts import LAST_ANSWER_S, PaidParts, in_parts
 from .public_link import input_media
 from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait, mesh_source   # noqa: F401 - roles public
@@ -292,6 +293,7 @@ class Engine(object):
         self.cuts = lambda node_id: ()
         # A step's id and a port -> what the 3D inputs wired into it hold, see wired_meshes.
         self.held_meshes = lambda node_id, port: ()
+        self.sources = lambda node_id, port: ()  # outputs that supplied a value, see sources_of
         self.foreign = ()       # the ids of the steps whose output a custom endpoint wrote, see WiredMedia
         self.parts = PaidParts()        # the parts that are paid for of long texts and recordings
         self.steps_in_parts = set()     # the ids of the steps that are at them now
@@ -1290,7 +1292,8 @@ class Engine(object):
         check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
                    lists={port: len(value) for port, value in inp.items() if isinstance(value, list)},
                    text_wired=any(link.from_port == "text" for link, _step in self.takers(node.id)),
-                   link=lambda port: link_kind(inp.get(port)), meshes=partial(self.held_meshes, node.id))
+                   link=lambda port: link_kind(inp.get(port)), meshes=partial(self.held_meshes, node.id),
+                   sources=partial(self.sources, node.id))
 
         def on_reply(usd, balance):
             # The amount first: a run that is over does not take it, and must then still know
@@ -1555,6 +1558,11 @@ def _run_maker(engine, node, inp, on_cost):
     return run_maker(engine, node, inp, on_cost)
 
 
+def _run_motion(engine, node, inp, on_cost):
+    from .motion import draw_motion
+    return draw_motion(engine, node, inp, on_cost)
+
+
 _EXECUTORS = {
     "text": _run_text,
     "upload": _run_upload("image"),
@@ -1588,6 +1596,8 @@ _EXECUTORS = {
     "vision": chat_nodes.run_vision,
     "decide": chat_nodes.run_decide,
     **dict.fromkeys(MAKER_TYPES, _run_maker),
+    **dict.fromkeys(MOTION_FILMS, _run_motion),
+    "motiondirector": run_director,
     "image": image_nodes.run_image,
     "edit": image_nodes.run_edit,
     "inpaint": image_nodes.run_inpaint,

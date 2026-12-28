@@ -79,7 +79,7 @@ class TtsTest(MockedTest):
              "fields": {"model": "m", "prompt": "x", "extraJson": "{nope"}}]}, **FAST)
         with self.assertRaises(NanoodleError) as ctx:
             wf.run()
-        self.assertIn("extraJson must be a JSON object", str(ctx.exception))
+        self.assertIn("invalid JSON in extraJson", str(ctx.exception))
         self.assertEqual(ctx.exception.code, "invalid-setting")
         self.assertEqual(self.mock.requests, [])
 
@@ -372,6 +372,9 @@ class RemixTest(MockedTest):
     @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
     def test_oversized_local_source_is_clear_error(self):
         big = "data:audio/mpeg;base64," + "A" * 4_700_000
+        # A Remix model may require a public URL instead of the file. Only its entry tells us which.
+        listing = "/api/v1/audio-models"
+        self.mock.script("GET", listing, {"json": {"data": [{"id": "m", "supported_parameters": {"audio": {}}}]}})
         wf = self.wf_dict({"nodes": [
             {"id": "n1", "type": "aupload", "fields": {"audio": big}},
             {"id": "n2", "type": "remix", "fields": {"model": "m", "prompt": "p"}},
@@ -381,7 +384,9 @@ class RemixTest(MockedTest):
             wf.run()
         self.assertEqual((ctx.exception.code, ctx.exception.node_id), ("body-too-large", "n2"))
         self.assertIn("too large", str(ctx.exception))
-        self.assertEqual(self.mock.requests, [])
+        self.assertNotIsInstance(ctx.exception, RunError)
+        self.assertEqual([(r.method, r.path) for r in self.mock.requests], [("GET", listing)])
+        self.assertNotIn("test-key", str(self.mock.requests[0].headers))
 
 
 if __name__ == "__main__":

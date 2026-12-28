@@ -17,8 +17,9 @@ from .branches import answers_yes_no, is_run_if, plan_branches
 from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
-from .fields import is_blank, number_of, wired_text
-from .graph import MAKER_TYPES, NODE_TYPES, Node, display_name, is_field_wire, picture_number, wired_frames_floor
+from .fields import is_blank, wired_text
+from .graph import (MAKER_TYPES, NODE_TYPES, Node, display_name, ensure_wired_frames, is_field_wire, picture_number,
+                    sources_of)
 from .input_wires import competing_input_issues
 from .inputs import stored_field, takes_text, wired_field
 from .iodef import derive_outputs
@@ -210,6 +211,7 @@ class GraphRun(object):
             self.engine.parts = parts
         self.engine.set_run_deadline(self.deadline, timeout)
         self.engine.takers = lambda nid: [(link, graph.node(link.to_node)) for link in wires.outbound(nid)]
+        self.engine.sources = lambda nid, port: sources_of(graph, filter(self._carries, wires.inbound(nid)), port)
         self.engine.cuts = lambda nid: {link.to_port for link in wires.inbound(nid)
                                         if graph.node(link.from_node).type in ("trim", "extractaudio")}
         self.engine.held_meshes = lambda nid, port: wired_meshes(
@@ -587,11 +589,7 @@ class GraphRun(object):
         if texts:
             ready.fields = fill_wired_settings(node.type, ready.fields, texts, setting_kit(ready, self.catalog))
         if node.type == "vframes":
-            # The count can come from a wire; every wired frame must stay reachable. Nothing else
-            # changes it: one outside its limits is refused, not moved into them.
-            floor = wired_frames_floor(self.wires, node.id)
-            if floor > max(1, number_of(ready.fields.get("frames")) or 1):
-                ready.fields["frames"] = floor
+            ensure_wired_frames(ready.fields, self.wires, node.id)
         if limit:
             ready.fields["timeoutMs"] = wired_field(node, "timeoutMs", self._delivered(limit))
         return ready, not_sent

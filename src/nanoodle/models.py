@@ -94,6 +94,7 @@ LORA_FAMILIES = (
     (("z-image",), "zimage"),
     (("ltx",), "ltx"),
     (("minimax-h3",), "h3"),
+    (("moss-image/text-to-image-lora",), "moss"),
     (("anima", "lora"), "anima"),
     (("qwen-image-2.1", "lora"), "qwen21"),
     (("lora", "krea"), "krea"),
@@ -101,7 +102,7 @@ LORA_FAMILIES = (
 )
 # Families that take several, as lora_url_1, lora_scale_1, ... The others take one.
 LORA_SLOTS = {"flux2dev": 4, "flux2klein": 3, "zimage": 3, "ltx": 3, "krea": 3,
-              "h3": 3, "anima": 3, "qwen21": 3, "ph3": 3}
+              "h3": 3, "anima": 3, "qwen21": 3, "ph3": 3, "moss": 3}
 # A video model of a known family takes LoRAs. An image model must also be one
 # of these: some of a family's edit and base models refuse the parameters.
 IMAGE_LORA_RE = re.compile(

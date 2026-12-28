@@ -15,10 +15,18 @@ from nanoodle import NanoodleError, RunError
 from nanoodle.audio_nodes import asked_pause
 from nanoodle.engine import Engine
 from nanoodle.graph import Node
+from nanoodle.transcript import transcript_text
 from nanoodle.transport import HttpResponse
 
 
 class TranscribeTest(MockedTest):
+    def test_unreadable_segments_fall_back_to_the_plain_text(self):
+        deep = json.loads("[" * 600 + "]" * 600)
+        answer = {"text": "plain", "segments": [{"start": 0, "text": deep}]}
+        self.assertEqual(transcript_text(answer, "times"), ("plain", "times"))
+        with self.assertRaisesRegex(NanoodleError, "no transcription"):
+            transcript_text({"text": deep}, "text")
+
     def test_multipart_payload_and_parse(self):
         self.mock.script("POST", "/api/v1/audio/transcriptions",
                          {"status": 200, "json": {"text": "hi there",

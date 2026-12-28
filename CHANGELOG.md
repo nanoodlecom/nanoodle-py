@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.15.0 (2026-12-28)
+
+### New
+
+- **Motion director** (`motiondirector`) changes a 2D motion plan with one chat request.
+  Python checks the starting plan and rejects files in text inputs before spending.
+  It applies the reply in memory and validates the result. If the reply cannot be used,
+  the step reports `empty-result` with its cost and makes no further requests.
+- **Animate 2D** (`animate2d`) moves a cutout or a Draw 2D sprite sheet along a path.
+  Set a path directly or wire in the plan from Motion director.
+- **Particle backdrop** (`particles`) renders a loop of moving lights. Both local film
+  steps use the editor's drawing code, Chromium and FFmpeg to make silent MP4s.
+
+### Changed
+
+- Runs look up public model lists when a saved setting needs the model’s supported
+  options. The lookup sends no API key. Inspection and cost estimates stay offline.
+- Video requests and estimates use the sound switch spelling the model accepts.
+  A wired options object can choose a different video job. Preflight rejects an
+  input only when none of the possible jobs take it.
+- Saved image shapes, MOSS LoRAs and Texture maker v3 recipes now follow the editor.
+- Known invalid numbers, colors, JSON, links and timeouts on wires stop the run
+  before paid work. Wire errors identify the affected nodes and suggest a fix.
+  Very deeply nested JSON is rejected and a one-character speech limit keeps
+  an emoji intact.
+
 ## 0.14.0 (2026-12-27)
 
 ### New

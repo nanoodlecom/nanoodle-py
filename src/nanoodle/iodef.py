@@ -11,6 +11,7 @@ from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
 from .graph import (EDIT_IMG_RE, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count, locked_node, optional_node,
                     outputs_of, own_name, topo_order, wired_frames_floor)
+from .motion_plan import SCENES
 from .steps import as_dict, keyframe_ports, model_of, sound_ports
 from .unset import folded, js_string, js_trim
 from .video_reference import keyframe_field, shots_for_prompt, video_entry
@@ -81,6 +82,7 @@ INPUT_SPECS = {
                 ("game",   "Game to change",    "textarea", True, None)],
     "draw2d":  [("prompt", "Drawing",           "textarea", False, None)],
     "build3d": [("prompt", "3D model",          "textarea", False, None)],
+    "motiondirector": [("prompt", "How should it move?", "textarea", False, None)],
     "image":   [("prompt", "Image prompt",      "textarea", False, None)],
     "tvideo":  [("prompt", "Video prompt",      "textarea", False, None)],
     "music":   [("prompt", "Style / prompt",    "textarea", False, None)],
@@ -113,6 +115,11 @@ _EFFORTS = ["default", "low", "medium", "high"]
 _CRAFT = [("model", "Model", "model", None, None),
           ("rounds", "Improvements at most", "number", "2", None),
           ("reasoningEffort", "Reasoning effort", "select", "low", _EFFORTS, _OPEN)]
+_MOTION_LENGTH = ("duration", "Length (s)", "number", "5", None, {"min": 1, "max": 30})
+_MOTION_SHAPE = ("aspect", "Shape", "select", "16:9", _ASPECTS[:3])
+_SCENE_SETTINGS = [("density", "Density", "select", "medium", ["light", "medium", "dense"]),
+                   ("cycles", "Particle loops", "number", "1", None, {"min": 1, "max": 4}),
+                   ("seed", "Pattern seed", "number", "1", None, {"min": 0, "max": 9999})]
 SETTING_SPECS = {
     "llm": [("model", "Model", "model", None, None),
             ("temperature", "Temperature", "number", "0.8", None),
@@ -125,6 +132,17 @@ SETTING_SPECS = {
              ("reasoningEffort", "Reasoning effort", "select", "default", _EFFORTS, _OPEN)],
     "draw2d": _CRAFT,
     "build3d": _CRAFT,
+    "motiondirector": [("model", "Model", "model", None, None),
+                       ("plan", "Starting plan", "textarea", None, None)],
+    "particles": [("effect", "Particles", "select", "fireflies", list(SCENES), _OPEN),
+                  *_SCENE_SETTINGS, _MOTION_SHAPE, _MOTION_LENGTH],
+    "animate2d": [("path", "Path", "select", "drift", ["drift", "orbit", "figure8", "bounce", "still"],
+                   {"unless_set": ("plan",)}),
+                  _MOTION_LENGTH, _MOTION_SHAPE,
+                  ("backdrop", "Background (when none is wired)", "select", "auto", ["auto", "sea", "solid"]),
+                  ("color", "Background color (when nothing else is behind the picture)", "color", "#101522", None),
+                  ("effect", "Particles", "select", "plan", ["plan", "none", *SCENES], _OPEN),
+                  *_SCENE_SETTINGS],
     "vision": [("model", "Model", "model", None, None),
                ("q", "Question", "textarea", "Describe this image.", None)],
     "decide": [("model", "Model", "model", None, None),

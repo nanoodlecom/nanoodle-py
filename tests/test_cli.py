@@ -553,8 +553,8 @@ class RunCliTest(MockedTest):
             ],
         }
         cases = [
-            ("source", "obsoletePort", "sink", "prompt", 'undeclared source port "obsoletePort"'),
-            ("source", "text", "sink", "promtp", 'undeclared target port "promtp"'),
+            ("source", "obsoletePort", "sink", "prompt", 'has no output port "obsoletePort"'),
+            ("source", "text", "sink", "promtp", 'has no input port "promtp"'),
             ("absent", "text", "sink", "prompt", 'missing source node "absent"'),
             ("source", "text", "absent", "prompt", 'missing target node "absent"'),
         ]
@@ -575,8 +575,9 @@ class RunCliTest(MockedTest):
                     self.assertIn(issue, err)
                     payload = json.loads(out)
                     self.assertIn(issue, payload["errors"][0]["message"])
-                    self.assertIn(f"{source}.{from_port} → {target}.{to_port}",
-                                  payload["errors"][0]["message"])
+                    self.assertIn(f'"{source}"', payload["errors"][0]["message"])
+                    self.assertIn(f'"{target}"', payload["errors"][0]["message"])
+                    self.assertIn("Reconnect", payload["errors"][0]["message"])
                     self.assertEqual(payload["nodes"], {})
                     self.assertIsNone(payload["outputs"]["LLM"])
                     self.assertEqual(payload["costUsd"], 0.0)

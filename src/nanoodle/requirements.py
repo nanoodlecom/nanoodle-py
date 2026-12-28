@@ -19,8 +19,8 @@ from .documents import check_document, check_known_request
 from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of
-from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, MAKER_TYPES, NODE_TYPES, SOUND_PORT_RE, VID_PORT_RE,
-                    optional_node)
+from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, MAKER_TYPES, MOTION_FILMS, NODE_TYPES, SOUND_PORT_RE,
+                    VID_PORT_RE, optional_node)
 from .image_options import image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
 from .iodef import SETTING_SPECS
@@ -34,8 +34,9 @@ from .model3d_request import (check_json_settings, check_meshes, check_paint_mod
                               settings_in_use)
 from .model_needs import check_needs, check_port_cap
 from .models import AUDIO_LYRICS_MODEL_RE, IMG_INPUT_ROLES, MESH_MODE_MODELS, PROMPT_OPTIONAL_RE
+from .motion_director import check_director
 from .music_files import check_music_files
-from .open_options import check_each_option
+from .open_options import check_each_job, check_each_option
 from .picture_sets import count_pictures
 from .public_link import input_media
 from .qr_code import check_qr_picture, check_sides, own_sides, qr_contents
@@ -400,6 +401,9 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
     """Refuse a video step whose model lacks something, or cannot take what is wired. ``in_order`` are its ports."""
     model = model_of(node)
     entry, row = video_entry(catalog, model), catalog_item(catalog, "video", model)
+    if "modelOpts" in wired_fields:
+        # A step will write the entire job. Refuse only ports that none of its settings could accept.
+        return check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
 
     def check(options):
         if not row and needs_video_list(node.type, model, options):
@@ -487,7 +491,7 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
 
 
 def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(), lists=None, picture=None,
-               text_wired=False, spoken="", link=lambda port: None, meshes=lambda port: ()):
+               text_wired=False, spoken="", link=lambda port: None, meshes=lambda port: (), sources=lambda port: ()):
     """Raise the first reason ``node`` cannot run.
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
@@ -498,9 +502,12 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     the text of a Document input. ``spoken``: the text of a Speech step, as far as it is known. ``link(port)``: does a
     port bring a "file", a "drawn" picture, an "http" or an "https" link? None when that is not known (link_only.py).
     ``meshes(port)``: the kinds of 3D file that input steps bring to a port, "" where nobody knows.
+    ``sources(port)``: all wired sources in preflight, the ones that supplied a value during the run.
     """
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     lists, media = lists or {}, media or {}
+    if node.type == "motiondirector":
+        check_director(node.fields, lambda field: field not in wired_fields)
     if node.type in MODEL_STEPS and "model" not in wired_fields and is_blank(node.fields.get("model")):
         raise NanoodleError("pick a model first", code="no-model")
     message = _missing_media(node, ports, wired_fields, lists, catalog, blank)
@@ -539,7 +546,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         check_needs("image", row)
     if node.type == "edit":
         _check_edit(node, in_order, wired_fields, catalog)
-    if node.type in VIDEO_STEPS and not wired_fields & {"model", "modelOpts"}:
+    if node.type in VIDEO_STEPS and "model" not in wired_fields:
         _check_video(node, in_order, wired_fields, media, link, catalog)
     check_links(node, ports, wired_fields, link, catalog)
     extra = None if "extraJson" in wired_fields else partial(extra_json, node)
@@ -551,7 +558,12 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     message = _missing_text(node, ports, wired_fields, catalog)
     if message:
         raise NanoodleError(message, code="missing-input")
-    _check_settings(node, wired_fields, catalog)
+    if node.type in MOTION_FILMS:
+        from .motion import check_motion
+        check_motion(node.type, node.fields, known=lambda field: field not in wired_fields,
+                     has=ports.__contains__, sources=sources)
+    else:
+        _check_settings(node, wired_fields, catalog)
     if node.type == "mixaudio" and "mode" not in wired_fields:
         _check_starts(node.fields, ports)
     if picture and node.type == "mask" and "from" not in wired_fields:
@@ -582,6 +594,7 @@ H264, CHROMIUM, SANDBOX = "h264", "chromium", "chromium with its sandbox"
 _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("ffmpeg",),
           "vframes": ("ffmpeg", "ffprobe"), "trimvideo": ("ffmpeg", "ffprobe", H264),
           "overlayvideo": ("ffmpeg", "ffprobe", H264), "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,),
+          **dict.fromkeys(MOTION_FILMS, (CHROMIUM, "ffmpeg", H264)),
           "draw2d": (SANDBOX,), "build3d": (SANDBOX,)}
 # type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.
 _ONE_PICTURE = re.compile(r"^image$")

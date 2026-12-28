@@ -2,31 +2,24 @@
 ffmpeg reads the clip behind the words and writes the film. Pictures only pass through, a few at a time.
 """
 import contextlib
-import math
 import os
 import re
 import subprocess
-import threading
-from collections import deque
-from pathlib import Path
 
-from .chromium import PageServer, on_own_thread
+from .chromium import on_own_thread
 from .errors import NanoodleError
 from .fields import is_blank, number_of
 from .iodef import SETTING_SPECS
-from .local_media import (_AAC, _QUIET, _data_url_from_file, _end, _exit_error, _ffmpeg, _ffprobe, _measure_clip,
-                          _picture_duration, _start, _write_input, h264_args, work_folder)
-from .media import make_data_url
-from .page_drawing import ASSETS, NO_WORDS, drawing_page, read_picture, two_minutes
+from .local_media import (_AAC, _data_url_from_file, _end, _ffmpeg, _ffprobe, _measure_clip, _picture_duration,
+                          _write_input, h264_args, work_folder)
+from .page_drawing import NO_WORDS, drawing_page, two_minutes
+from .page_film import FAST_START, PageFilm, pictures_for
 from .steps import until
 from .unset import js_string
 
 _LONGEST_S = 180
 # How far apart the sound and the picture of a clip may begin and still count as together: about two pieces of AAC.
 _TOGETHER_S = 0.05
-_TO_BT709 = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
-_BT709 = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709")
-_FAST_START = ("-movflags", "+faststart")
 _FINISHES = next(options for field, _label, _kind, _default, options, *_more in SETTING_SPECS["vlettering"]
                  if field == "finish")
 
@@ -128,39 +121,13 @@ def _open_song(folder, url, fetcher, ra):
 
 # ---- the film ---------------------------------------------------------------------
 
-class _Film(object):
-    """What the page sends its requests to, on several threads at once. page_assets/README.md describes them."""
+class _Film(PageFilm):
+    """Video lettering also passes clip frames and sound between the browser and ffmpeg."""
 
     def __init__(self, folder, clip, alive):
-        self.silent, self.song = os.path.join(folder, "silent.mp4"), os.path.join(folder, "song.f32")
-        self._errors = Path(folder, "encoder.txt")
+        super().__init__(folder, alive, extra=("clip", "sound"))
         self._clip = clip
-        self._programs = []
-        self._closed = False
-        self._encoder = None
-        self._fps = self._pictures = 0
-        self._taken = 0             # bytes of the next picture that ffmpeg has already
-        self._request = None        # the newest one with a picture
-        self._writing = threading.Lock()
-        self.percents = deque()     # what the page says of its progress, for the step's own thread
-
-        def living(answer):
-            def answered(query, pieces):
-                alive()
-                return answer(query, pieces)
-            return answered
-        self.answers = {"/" + name: living(getattr(self, name)) for name in ("alive", "clip", "sound", "film")}
-
-    def _run(self, args, **pipes):
-        p = _start("ffmpeg", [*_QUIET, *args], **pipes)
-        self._programs.append(p)
-        if self._closed:
-            p.kill()
-        return p
-
-    def alive(self, query, _pieces):
-        if "percent" in query:
-            self.percents.append(int(query["percent"]))
+        self.song = os.path.join(folder, "song.f32")
 
     def clip(self, query, _pieces):
         p = self._run(self._clip.as_pictures(number_of(query["fps"])), stdin=subprocess.DEVNULL,
@@ -178,66 +145,6 @@ class _Film(object):
         with open(self.song, "wb") as file:
             file.writelines(pieces)
 
-    def film(self, query, pieces):
-        """Take one picture. When its request breaks off, it comes again in another one, and goes on after the
-        bytes that ffmpeg has."""
-        picture, request = int(query["picture"]), object()
-        self._request = request
-        with self._writing:
-            if self._encoder is None:
-                self._begin(*(number_of(query[name]) for name in ("width", "height", "fps")))
-            skip = math.inf if picture < self._pictures else self._taken
-        # One piece after the other: the page draws no faster than ffmpeg writes.
-        for piece in pieces:
-            with self._writing:
-                if self._request is not request:
-                    return
-                self._write(piece[min(skip, len(piece)):])
-            skip = max(0, skip - len(piece))
-        with self._writing:
-            if picture == self._pictures:
-                self._pictures, self._taken = picture + 1, 0
-
-    def _write(self, piece):
-        try:
-            self._encoder.stdin.write(piece)
-            self._encoder.stdin.flush()
-        except OSError:
-            self._encoder.wait()    # so that check() knows why
-            raise
-        self._taken += len(piece)
-
-    def _begin(self, width, height, fps):
-        self._fps = fps
-        with open(self._errors, "wb") as errors:
-            self._encoder = self._run(
-                ["-f", "rawvideo", "-pix_fmt", "rgba", "-video_size", "%dx%d" % (width, height), "-framerate", str(fps),
-                 "-i", "pipe:0", "-vf", _TO_BT709, *h264_args((width, height), fps), *_BT709, *_FAST_START, self.silent],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors)
-
-    def check(self):
-        """Raise when the encoder has given up."""
-        if self._encoder and self._encoder.poll() is not None:
-            raise _exit_error("ffmpeg", self._encoder, self._errors.read_text("utf-8", "replace").strip())
-
-    def finish(self, cancel_check):
-        """The length of the film in seconds, once ffmpeg has written it."""
-        with contextlib.suppress(OSError):
-            self._encoder.stdin.close()
-        while self._encoder.poll() is None:
-            cancel_check()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self._encoder.wait(0.05)
-        if self._encoder.returncode:
-            self.check()
-        return self._pictures / self._fps
-
-    def close(self):
-        """From here on it has no program, and gets none."""
-        self._closed = True
-        for p in list(self._programs):
-            _end(p)
-
 
 def _with_sound(folder, film, seconds, clip, song, note, ra):
     """The path of the film with its sound in it: the silent one when the clip's own sound can't be read."""
@@ -245,7 +152,7 @@ def _with_sound(folder, film, seconds, clip, song, note, ra):
 
     def add(sound, codec):
         _ffmpeg(["-i", film.silent, *sound, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *codec,
-                 "-t", str(seconds), *_FAST_START, out], **ra)
+                 "-t", str(seconds), *FAST_START, out], **ra)
         return out
 
     if song:
@@ -278,29 +185,9 @@ def draw_film(fields, wired, *, fetcher, cancel_check, deadline, alive, note, pe
         if song:
             given["audio"] = "/audio"
             files["/audio"] = _open_song(folder, song, fetcher, ra), "audio/wav"
-        for name in ("material",) if clip else ("background", "material"):
-            if wired.get(name):
-                data, mime = read_picture(name, wired[name], fetcher)
-                # From an address an SVG with HTML inside makes the drawing unreadable.
-                given[name] = make_data_url(data, mime) if mime == "image/svg+xml" else "/" + name
-                files["/" + name] = Path(folder, name), mime
-                files["/" + name][0].write_bytes(data)
-
+        names = ("material",) if clip else ("background", "material")
+        given.update(pictures_for(folder, files, wired, names, fetcher))
         film = _Film(folder, clip, alive)
-
-        def check():
-            cancel_check()
-            while film.percents:
-                percent(film.percents.popleft())
-            film.check()
-
-        with PageServer(ASSETS, files, film.answers) as server, contextlib.closing(film):
-            try:
-                with drawing_page("Video lettering", {}, folder, cancel_check=check, deadline=deadline,
-                                  server=server) as run:
-                    run("vlettering", given)
-            except NanoodleError:
-                check()     # the encoder's own words come first
-                raise
-            seconds = film.finish(cancel_check)
+        seconds = film.draw("Video lettering", "vlettering", given, files, cancel_check=cancel_check,
+                            deadline=deadline, percent=percent)
         return _data_url_from_file(_with_sound(folder, film, seconds, clip, song, note, ra), "video/mp4")

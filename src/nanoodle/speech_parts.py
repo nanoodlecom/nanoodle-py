@@ -20,14 +20,14 @@ _LEAST = 0.4
 
 
 def _speech_texts(text, cap):
-    """The texts to speak one after another, each with at most ``cap`` UTF-16 units. Without a cap it is one."""
+    """Split at ``cap`` UTF-16 units, keeping emoji whole even at a cap of one. Without a cap it is one."""
     parts, units, start = [], _to_units(js_trim(text)), 0
     while cap and 0 < cap < len(units) - start:
         head = units[start:start + cap + 1]
         ends = (max((m.end() for m in pattern.finditer(head) if m.end() <= cap), default=0) for pattern in _ENDS)
         at = next((end for end in ends if end and end >= cap * _LEAST), None)
         if at is None:      # not between the two halves of an emoji
-            at = max(1, cap - ("\ud800" <= head[cap - 1] <= "\udbff"))
+            at = (cap - 1 or 2) if "\ud800" <= head[cap - 1] <= "\udbff" else cap
         parts.append(js_trim(head[:at]))
         start = _SPACES.match(units, start + at).end()
     rest = units[start:]
