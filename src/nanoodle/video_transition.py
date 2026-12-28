@@ -30,15 +30,17 @@ def _filters(clips, size, frames, overlap, effect, audio):
     w, h = size
     filters = []
     for i, c in enumerate(clips):
+        sound_start = c["sound_begins"]
+        offset = 0 if sound_start is None else sound_start - c["begins"]
+        hold = min(frames[i], round_half_up(max(0, -offset) * 30))
         filters.append(f"[{i}:V:0]setpts=PTS-STARTPTS,{_SQUARE},"
                        f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv444p,fps=30,"
-                       f"tpad=stop_mode=clone:stop=-1,trim=end_frame={frames[i]}[v{i}]")
+                       f"tpad=start_mode=clone:start={hold}:stop_mode=clone:stop=-1,trim=end_frame={frames[i]}[v{i}]")
         if audio:
             samples = frames[i] * 1600
             if c["audio"]:
-                late = max(0, (c["sound_begins"] or 0) - c["begins"])
-                wait = min(samples, round_half_up(late * 48000))
+                wait = min(samples, round_half_up(max(0, offset) * 48000))
                 stereo = "pan=stereo|c0=c0|c1=c0" if c["mono"] else "aformat=channel_layouts=stereo"
                 src = f"[{i}:a:0]asetpts=PTS-STARTPTS,aresample=48000,{stereo},adelay={wait}S:all=1,apad"
             else:
@@ -64,11 +66,13 @@ def transition_video(first, second, fields, progress, fetcher=None, cancel_check
             progress(f"reading clip {index + 1}/2…")
             path = _write_input(folder, f"clip{index}", url, fetcher)
             clip = _measure_clip(path, ra)
-            if clip["duration"] > LONGEST:
+            # Players count sound before the first picture and after the last.
+            length = max(clip["duration"], clip["presentation"]) if clip["audio"] else clip["duration"]
+            if length > LONGEST:
                 raise _failed("Each video can be 10 minutes long at most. Shorten it with a Trim video step.")
-            if not clip["duration"] >= 1.5 / 30:
+            if not length >= 1.5 / 30:
                 raise _failed("Use two clips at least two frames long.")
-            frames.append(round_half_up(30 * clip["duration"]))
+            frames.append(round_half_up(30 * length))
             clips.append(clip)
             args.extend(["-threads", "2", "-i", path])
         overlap = min(round_half_up(30 * duration), min(frames) - 1)

@@ -611,6 +611,7 @@ def _probe_clip(path, ra):
 
     return dict(width=width, height=height, frame=d / n,
                 duration=stated or number_of(file.get("duration")) or 0,
+                presentation=number_of(file.get("duration")) or 0,
                 begins=begins(v) or 0, sound_begins=begins(sound or {}),
                 colors=dict(usual="smpte170m" if v["height"] < 720 or v.get("codec_name") == "vp9" else "bt709",
                             matrix=named("color_space"), primaries=named("color_primaries"),
