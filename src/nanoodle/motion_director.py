@@ -6,7 +6,7 @@ from .chat_nodes import ask_director
 from .errors import NanoodleError
 from .graph import MOTION_STEPS
 from .motion_diff import apply_motion_diff
-from .motion_plan import parse_json, read_plan, write_plan
+from .motion_plan import director_target, parse_json, read_plan, write_plan
 from .steps import model_of
 from .unset import _JS_SPACE, js_trim
 
@@ -47,16 +47,11 @@ _GEMINI = re.compile(r"^(?:google/|models/)?gemini(?:-|$)")
 _FILE = re.compile(r"data:[^:,%s]*,|blob:" % re.escape(_JS_SPACE), re.I | re.ASCII)
 
 
-def _target(fields):
-    target = fields.get("target")
-    return "animate2d" if target is None else target
-
-
 def check_motion_targets(node, graph, links, certain=None):
     """Use the overridden target, after settings are applied. Uncertain wires wait until they carry a result."""
     if node.type not in MOTION_STEPS:
         return
-    target = _target(node.fields) if node.type == "motiondirector" else node.type
+    target = director_target(node.fields) if node.type == "motiondirector" else node.type
     plans = []
     for link in links:
         if certain is not None and link.from_node not in certain:
@@ -68,7 +63,7 @@ def check_motion_targets(node, graph, links, certain=None):
             raise NanoodleError("Connect Motion director to Motion plan.", code="invalid-input")
         if link.to_port == "plan":
             plans.append(source)
-    if any(_target(source.fields) != target for source in plans):
+    if any(director_target(source.fields, node_id=source.id) != target for source in plans):
         raise NanoodleError("Choose the matching animation in Motion director before running.", code="invalid-setting")
 
 
@@ -81,8 +76,9 @@ def _director_plan(target, value, *, code="invalid-setting"):
 
 def check_director(fields, known):
     """Check what is known before the run, then what arrives at the step."""
-    # Check wire compatibility first, then validate the target even when its plan will arrive later.
-    _director_plan(_target(fields), fields.get("plan") if known("plan") else None)
+    target = director_target(fields)
+    if known("plan"):
+        _director_plan(target, fields.get("plan"))
     for field, blank, message, code in (
             ("prompt", "missing-input", "Describe how the subject should move.", "invalid-input"),
             ("model", "no-model", "Choose a chat model for Motion director.", "invalid-setting")):
@@ -114,7 +110,7 @@ def _edited_plan(target, original, before, answer):
 
 def run_director(engine, node, inp, on_cost):
     """Only the two texts go out. An unusable edit stays paid and is never asked for again."""
-    target = _target(node.fields)
+    target = director_target(node.fields)
     original = _director_plan(target, node.fields.get("plan"))
     before = write_plan(original)
     instructions = _EDIT + _BRIEFS[target] + _DIFF

@@ -177,14 +177,15 @@ def refused_report(error, wf=None):
 # ---- inspect ---------------------------------------------------------------------
 
 def _spec_entry(wf, spec, *keys):
+    node = wf.graph.node(spec.node_id)
     entry = {"key": spec.key, "nodeId": spec.node_id, "field": spec.field, "kind": spec.kind, "label": spec.label}
     for name in keys:
         entry[name] = getattr(spec, name)
-    if spec.default is not None:
+    if spec.default is not None or (node.type == "motiondirector" and spec.field == "target"):
         entry["def"] = spec.default
     if spec.options is not None:
         entry["options"] = spec.options
-    return {**entry, "title": display_name(wf.graph.node(spec.node_id))}
+    return {**entry, "title": display_name(node)}
 
 
 def _setting_entry(wf, spec):

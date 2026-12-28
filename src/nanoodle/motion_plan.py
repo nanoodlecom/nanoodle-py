@@ -5,16 +5,27 @@ import re
 
 from .errors import NanoodleError
 from .fields import indented_json
+from .graph import DIRECTOR_TARGETS
 from .prompt_caps import utf16_len
 from .unset import js_trim
 
 SCENES = ("fireflies", "current", "stars", "aurora", "petals", "galaxy", "rain")
+INVALID_TARGET = "Choose Animate 2D, Particle morph or Ink transition."
 _PATHS = ("drift", "orbit", "figure8", "bounce", "still", "custom")
 # Keep the keys in the order of the lines in motion.json. A model edits that file by line.
 _DEFAULTS = {"path": "drift", "x": 50, "y": 50, "size": 42, "travel": 18, "tilt": 0, "cycles": 1, "trail": 0,
              "effect": "none", "points": []}
 _LIMITS = (("x", 0, 100), ("y", 0, 100), ("size", 1, 100), ("travel", 0, 45), ("tilt", -360, 360),
            ("cycles", 1, 6), ("trail", 0, 8))
+
+
+def director_target(fields, *, node_id=None):
+    """Only an absent setting selects the legacy default. A saved null or blank must stop the edit."""
+    value = fields.get("target", "animate2d")
+    target = js_trim(value).lower() if isinstance(value, str) else None
+    if target not in DIRECTOR_TARGETS:
+        raise NanoodleError(INVALID_TARGET, code="invalid-setting", node_id=node_id)
+    return target
 
 
 def parse_json(text):

@@ -59,6 +59,7 @@ from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views, settings_in_use
 from .model_settings import audio_settings, image_settings, video_settings
 from .models import LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys, current_model
+from .motion_plan import director_target
 from .music_files import least_for_video, music_file_key
 from .parts_forecast import Length, known_text, length_of, parts_note, recording_parts, spoken_texts
 from .picture_lists import takes_list
@@ -299,6 +300,8 @@ def _as_planned(graph, catalogs):
     the run can be given others, so such a step stays a guess."""
     nodes, links, steps = _nodes(graph), _links(graph), {}
     for node in nodes:
+        if _ntype(node) == "motiondirector":
+            director_target(_fields(node), node_id=_nid(node))
         if isinstance(_nid(node), Hashable):
             steps.setdefault(_nid(node), _as_step(node))
     known = with_known_settings(Graph(steps, [wire for wire in map(_as_link, links) if isinstance(
@@ -3432,6 +3435,8 @@ def _pricing_row(kind, model_id, model):
 
 def node_unit_usd(node, catalogs=None, graph=None):
     """USD for one execution, or None when the node is free or unpriceable."""
+    if _ntype(node) == "motiondirector":
+        director_target(_fields(node), node_id=_nid(node))
     by_kind = _entries_by_kind(catalogs)
     kind, model_id, entries = _listed(node, by_kind)
     if not entries:
@@ -3443,6 +3448,8 @@ def node_unit_usd(node, catalogs=None, graph=None):
 def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Optional[Mapping[str, list]] = None,
                         strict: bool = False) -> Estimate:
     """Sum a graph's per-run forecast.
+
+    An invalid Motion director target raises ``NanoodleError`` even without a catalog.
 
     ``catalogs`` is ``{"chat": [...], "image": [...], "video": [...], "audio": [...],
     "model3d": [...], "decision": [...]}`` — the same arrays ``/api/v1/*-models`` return,

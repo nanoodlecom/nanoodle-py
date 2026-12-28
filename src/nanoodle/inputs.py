@@ -18,6 +18,7 @@ from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import (MEDIA_INLINE_MAX, MediaRef, as_url, is_data_url, kind_of_file, make_data_url, media_from_file,
                     request_too_large)
 from .models import current_model
+from .motion_plan import director_target
 from .unset import js_string, js_trim
 from .video_reference import JSON_PORTS
 
@@ -190,11 +191,13 @@ def setting_value(spec, value, stored):
     "true", a mode it does not know falls back to the first mode, and a number
     it cannot read is dropped. A typo would therefore become a different run.
     Normalize what is clearly meant (True, "yes", "JSON" in any case) and refuse
-    the rest before the first request. The ``stored`` value may always be sent back.
+    the rest before the first request. A repeated value is accepted unless it names an invalid animation.
     """
     def refuse(message, *args):
         return NanoodleError("setting %r " % spec.key + message % args, code="invalid-setting")
 
+    if spec.field == "target":  # Motion director must choose an animation even on a repeated override.
+        return director_target({"target": value})
     if isinstance(value, (dict, list, tuple, set, bytes, bytearray, MediaRef)):
         raise refuse("expects a single value — got %s", kind_name(value))
     if is_blank(value):
@@ -254,6 +257,9 @@ def _read_field(node, field):
 
 def tidy_fields(node, wired):
     """Read the stored fields, but none of the ``wired`` ones: see ``stored_field``."""
+    # This setting cannot be wired. Check it after overrides, even on a conditional or skippable step.
+    if node.type == "motiondirector" and "target" in node.fields:
+        node.fields["target"] = director_target(node.fields, node_id=node.id)
     for field in node.fields:
         if field not in wired:
             node.fields[field] = _read_field(node, field)

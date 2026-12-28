@@ -3,8 +3,14 @@
 import json
 import unittest
 
-from nanoodle import NanoodleError, RunError, Workflow
+from nanoodle import NanoodleError, RunError, Workflow, estimate_graph_cost
+from nanoodle.cli.report import inspect_report
+from nanoodle.estimate import node_unit_usd
+from nanoodle.motion_director import check_director
 from tests.harness import MockNanoGPT, chat_response
+
+INVALID_TARGETS = (None, "", " \t\n", "\ufeff", False, True, 0, 1, [], ["inktransition"], {}, "ink-transition")
+CATALOG = {"chat": [{"id": "test-chat", "pricing": {"prompt": 1, "completion": 2}}]}
 
 
 def step(name, kind, **fields):
@@ -31,6 +37,31 @@ DIRECTION = '''--- a/motion.json
 
 
 class TransitionInterfaceTest(unittest.TestCase):
+    def test_invalid_targets_stay_visible_and_never_receive_a_quote(self):
+        for target in INVALID_TARGETS:
+            with self.subTest(target=target):
+                director = step("d", "motiondirector", target=target)
+                data = {"nodes": [director]}
+                wf = Workflow.from_dict(data)
+                setting = next(s for s in inspect_report(wf)["settings"] if s["key"] == "d.target")
+                self.assertEqual(setting["def"], target)
+                with self.assertRaisesRegex(NanoodleError, "Choose Animate 2D"):
+                    check_director(director["fields"], lambda field: False)
+                for quote in (wf.estimate, lambda: wf.estimate(CATALOG, strict=True),
+                              lambda: estimate_graph_cost(data, CATALOG), lambda: node_unit_usd(director)):
+                    with self.assertRaisesRegex(NanoodleError, "Choose Animate 2D") as caught:
+                        quote()
+                    self.assertEqual((caught.exception.code, caught.exception.node_id), ("invalid-setting", "d"))
+
+    def test_only_an_omitted_target_uses_the_default_for_estimates(self):
+        director = step("d", "motiondirector")
+        default = node_unit_usd(director, CATALOG)
+        self.assertGreater(default, 0)
+        for target in (" Animate2D ", " PARTICLEMORPH", "inkTransition\t"):
+            with self.subTest(target=target):
+                node = step("d", "motiondirector", target=target)
+                self.assertEqual(estimate_graph_cost({"nodes": [node]}, CATALOG).usd, default)
+
     def test_text_plans_and_default_target(self):
         data = {"nodes": [step("d", "motiondirector"), step("p", "particlemorph", plan={"scatter": 74}),
                           step("i", "inktransition", plan={"direction": "center"})]}
@@ -138,12 +169,44 @@ class TransitionDirectorTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "invalid-setting")
         self.assertEqual(self.server.requests, [])
 
-    def test_a_mismatched_plan_is_reported_before_the_destination_target(self):
+    def test_an_invalid_target_precedes_wire_compatibility(self):
         data = through(step("a", "motiondirector"), step("b", "motiondirector", target="ink"))
-        with self.assertRaisesRegex(NanoodleError, "matching animation") as caught:
+        with self.assertRaisesRegex(NanoodleError, "Choose Animate 2D") as caught:
             self.workflow(data, SCATTER).run()
-        self.assertEqual(caught.exception.code, "invalid-setting")
+        self.assertEqual((caught.exception.code, caught.exception.node_id), ("invalid-setting", "b"))
         self.assertEqual(self.server.requests, [])
+
+    def test_bad_saved_and_overridden_targets_stop_an_earlier_model(self):
+        writer = step("w", "llm", model="test-chat", prompt="Write a motion")
+        for target in INVALID_TARGETS:
+            for override in (False, True):
+                with self.subTest(target=target, override=override):
+                    node = step("d", "motiondirector", target="particlemorph" if override else target)
+                    settings = {"d.target": target} if override else {}
+                    wf = self.workflow(through(writer, node, "prompt"), SCATTER)
+                    with self.assertRaisesRegex(NanoodleError, "Choose Animate 2D") as caught:
+                        wf.run(settings=settings)
+                    self.assertEqual((caught.exception.code, caught.exception.node_id), ("invalid-setting", "d"))
+                    self.assertEqual(self.server.requests, [])
+
+    def test_an_invalid_static_target_is_checked_even_if_the_step_might_skip(self):
+        writer = step("w", "llm", model="test-chat", prompt="Describe a change")
+        for port, fields in [("runIf", {}), ("plan", {"onError": "skip"})]:
+            with self.subTest(port=port):
+                data = through(writer, step("d", "motiondirector", target=None, **fields), port)
+                with self.assertRaisesRegex(NanoodleError, "Choose Animate 2D") as caught:
+                    self.workflow(data, SCATTER).run()
+                self.assertEqual((caught.exception.code, caught.exception.node_id), ("invalid-setting", "d"))
+                self.assertEqual(self.server.requests, [])
+
+    def test_a_valid_override_can_repair_a_saved_null_for_one_run(self):
+        data = {"nodes": [step("d", "motiondirector", target=None)]}
+        wf = self.workflow(data, DIRECTION)
+        result = wf.run(settings={"d.target": " InkTransition "})
+        self.assertEqual(json.loads(result.nodes["d"].out["text"])["direction"], "up")
+        with self.assertRaisesRegex(NanoodleError, "Choose Animate 2D"):
+            wf.run()
+        self.assertEqual(len(self.server.requests), 1)
 
     def test_target_mismatch_after_an_uncertain_source_is_checked_on_delivery(self):
         data = through(step("a", "motiondirector", target="particlemorph", onError="skip"),

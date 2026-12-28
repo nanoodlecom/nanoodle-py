@@ -389,6 +389,8 @@ def _is_set(node, field):
 
 
 def _field_default(node, field, spec_default):
+    if node.type == "motiondirector" and field == "target":
+        return node.fields.get(field, spec_default)
     return node.fields[field] if _is_set(node, field) else spec_default
 
 

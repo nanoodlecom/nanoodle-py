@@ -9,7 +9,7 @@ from .errors import NanoodleError
 from .fields import is_blank, json_text, number_of
 from .graph import NODE_TYPES
 from .local_media import _data_url_from_file, h264_args, work_folder
-from .motion_plan import SCENES, read_json, read_plan
+from .motion_plan import INVALID_TARGET, SCENES, read_json, read_plan
 from .page_film import PageFilm, pictures_for
 from .prompt_caps import utf16_len
 from .unset import js_keys, js_number, js_string, js_trim, js_truthy
@@ -69,7 +69,7 @@ def _whole(value, low, high):
 def read_transition_plan(ntype, value=None, fields=None, *, code="invalid-setting"):
     """Fill a partial plan from the step's controls, then the editor defaults. Only controls accept numeric text."""
     if not isinstance(ntype, str) or ntype not in _TRANSITIONS:
-        raise NanoodleError("Choose Animate 2D, Particle morph or Ink transition.", code=code)
+        raise NanoodleError(INVALID_TARGET, code=code)
     defaults = _TRANSITIONS[ntype]
     if value is None:
         value = {}

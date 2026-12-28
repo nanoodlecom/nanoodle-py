@@ -17,6 +17,11 @@ For the [starter workflow](https://raw.githubusercontent.com/nanoodlecom/nanoodl
 
 Get the lists from the provider's public model pages, such as `https://nano-gpt.com/api/v1/video-models`, and pass the `data` list of each. Without an argument, `estimate` uses the `catalog` that the workflow was loaded with. `estimate_graph_cost(graph, catalogs)` does the same for a parsed graph.
 
+Motion director defaults to `animate2d` only when `target` is absent. Estimates
+check this choice even without a catalog. A blank, null or unknown target raises
+`NanoodleError` with code `invalid-setting`. The accepted names are `animate2d`,
+`particlemorph` and `inktransition`, in any case with optional outer whitespace.
+
 ## The answer
 
 | Key | Meaning |

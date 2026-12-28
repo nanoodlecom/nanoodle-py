@@ -6,7 +6,9 @@
 
 - **Motion director** (`motiondirector`) edits an animation or transition plan with
   one chat request. Set `target` to `animate2d`, `particlemorph` or `inktransition`.
-  Python checks the starting plan and rejects files in text inputs before spending.
+  Only an omitted target defaults to `animate2d`. Runs and cost estimates reject
+  blank, null and unrecognized targets. Python checks the starting plan and rejects
+  files in text inputs before spending.
   It applies the reply in memory and validates the result. If the reply cannot be used,
   the step reports `empty-result` with its cost and makes no further requests.
 - **Animate 2D** (`animate2d`) moves a cutout or a Draw 2D sprite sheet along a path.
