@@ -104,7 +104,7 @@ _CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsy
                                         "vedit"),
                               "refaudio": ("tvideo", "ivideo", "vedit"),
                               "presenter_audio": ("tvideo", "vedit"), "guest_audio": ("tvideo", "vedit")},
-                  "vupload": {"video": ("trimvideo", "overlayvideo", "extractaudio", "vframes", "vlettering"),
+                  "vupload": {"video": ("trimvideo", "transitionvideo", "overlayvideo", "extractaudio", "vframes", "vlettering"),
                               "top": ("overlayvideo",), "vid": ("game",)},
                   "mupload": {"mesh": ("game", "build3d")}}
 
@@ -138,9 +138,15 @@ def apply_inputs(graph, found):
 def _apply_settings(graph, resolver, settings):
     """Write the overrides. Values that cannot be used are reported together."""
     refused = []
+    # A saved Particle morph accepts its old fit key even if this run switches
+    # effects. Use the saved effects so option order cannot change the meaning.
+    morphs = {n.id for n in graph.nodes.values()
+              if n.type == "transitionimage" and n.fields.get("effect") == "particlemorph"}
     for key, value in settings.items():
         spec = resolver.resolve(key)
         target = graph.node(spec.node_id)
+        if spec.field == "fit" and target.id in morphs and value in ("auto", "original"):
+            spec = resolver.resolve(target.id + ".morphFit")
         if spec.locked:
             raise NanoodleError("setting %r targets locked node %s (%s)"
                                 % (key, target.id, display_name(target)), code="locked",
@@ -386,7 +392,7 @@ class _Planner(object):
 
     def _brings_early(self, node, fills):
         """Check known numbers, colors, JSON and blank texts before any paid step, plus all fields for these steps."""
-        ahead = node.type in (*MOTION_STEPS, "vlettering", "upload", "aupload", "vupload", "dupload", "split", "compare")
+        ahead = node.type in (*MOTION_STEPS, "transitionvideo", "vlettering", "upload", "aupload", "vupload", "dupload", "split", "compare")
 
         def is_blank_text(port):
             text = brought_to(port, fills, self.text_of)
@@ -540,7 +546,8 @@ def check_steps(planner, steps):
                    if node.type in ("mask", "qr") else None)
         with blamed(node):
             step = planner.step(node)
-            check_motion_targets(step.node, graph, wires.inbound(node.id), planner.certain)
+            check_motion_targets(step.node, graph, wires.inbound(node.id), planner.certain,
+                                 effect_known="effect" not in step.later)
             check_step(step.node, step.ports, step.later, planner.catalog, step.media, step.blank, step.lists, picture,
                        "text" in step.taken, step.spoken, planner.link_to(node), planner.meshes_to(node),
                        sources=partial(sources_of, graph, wires.inbound(node.id)),

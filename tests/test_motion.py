@@ -87,6 +87,15 @@ class CheckMotionTest(unittest.TestCase):
             check({"layout": "{"}, image=False, later=("layout",))
         self.assertEqual(caught.exception.code, "missing-input")
 
+    def test_a_plan_can_replace_one_motion_control_or_every_one(self):
+        controls = {"size": "0", "travel": "3", "path": "orbit"}
+        with self.assertRaisesRegex(NanoodleError, "Set size"):
+            check({**controls, "plan": {"travel": 30}})
+        check({**controls, "plan": {"size": 30}})
+        with self.assertRaisesRegex(NanoodleError, "Set size"):
+            check(controls, later=("plan",))
+        check(controls, later=("plan",), wires={"plan": [("d", "text", "motiondirector")]})
+
     def test_particle_settings_matter_only_when_particles_are_possible(self):
         check({"plan": {"effect": "stars"}, "effect": "None", "cycles": 0})
         check({"plan": "orbit", "seed": "x", "density": "?"})

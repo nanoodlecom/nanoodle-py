@@ -106,8 +106,7 @@ NODE_TYPES = {
     "motiondirector": {"title": "Motion director", "outputs": [("text", "text")], "network": True},
     "particles":  {"title": "Particle backdrop", "outputs": [("video", "video")], "static": ["background"]},
     "animate2d":  {"title": "Animate 2D",       "outputs": [("video", "video")], "static": ["image", "background"]},
-    "particlemorph": {"title": "Particle morph", "outputs": [("video", "video")], "static": ["image", "image2"]},
-    "inktransition": {"title": "Ink transition", "outputs": [("video", "video")], "static": ["image", "image2"]},
+    "transitionimage": {"title": "Transition image", "outputs": [("video", "video")], "static": ["image", "image2"]},
     "image":      {"title": "Image",            "outputs": [("image", "image")],
                    "extra_source_ports": ("images",), "network": True},
     "edit":       {"title": "Edit",             "outputs": [("image", "image")],
@@ -174,6 +173,8 @@ NODE_TYPES = {
                    "dynamic": [SOUND_PORT_RE]},
     "trimvideo":  {"title": "Trim video",       "outputs": [("video", "video")],
                    "static": ["video"]},
+    "transitionvideo": {"title": "Transition video", "outputs": [("video", "video")],
+                        "static": ["video", "video2"]},
     "overlayvideo": {"title": "Overlay video",  "outputs": [("video", "video")],
                      "static": ["video", "top"]},
     "extractaudio": {"title": "Extract audio",  "outputs": [("audio", "audio")],
@@ -197,9 +198,9 @@ NODE_TYPES = {
 
 # The steps in which a chat model writes a program. They run two browsers as well.
 MAKER_TYPES = ("game", "draw2d", "build3d")
-TRANSITION_FILMS = ("particlemorph", "inktransition")
-DIRECTOR_TARGETS = ("animate2d", *TRANSITION_FILMS)
-MOTION_FILMS = ("particles", *DIRECTOR_TARGETS)
+IMAGE_TRANSITIONS = ("particlemorph", "inktransition")
+DIRECTOR_TARGETS = ("animate2d", *IMAGE_TRANSITIONS)
+MOTION_FILMS = ("particles", "animate2d", "transitionimage")
 MOTION_STEPS = (*MOTION_FILMS, "motiondirector")
 
 # Field overrides consumed by the SDK runners. Keep their wireability independent
@@ -228,8 +229,8 @@ _WIRE_FIELDS = {
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "particles": _PARTICLE_FIELDS,
     "animate2d": (*_PARTICLE_FIELDS, "path", "size", "travel", "backdrop", "color", "plan", "layout", "clip"),
-    "particlemorph": ("mode", "fit", "word", "scatter", "backdrop", "color", *_TRANSITION_FIELDS),
-    "inktransition": ("direction", "detail", "fit", "color", *_TRANSITION_FIELDS),
+    "transitionimage": ("effect", "mode", "morphFit", "word", "scatter", "backdrop", "direction", "detail", "fit", "color",
+                        *_TRANSITION_FIELDS),
     "motiondirector": ("model", "prompt", "plan"),
     "image": (*_IMAGE_FIELDS, "variations", "sel", "steps", "guidance", "promptExpansion"),
     "edit": (*_IMAGE_FIELDS, "variations"),
@@ -260,6 +261,7 @@ _WIRE_FIELDS = {
     "soundtrack": ("loop", "keepSound", "videoVolume", "audioVolume"),
     "mixaudio": ("mode",),
     "trimvideo": ("start", "length", "size"),
+    "transitionvideo": ("effect", "duration"),
     "overlayvideo": ("place", "x", "y", "scale", "start", "ending", "sound"),
     "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
     "remix": (*_AUDIO_FIELDS, "lyrics", "duration", "music_mode", "strength", "repainting_start", "repainting_end"),
@@ -451,7 +453,7 @@ def sources_of(graph, links, port):
 
 def _wrong_motion_wire(source, target, link):
     """Keep a file out of a paid prompt, even in hand-written graphs."""
-    if target.type not in MOTION_STEPS or is_run_if(link):
+    if target.type not in (*MOTION_STEPS, "transitionvideo") or is_run_if(link):
         return None
     port = link.from_port
     kind = dict(outputs_of(source)).get(port)
@@ -462,6 +464,11 @@ def _wrong_motion_wire(source, target, link):
             kind = "text"
         elif re.fullmatch(r"images|layers|picture[1-9][0-9]?|frame[1-9][0-9]*", port):
             kind = "image"
+    if target.type == "transitionvideo":
+        video = link.to_port in ("video", "video2")
+        if kind != ("video" if video else "text"):
+            return "Connect a video to this clip input." if video else "Connect text to this transition setting."
+        return None
     if link.to_port in ("image", "image2", "background"):
         if kind != "image":
             return "Connect a picture to this animation input."
@@ -608,6 +615,7 @@ def materialize(data, warnings=None):
     warnings = warnings if warnings is not None else []
 
     nodes = {}
+    legacy_morphs = set()
     for position, raw in enumerate(raw_nodes, 1):
         def invalid(issue):
             return NanoodleError(f"node at position {position} {issue}", code="invalid-node-record")
@@ -624,6 +632,8 @@ def materialize(data, warnings=None):
         ntype = raw.get("type")
         if not isinstance(ntype, str) or not js_trim(ntype):
             raise invalid("has a missing or invalid type (expected a non-empty string)")
+        if ntype in IMAGE_TRANSITIONS:
+            ntype = "transitionimage"
         if ntype == "audio":  # legacy alias
             ntype = "tts"
         if ntype == "decide-branch":
@@ -640,7 +650,18 @@ def materialize(data, warnings=None):
         if fields is not None and not isinstance(fields, dict):
             raise invalid("has invalid fields (expected an object)")
         fields = dict(fields or {})
-        if ntype in ("motiondirector", *TRANSITION_FILMS) and isinstance(fields.get("plan"), dict):
+        name = _node_name(raw)
+        if raw["type"] in IMAGE_TRANSITIONS:
+            fields["effect"] = raw["type"]
+            if raw["type"] == "particlemorph":
+                legacy_morphs.add(nid)
+            if raw["type"] == "particlemorph" and fields.get("fit") is not None:
+                fit = fields.pop("fit")
+                if fields.get("morphFit") is None:
+                    fields["morphFit"] = fit
+            if not js_trim(name or ""):  # preserve the original output key
+                name = "Ink transition" if raw["type"] == "inktransition" else "Particle morph"
+        if ntype in ("motiondirector", "transitionimage") and isinstance(fields.get("plan"), dict):
             fields["plan"] = json_text(fields["plan"])
         if raw.get("type") == "decide-branch":
             fields["branch"] = True
@@ -654,7 +675,7 @@ def materialize(data, warnings=None):
             fields[linked[0]] = linked[1]
         elif recipe:    # the saved picture of the step, which is drawn when it runs
             fields["image"] = recipe
-        nodes[nid] = Node(nid, ntype, fields, _node_name(raw))
+        nodes[nid] = Node(nid, ntype, fields, name)
 
     graph = Graph(nodes, [], warnings)
     for raw in raw_links or ():
@@ -662,6 +683,8 @@ def materialize(data, warnings=None):
         (fn, fp), (tn, tp) = _endpoint(raw.get("from")), _endpoint(raw.get("to"))
         # migration: legacy music/tts inbound "text" port is now "prompt"
         target = graph.node(tn)
+        if tp == "fit" and tn in legacy_morphs:
+            tp = "morphFit"
         if tp == "text" and target is not None and target.type in ("music", "tts"):
             tp = "prompt"
         link = Link(raw.get("id"), fn, fp, tn, tp)

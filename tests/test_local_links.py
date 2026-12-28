@@ -252,9 +252,12 @@ class EndpointTest(unittest.TestCase):
                 # Once alone, and once beside a file on each other port.
                 beside, codes = [name for name in (*fixed, *(name + "4" for name in many)) if name != port], []
                 for names in ([], beside):
-                    run = Run([endpoint("a", mode=kind(port)), {"id": "s", "type": ntype, "fields": fields},
-                               *(text("t%d" % i, files[kind(name)]) for i, name in enumerate(names))],
-                              [("a." + kind(port), "s." + port), *(("t%d.text" % i, "s." + name) for i, name in enumerate(names))],
+                    # Transition video requires a video wire for the other clip.
+                    source, out = ("vupload", "video") if ntype == "transitionvideo" else ("text", "text")
+                    extra = [{"id": f"t{i}", "type": source, "fields": {out: files[kind(name)]}}
+                             for i, name in enumerate(names)]
+                    run = Run([endpoint("a", mode=kind(port)), {"id": "s", "type": ntype, "fields": fields}, *extra],
+                              [("a." + kind(port), "s." + port), *((f"t{i}.{out}", "s." + name) for i, name in enumerate(names))],
                               catalog=catalog)
                     with self.subTest(step=ntype, port=port, beside=names):
                         self.assertEqual(run.opened, [])

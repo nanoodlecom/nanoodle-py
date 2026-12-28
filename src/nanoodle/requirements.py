@@ -69,6 +69,7 @@ _MEDIA = {
     "vedit": (("video", "no video input"),),
     "vframes": (("video", "no video input"),),
     "trimvideo": (("video", "no video input"),),
+    "transitionvideo": (("video", "Connect the first clip."), ("video2", "Connect the second clip.")),
     "overlayvideo": (("video", "Connect the video below."), ("top", "Connect the video on top.")),
     "extractaudio": (("video", "no video input"),),
     "soundtrack": (("video", "no video input"), ("audio", "no audio input")),
@@ -477,6 +478,12 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
                           for field in ("prompt", "system"))
         check_known_request(held("document"), prompt,
                             [system, *(held(port).partition(",")[2] for port in ("audio", "video"))])
+    if node.type == "transitionvideo":
+        from .video_transition import video_effect, video_overlap
+        if "effect" not in wired_fields:
+            video_effect(node.fields.get("effect"))
+        if "duration" not in wired_fields:
+            video_overlap(node.fields.get("duration"))
     if node.type == "overlayvideo" and "start" not in wired_fields:
         from .video_overlay import check_overlay_start
         check_overlay_start(node.fields.get("start"), held("video"))
@@ -595,6 +602,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
 H264, CHROMIUM, SANDBOX = "h264", "chromium", "chromium with its sandbox"
 _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("ffmpeg",),
           "vframes": ("ffmpeg", "ffprobe"), "trimvideo": ("ffmpeg", "ffprobe", H264),
+          "transitionvideo": ("ffmpeg", "ffprobe", H264),
           "overlayvideo": ("ffmpeg", "ffprobe", H264), "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,),
           **dict.fromkeys(MOTION_FILMS, (CHROMIUM, "ffmpeg", H264)),
           "draw2d": (SANDBOX,), "build3d": (SANDBOX,)}

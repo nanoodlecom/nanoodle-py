@@ -47,7 +47,7 @@ _GEMINI = re.compile(r"^(?:google/|models/)?gemini(?:-|$)")
 _FILE = re.compile(r"data:[^:,%s]*,|blob:" % re.escape(_JS_SPACE), re.I | re.ASCII)
 
 
-def check_motion_targets(node, graph, links, certain=None):
+def check_motion_targets(node, graph, links, certain=None, *, effect_known=True):
     """Use the overridden target, after settings are applied. Uncertain wires wait until they carry a result."""
     if node.type not in MOTION_STEPS:
         return
@@ -63,6 +63,10 @@ def check_motion_targets(node, graph, links, certain=None):
             raise NanoodleError("Connect Motion director to Motion plan.", code="invalid-input")
         if link.to_port == "plan":
             plans.append(source)
+    if node.type == "transitionimage":
+        if not effect_known:
+            return
+        target = node.fields.get("effect") or "particlemorph"
     if any(director_target(source.fields, node_id=source.id) != target for source in plans):
         raise NanoodleError("Choose the matching animation in Motion director before running.", code="invalid-setting")
 

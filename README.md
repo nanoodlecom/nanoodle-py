@@ -209,7 +209,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 | runs | node types |
 |---|---|
 | local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
-| local media† | resize, particles, animate2d, particlemorph, inktransition, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
+| local media† | resize, particles, animate2d, transitionimage, transitionvideo, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
 | NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, motiondirector |
 
 Python also runs **depthshift**, a local step that makes a video out of a picture and
@@ -219,7 +219,7 @@ its depth map with FFmpeg.
 - † **FFmpeg:** these steps need `ffmpeg` and `ffprobe` on your `PATH`. Without them only `resize`,
   trimming of PCM WAV and joining of matching MP4 files with `dedup: false` work.
 - **Chromium:** `render3d`, `lettering`, `vlettering`, `particles`, `animate2d`,
-  `particlemorph`, `inktransition`, most looks of `qr`, the steps marked ¶ and
+  `transitionimage`, most looks of `qr`, the steps marked ¶ and
   every step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
 - **composite, mask:** `composite` puts several pictures into one. `mask` makes a black and white
   picture for `inpaint` out of a cutout or by brightness.
@@ -348,27 +348,36 @@ The particles form the word SPRING. The film uses built-in art and runs offline.
 ```json
 {
   "nodes": [
-    { "id": "film", "type": "particlemorph",
-      "fields": { "word": "SPRING", "scatter": 95, "duration": 3, "playback": "once" } }
+    { "id": "film", "type": "transitionimage",
+      "fields": { "effect": "particlemorph", "word": "SPRING", "scatter": 95, "duration": 3, "playback": "once" } }
   ],
   "links": []
 }
 ```
 
 Wire a starting picture to `image`. To end on another picture instead of a
-word, wire it to `image2`. Set `fit` to `auto` to center the visible subjects and
+word, wire it to `image2`. Set `morphFit` to `auto` to center the visible subjects and
 trim transparent margins. The default, `original`, preserves the padding in both
 pictures. Use `mode` `scatter` or `gather` with just the first picture.
-For a wash of ink between pictures, use `inktransition` and set
+For a wash of ink between pictures, set `effect` to `inktransition` and set
 `direction` to `left`, `right`, `up`, `down` or `center`. Both transitions
 make silent MP4s at 24 fps. Set `playback` to `loop` to return to the start.
 
 To edit the movement with **Motion director**, set its `target` to
 `animate2d` (the default), `particlemorph` or `inktransition`. Wire its
-`text` output to `plan` on the matching step. Motion director uses **one
+`text` output to `plan` on the step with the matching effect. Motion director uses **one
 paid chat request**. It sends your description with the starting plan and
 applies the edit locally. An edit that fails validation still costs that
 request. It never asks for a repair.
+
+Old `particlemorph` and `inktransition` steps still run. They load as `transitionimage` with
+the matching `effect` and keep their original output names.
+
+**Transition video** (`transitionvideo`) joins clips on `video` and `video2`. Set `effect` to
+`crossfade` (default), `wipeleft`, `wiperight`, `wipeup` or `wipedown`. The sound fades over the
+same overlap. Set `duration` to 0.1 through 10 seconds (default 1). Short clips reduce the
+overlap automatically. Two 3-second clips with a 1-second overlap make a 5-second MP4.
+This step runs locally with FFmpeg. Use `combine` for straight cuts.
 
 ### Render a 3D model locally
 

@@ -1501,6 +1501,12 @@ def _run_trimvideo(engine, node, inp, on_cost):
         as_url(inp["video"]), f.get("start"), f.get("length"), f.get("size"), **engine._local_opts()))}
 
 
+def _run_transitionvideo(engine, node, inp, on_cost):
+    from .video_transition import transition_video
+    return {"video": engine._media_ref(transition_video(
+        as_url(inp["video"]), as_url(inp["video2"]), node.fields, partial(engine.note_going, node), **engine._local_opts()))}
+
+
 def _run_overlayvideo(engine, node, inp, on_cost):
     from .video_overlay import overlay_video
     return {"video": engine._media_ref(overlay_video(
@@ -1589,6 +1595,7 @@ _EXECUTORS = {
     "soundtrack": _run_soundtrack,
     "mixaudio": _run_mixaudio,
     "trimvideo": _run_trimvideo,
+    "transitionvideo": _run_transitionvideo,
     "overlayvideo": _run_overlayvideo,
     "trim": _run_trim,
     "extractaudio": _run_extractaudio,

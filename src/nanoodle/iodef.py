@@ -9,7 +9,7 @@ from .branches import is_answer, is_run_if
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
-from .graph import (DIRECTOR_TARGETS, EDIT_IMG_RE, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count,
+from .graph import (DIRECTOR_TARGETS, EDIT_IMG_RE, IMAGE_TRANSITIONS, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count,
                     locked_node, optional_node, outputs_of, own_name, topo_order, wired_frames_floor)
 from .motion_plan import PATH_CHOICES, PLAN_CONTROLS, SCENES
 from .steps import as_dict, keyframe_ports, model_of, sound_ports
@@ -122,6 +122,11 @@ _SCENE_SETTINGS = [("density", "Density", "select", "medium", ["light", "medium"
                    ("seed", "Pattern seed", "number", "1", None, {"min": 0, "max": 9999})]
 
 
+_MORPH = {"when": ("effect", "particlemorph")}
+_INK = {"when": ("effect", "inktransition")}
+_INK_DEFAULTS = {"hold": "6", "seed": "42", "color": "#0a1320"}
+
+
 def _transition_settings(hold, seed):
     return [("playback", "Playback", "select", "loop", ["loop", "once"]),
             ("hold", "Hold each end (%)", "number", hold, None, {"min": 0, "max": 40}),
@@ -146,18 +151,18 @@ SETTING_SPECS = {
     "motiondirector": [("model", "Model", "model", None, None),
                        ("target", "Animation", "select", "animate2d", list(DIRECTOR_TARGETS)),
                        ("plan", "Starting plan", "textarea", None, None)],
-    "particlemorph": [("mode", "Action", "select", "morph", ["morph", "scatter", "gather"]),
-                      ("fit", "Picture fit", "select", "original", ["auto", "original"], {"needs": "image2"}),
-                      ("word", "End word", "text", "BLOOM", None, {"when": ("mode", "morph")}),
-                      ("scatter", "Scatter (%)", "number", "83", None, {"min": 0, "max": 150}),
-                      ("backdrop", "Background", "select", "night", ["night", "solid"]),
-                      ("color", "Background color", "color", "#101522", None, {"when": ("backdrop", "solid")}),
-                      *_transition_settings("10", "1")],
-    "inktransition": [("direction", "Ink direction", "select", "right", ["right", "left", "up", "down", "center"]),
-                      ("detail", "Edge detail (%)", "number", "74", None, {"min": 0, "max": 150}),
-                      ("fit", "Picture fit", "select", "cover", ["cover", "contain"]),
-                      ("color", "Background color", "color", "#0a1320", None),
-                      *_transition_settings("6", "42")],
+    "transitionimage": [
+        ("effect", "Effect", "select", "particlemorph", list(IMAGE_TRANSITIONS)),
+        ("mode", "Action", "select", "morph", ["morph", "scatter", "gather"], _MORPH),
+        ("morphFit", "Picture fit (Morph with an end image)", "select", "original", ["auto", "original"], {**_MORPH, "needs": "image2"}),
+        ("word", "End word (Morph without an end image)", "text", "BLOOM", None, _MORPH),
+        ("scatter", "Scatter (%)", "number", "83", None, {**_MORPH, "min": 0, "max": 150}),
+        ("backdrop", "Background", "select", "night", ["night", "solid"], _MORPH),
+        ("direction", "Ink direction", "select", "right", ["right", "left", "up", "down", "center"], _INK),
+        ("detail", "Edge detail (%)", "number", "74", None, {**_INK, "min": 0, "max": 150}),
+        ("fit", "Picture fit", "select", "cover", ["cover", "contain"], _INK),
+        ("color", "Background color", "color", "#101522", None),
+        *_transition_settings("10", "1")],
     "particles": [("effect", "Particles", "select", "fireflies", list(SCENES), _OPEN),
                   *_SCENE_SETTINGS, _MOTION_SHAPE, _MOTION_LENGTH],
     "animate2d": [("path", "Path", "select", "drift", list(PATH_CHOICES)),
@@ -356,6 +361,9 @@ SETTING_SPECS = {
                   ("length", "Length (s)", "number", None, None),
                   ("size", "Size", "select", "send", ["send", "keep", "1920", "1280", "854", "640"])],
     # An exact position takes over from the place. Out of range is moved into it, so there are no limits to refuse by.
+    "transitionvideo": [("effect", "Effect", "select", "crossfade",
+                         ["crossfade", "wipeleft", "wiperight", "wipeup", "wipedown"]),
+                        ("duration", "Overlap (s)", "number", "1", None, {"min": 0.1, "max": 10})],
     "overlayvideo": [("place", "Place", "select", "bottom right",
                       ["top left", "top", "top right", "left", "middle", "right", "bottom left", "bottom", "bottom right"],
                       {"unless_set": ("x", "y")}),
@@ -682,7 +690,7 @@ def derive_settings(graph):
         for (field, label, kind, default, options, *extra) in rows:
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream
-            if node.type == "particlemorph" and field == "word" and _fixed_end_picture(graph, wires.inbound(node.id)):
+            if node.type == "transitionimage" and field == "word" and _fixed_end_picture(graph, wires.inbound(node.id)):
                 continue
             limits = extra[0] if extra else {}
             if "needs" in limits and not wires.fed(node.id, limits["needs"]):
@@ -697,6 +705,8 @@ def derive_settings(graph):
             if node.type == "vframes" and field == "frames":
                 # Shape-affecting: never offer a count below the highest wired frame.
                 smin = wired_frames_floor(wires, node.id)
+            if node.type == "transitionimage" and node.fields.get("effect") == "inktransition":
+                default = _INK_DEFAULTS.get(field, default)
             if node.type == "slice-3d" and is_word(node.fields.get("preset"), "character"):
                 from .sprite_geometry import preset_fields
                 value = preset_fields(node.fields).get(field, default)

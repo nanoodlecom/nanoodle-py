@@ -7,7 +7,7 @@ from functools import partial
 
 from .errors import NanoodleError
 from .fields import json_text, number_of
-from .graph import NODE_TYPES
+from .graph import IMAGE_TRANSITIONS, NODE_TYPES
 from .local_media import _data_url_from_file, h264_args, work_folder
 from .motion_plan import INVALID_TARGET, PLAN_CONTROLS, SCENES, read_json, read_plan
 from .page_film import PageFilm, pictures_for
@@ -130,8 +130,8 @@ def _check_director_controls(ntype, fields, known, has, sources, sure):
             check("fit")
         else:
             check("mode", "backdrop")
-            if not known("fit") and has("image2") and sure("image2"):
-                check("fit")
+            if not known("morphFit") and has("image2") and sure("image2"):
+                check("morphFit")
         return
 
     check("duration")
@@ -165,7 +165,7 @@ def _transition(ntype, fields, *, known, has, complete):
         if mode != "morph":
             raise NanoodleError("Only Morph uses an end image. Choose Morph or disconnect that picture.",
                                 code="invalid-setting")
-        fit = fields.get("fit")
+        fit = fields.get("morphFit")
         if js_truthy(fit) and fit not in ("auto", "original"):
             raise NanoodleError("Choose Auto-fit both or Original.", code="invalid-setting")
     elif known("mode") and mode == "morph" and (word := fields.get("word")) is not None:
@@ -213,10 +213,30 @@ def _layout(value, name):
 def check_motion(ntype, fields, *, known, has, sources, sure=lambda port: True):
     """Check just the fields known so far. A plan or effect on its way may still switch on particles."""
     f = {key: value for key, value in fields.items() if known(key)}
-    _check_director_controls(ntype, f, known, has, sources, sure)
     complete = not known("plan") and _all_directors(sources("plan"))
+    if ntype == "particlemorph" and "fit" in f:
+        f.setdefault("morphFit", f["fit"])
+
+    def check_effect(effect):
+        controls = f.copy()
+        _check_director_controls(effect, controls, known, has, sources, sure)
+        return _transition(effect, controls, known=known, has=has, complete=complete)
+
+    if ntype == "transitionimage":
+        if not known("effect"):
+            # A dynamic effect can choose either set of controls.
+            try:
+                return check_effect("particlemorph")
+            except NanoodleError:
+                return check_effect("inktransition")
+        ntype = f.get("effect")
+        if ntype is None or ntype == "":
+            ntype = "particlemorph"
+        if ntype not in IMAGE_TRANSITIONS:
+            raise NanoodleError("Choose Particle morph or Ink transition.", code="invalid-setting")
     if ntype in _TRANSITIONS:
-        return _transition(ntype, f, known=known, has=has, complete=complete)
+        return check_effect(ntype)
+    _check_director_controls(ntype, f, known, has, sources, sure)
     standalone = ntype == "particles"
     planned = "fireflies"
     if not standalone and not complete:
@@ -246,7 +266,7 @@ def draw_motion(engine, node, inp, on_cost):
     with engine.drawing_limit(step) as alive, work_folder() as folder:
         h264_args(cancel_check=engine.check_cancel)
         files = {}
-        ports = ("image", "image2") if node.type in _TRANSITIONS else ("image", "background")
+        ports = ("image", "image2") if node.type == "transitionimage" else ("image", "background")
         pictures = pictures_for(folder, files, inp, ports, engine.local_fetcher())
         film = PageFilm(folder, alive)
         film.draw(step, "motion", {"type": node.type, "fields": node.fields, **pictures}, files,

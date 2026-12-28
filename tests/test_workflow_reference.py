@@ -113,14 +113,18 @@ class WorkflowReference(unittest.TestCase):
             seen.append(kind)
             graph = Graph({"source": Node("source", "text", {}), "file": Node("file", "dupload", {}),
                            "picture": Node("picture", "upload", {}),
+                           "clip": Node("clip", "vupload", {}),
                            "step": Node("step", kind, {})}, [], [])
             for name in [] if inputs == "—" else inputs.split(", "):
                 # The first and a later wire of a numbered family such as ref1…
                 for port in [name[:-1], name[:-2] + "3"] if name.endswith("…") else [name]:
                     source = ("file", port) if port == "document" else ("source", "text")
-                    if kind in ("particles", "animate2d", "particlemorph", "inktransition") and port in (
+                    if kind in ("particles", "animate2d", "transitionimage") and port in (
                             "image", "background", "image2"):
                         self.assertIn("Connect a picture", wire_issue(graph, Link("l0", *source, "step", port)))
                         source = ("picture", "image")
+                    if kind == "transitionvideo":
+                        self.assertIn("Connect a video", wire_issue(graph, Link("l0", *source, "step", port)))
+                        source = ("clip", "video")
                     self.assertIsNone(wire_issue(graph, Link("l1", *source, "step", port)), (kind, port))
         self.assertCountEqual(seen, NODE_TYPES)

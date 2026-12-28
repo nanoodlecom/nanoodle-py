@@ -94,6 +94,9 @@ class TransitionInterfaceTest(unittest.TestCase):
         self.assertEqual(settings["d.target"].options, ["animate2d", "particlemorph", "inktransition"])
         self.assertEqual(settings["p.plan"].default, '{"scatter":74}')
         self.assertEqual(settings["i.plan"].default, '{"direction":"center"}')
+        self.assertEqual(settings["p.effect"].options, ["particlemorph", "inktransition"])
+        self.assertEqual(settings["i.effect"].default, "inktransition")
+        self.assertEqual(settings["i.seed"].default, "42")
         self.assertEqual(settings["p.scatter"].default, "83")
         self.assertEqual(settings["i.direction"].default, "right")
         self.assertEqual(data["nodes"][1]["fields"]["plan"], {"scatter": 74})
@@ -104,10 +107,10 @@ class TransitionInterfaceTest(unittest.TestCase):
             data = through(step("pic", "upload", optional=optional), step("p", "particlemorph"), "image2", "image")
             settings = {s.key: s for s in Workflow.from_dict(data).settings}
             self.assertEqual("p.word" in settings, optional)
-            fit = settings["p.fit"]
+            fit = settings["p.morphFit"]
             self.assertEqual((fit.default, fit.options), ("original", ["auto", "original"]))
         data = through(step("title", "text", text="LIFE"), step("p", "particlemorph"), "word")
-        self.assertNotIn("p.fit", [s.key for s in Workflow.from_dict(data).settings])
+        self.assertNotIn("p.morphFit", [s.key for s in Workflow.from_dict(data).settings])
         self.assertNotIn("p.word", [s.key for s in Workflow.from_dict(data).settings])
 
     def test_a_missing_picture_source_does_not_hide_the_end_word_on_inspect(self):
