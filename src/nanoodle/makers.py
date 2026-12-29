@@ -153,11 +153,13 @@ class _Host(object):
 
     def picture(self, port):
         what = "game picture" if self.node.type == "game" else "reference picture"
+        files = self.file(port)
         pictures = []
-        for url, _what in model_pictures(self.engine, self.node, [(url, what) for url in self.file(port)]):
+        ready = model_pictures(self.engine, self.node, [(url, what) for url in files])
+        for original, (url, _what) in zip(files, ready, strict=True):
             url, before, after = fit_picture(url, check_cancel=self.engine.check_cancel, deadline=self.engine._deadline_now())
             tell_fitted(self.engine, self.node, what, before, after)
-            pictures.append(url)
+            pictures.append({"file": original, "picture": url} if self.node.type == "game" and original != url else url)
         return pictures
 
     def stills(self, url):
