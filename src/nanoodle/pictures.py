@@ -318,18 +318,29 @@ def _background(value):
     return (*bytes.fromhex(colour[1]), 255) if colour else (0, 0, 0, 0)
 
 
-def _layered(urls, background, place, fetcher, **limits):
+def _layered(urls, background, place, fetcher, slots, fields, **limits):
     """All pictures on the first one, which gives the size. One after the other is drawn and let go."""
     from PIL import Image
+
+    def value(key, fallback):
+        number = number_of(fields.get(key))
+        return fallback if number is None else number
+
+    axes = ("scale", "x", "y")
+    defaults = [value(key, fallback) for key, fallback in zip(axes, (*place, 50, 50, 50))]
+    # The first picture stays at the back. Equal ranks retain port and list order.
+    entries = list(zip(slots, urls))
+    entries[1:] = sorted(entries[1:], key=lambda item: value("z" + str(item[0]), item[0] - 1))
     canvas = None
-    for url in urls:
+    for slot, url in entries:
         limits["cancel_check"]()
         image = load_picture(url, fetcher, **limits)[0]
         if canvas is None:
             canvas = Image.new("RGBA", image.size, _background(background))
             canvas.alpha_composite(image.convert("RGBA"))
             continue
-        x, y, w, h = layer_place(canvas.size, image.size, *place)
+        position = [value(key + str(slot), fallback) for key, fallback in zip(axes, defaults)]
+        x, y, w, h = layer_place(canvas.size, image.size, *position)
         left, top, right, bottom = max(0, x), max(0, y), min(canvas.width, x + w), min(canvas.height, y + h)
         if left < right and top < bottom:
             shown = draw(image, (right - left, bottom - top), x - left, y - top, w, h)
@@ -338,13 +349,16 @@ def _layered(urls, background, place, fetcher, **limits):
 
 
 def composite_images(urls, layout="over", gap=0, background="transparent", place=(),
-                     fetcher=None, cancel_check=lambda: None, deadline=None):
+                     fetcher=None, cancel_check=lambda: None, deadline=None, *, slots=None, fields=None):
     """Several pictures in one PNG, in order. ``place``: scale, x and y in percent for ``layer``."""
     from PIL import Image
     if len(urls) < 2:
         raise NanoodleError("Connect at least two pictures.", code="missing-input")
     if layout == "layer":
-        return _png_url(_layered(urls, background, place, fetcher, cancel_check=cancel_check, deadline=deadline))
+        if slots is None:
+            slots = range(1, len(urls) + 1)
+        return _png_url(_layered(urls, background, place, fetcher, slots, fields or {},
+                                 cancel_check=cancel_check, deadline=deadline))
     images, pixels, limit = [], 0, MAX_SIDE * MAX_SIDE
     width = height = 0
     for url in urls:

@@ -12,7 +12,7 @@ from .fields import choice_options, chosen_option, is_scalar, is_word
 from .graph import (DIRECTOR_TARGETS, EDIT_IMG_RE, IMAGE_TRANSITIONS, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count,
                     locked_node, optional_node, outputs_of, own_name, topo_order, wired_frames_floor)
 from .motion_plan import PATH_CHOICES, PLAN_CONTROLS, SCENES
-from .steps import as_dict, keyframe_ports, model_of, sound_ports
+from .steps import as_dict, keyframe_ports, model_of, port_number, sound_ports
 from .unset import folded, js_string, js_trim
 from .video_reference import keyframe_field, shots_for_prompt, video_entry
 
@@ -409,6 +409,24 @@ def _mix_settings(port):
             ("start" + n, "Start %s (s)" % (n or 1), "number", "0", None, {"when": ("mode", "together")})]
 
 
+def _layer_settings(node, wires):
+    """An overlay keeps its image port number even if earlier inputs are blank."""
+    slots = {port_number(link.to_port) or 1 for link in wires.inbound(node.id)
+             if EDIT_IMG_RE.fullmatch(link.to_port)}
+    overlays = sorted(slots)[1:]
+    for slot in overlays:
+        prefix = f"Image {slot} · "
+        for axis, label, kind, default, options, *limits in SETTING_SPECS["composite"]:
+            if not limits or limits[0] != _LAYER:
+                continue
+            field = axis + str(slot)
+            if node.fields.get(field) is None and (len(overlays) == 1 or wires.fed(node.id, axis)):
+                continue
+            yield field, prefix + label, kind, _field_default(node, axis, default), options, _LAYER
+        if len(overlays) > 1:
+            yield "z" + str(slot), prefix + "Stack order", "number", str(slot - 1), None, _LAYER
+
+
 def _keyframe_setting(port):
     """The time of a keyframe of a Video edit step."""
     field, number = keyframe_field(port)
@@ -713,6 +731,8 @@ def derive_settings(graph):
         if node.type == "mixaudio":
             for port in sound_ports({link.to_port for link in wires.inbound(node.id)}):
                 rows += _mix_settings(port)
+        if node.type == "composite":
+            rows += _layer_settings(node, wires)
         for (field, label, kind, default, options, *extra) in rows:
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream

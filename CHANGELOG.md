@@ -4,6 +4,7 @@
 
 - Resize / crop now keeps the position chosen in the editor with `focusX` and `focusY`. Older workflows still crop the center.
 - Overlay video honors `fitInside` when a clip would extend beyond the frame. The default still allows clipping.
+- Composite images respects each overlay's size, position and stack order, even with an empty optional upload. Use `--set` to edit individual layers by their picture number.
 - The report schema accepts Document inputs and outputs. The conformance runner checks each JSON report against that schema.
 - Keep output names in the same order as the other executors when a saved wire leads from a sticky note.
 - Video edit lists a keyframe time once even when several saved wire names refer to it.
