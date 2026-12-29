@@ -43,7 +43,7 @@ _COMPUTE_S, _PLAY_S = 60.0, 120.0
 
 # The rounds without a setting, and at most.
 _ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6), "animated": (2, 6)}
-_METHODS = {"game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing",),
+_METHODS = {"game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing", "survey"),
             "build3d": ("sculpture", "survey"), "animated": ("survey", "animate"),
             "facerig": ("preview",), "lipsync3d": ("decode", "preview")}
 _OUTPUTS = {"game": ("game", "image", "map", "cast", "report"), "draw2d": ("image", "sheet", "layout", "report"),
@@ -166,7 +166,7 @@ class _Host(object):
         for original, (url, _what) in zip(files, ready, strict=True):
             url, before, after = fit_picture(url, check_cancel=self.engine.check_cancel, deadline=self.engine._deadline_now())
             tell_fitted(self.engine, self.node, what, before, after)
-            pictures.append({"file": original, "picture": url} if self.node.type == "game" and original != url else url)
+            pictures.append({"file": original, "picture": url} if original != url else url)
         return pictures
 
     def stills(self, url):
