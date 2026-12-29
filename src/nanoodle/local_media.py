@@ -120,9 +120,9 @@ _PROGRAM_TIMEOUT_S = 120
 
 
 @contextlib.contextmanager
-def work_folder():
+def work_folder(*, parent=None):
     """A folder of its own for one step. The exit hook removes it when the step's thread cannot."""
-    folder = tempfile.mkdtemp(prefix=_TEMP_PREFIX)
+    folder = tempfile.mkdtemp(prefix=_TEMP_PREFIX, dir=parent)
     _FOLDERS.add(folder)
     try:
         yield folder

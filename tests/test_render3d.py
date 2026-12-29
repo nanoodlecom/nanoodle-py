@@ -39,6 +39,7 @@ class Render3DTest(unittest.TestCase):
             with self.assertRaisesRegex(NanoodleError, "ffmpeg"):
                 workflow(paid=True).run(settings={"r.mode": "video"})
 
+    @patch("nanoodle.chromium._INSTALLED_CHROME", ())
     def test_chromium_on_the_path_is_found(self):
         with tempfile.TemporaryDirectory() as folder:
             program = os.path.join(folder, "google-chrome")
@@ -52,6 +53,26 @@ class Render3DTest(unittest.TestCase):
                 os.environ["PATH"] = os.path.join(folder, "empty")
                 with self.assertRaises(NanoodleError):
                     _browser(Mock(chromium=Mock(executable_path="/none")))
+
+    def test_explicit_browser_then_installed_chrome_then_playwright(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=True):
+            installed, downloaded, chosen = [os.path.join(folder, name) for name in ("system", "cached", "chosen")]
+            for path in (installed, downloaded, chosen):
+                with open(path, "w", encoding="utf-8") as file:
+                    file.write("#!/bin/sh\n")
+                os.chmod(path, 0o755)
+            pw = Mock(chromium=Mock(executable_path=downloaded))
+            with patch("nanoodle.chromium._INSTALLED_CHROME", (installed,)):
+                self.assertEqual(_browser(pw), installed)
+                with patch.dict(os.environ, CHROME_PATH=chosen):
+                    self.assertEqual(_browser(pw), chosen)
+                    os.environ["NANOODLE_CHROME"] = downloaded
+                    self.assertEqual(_browser(pw), downloaded)
+                    os.environ["NANOODLE_CHROME"] = folder
+                    with self.assertRaises(NanoodleError):
+                        _browser(pw)
+                os.unlink(installed)
+                self.assertEqual(_browser(pw), downloaded)
 
     def test_only_scene_code_uses_playwright_routes(self):
         # The GLB must stay off Playwright's base64 control channel. Combined

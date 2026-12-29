@@ -18,13 +18,13 @@ from pathlib import Path
 
 from .catalog import chat_model_can
 from .chat_nodes import ask_maker, inlined
-from .chromium import on_own_thread
+from .chromium import browser_folder, on_own_thread
 from .engine import NodeCancelled
 from .errors import NanoodleError
 from .fields import is_blank, number_of, strict_json
 from .graph import NODE_TYPES
 from .inline_images import fit_picture, model_pictures, tell_fitted
-from .local_media import browser_in_use, video_stills, work_folder
+from .local_media import browser_in_use, video_stills
 from .media import as_url, is_data_url
 from .sealed_browser import PageError, SealedBrowser
 from .steps import model_of, port_media, text_field
@@ -500,7 +500,7 @@ def run_maker(engine, node, inp, on_cost):
 
     @engine.as_this_step
     def work():
-        with browser_in_use(), work_folder() as folder:
+        with browser_in_use(), browser_folder() as folder:
             return asyncio.run(_Step(engine, host, folder).run())
     out = on_own_thread(work, engine.cancelled)
     if out is None:

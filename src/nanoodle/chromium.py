@@ -21,7 +21,7 @@ from socketserver import ThreadingTCPServer
 from urllib.parse import parse_qsl
 
 from .errors import NanoodleError
-from .local_media import browser_in_use
+from .local_media import browser_in_use, work_folder
 
 # Seconds for one step that draws here.
 LIMIT_S = 120.0
@@ -31,6 +31,10 @@ _TYPES = {".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascri
 # The check before a run asks once for all steps, so this names none of them.
 _INSTALL = ("This step needs Chromium. Run python -m pip install 'nanoodle[render3d]' "
             "and python -m playwright install chromium, or open this workflow in the editor.")
+# Linux can allow the installed Chrome's sandbox while refusing a Playwright download.
+_INSTALLED_CHROME = (
+    "/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+) if sys.platform == "linux" else ()
 
 
 @contextlib.contextmanager
@@ -50,14 +54,21 @@ def _playwright():
 
 
 def _browser(pw):
-    path = (os.environ.get("NANOODLE_CHROME") or os.environ.get("CHROME_PATH")
-            or pw.chromium.executable_path)
-    if not os.path.isfile(path) or not os.access(path, os.X_OK):
-        found = [shutil.which(name) for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable")]
-        path = next(filter(None, found), None)
-    if path is None:
+    def program(path):
+        return path and os.path.isfile(path) and os.access(path, os.X_OK)
+
+    named = os.environ.get("NANOODLE_CHROME")
+    if named:
+        if program(named):
+            return named
         raise NanoodleError(_INSTALL, code="missing-tool")
-    return path
+    for path in (os.environ.get("CHROME_PATH"), *_INSTALLED_CHROME, pw.chromium.executable_path):
+        if program(path):
+            return path
+    for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        if path := shutil.which(name):
+            return path
+    raise NanoodleError(_INSTALL, code="missing-tool")
 
 
 def did_not_start(step):
@@ -259,12 +270,17 @@ def end_at_once(browser, pid):
             os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
 
 
-def temp_in(folder):
-    """The environment for a Chromium that keeps its temporary files in ``folder``. Chrome makes a folder for its
-    lock among them and leaves it there when it is killed, so it goes with ``folder``. With a longer path Chrome
-    does not start: a socket's has 107 characters at most on Linux and 103 on macOS."""
-    longest = 103 if sys.platform == "darwin" else 107
-    return {"TMPDIR": folder} if len(folder + "/org.chromium.Chromium.XXXXXX/SingletonSocket") <= longest else {}
+@contextlib.contextmanager
+def browser_folder(temp=None):
+    """Keep the socket in a private folder that goes away with the browser. Unix limits socket paths
+    in bytes. A long inherited TMPDIR would also prevent Chromium from starting."""
+    with work_folder() if temp is None else contextlib.nullcontext(temp) as folder:
+        longest = 103 if sys.platform == "darwin" else 107
+        if os.name == "posix" and len(os.fsencode(folder) + b"/org.chromium.Chromium.XXXXXX/SingletonSocket") > longest:
+            with work_folder(parent="/tmp") as short:
+                yield short
+        else:
+            yield folder
 
 
 @contextlib.contextmanager
@@ -278,7 +294,7 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
         cancel_check()
         return max(0, int((deadline - time.monotonic()) * 1000)) + 1
 
-    with browser_in_use(), _playwright() as pw:
+    with browser_in_use(), _playwright() as pw, browser_folder(temp) as folder:
         from playwright.sync_api import Error as BrowserError
         browser = None
         try:
@@ -288,7 +304,7 @@ def open_page(step, assets, address, files, temp, *, cancel_check, deadline, ser
             # start gets a second more. A limit that has passed by then ends the step at the next left_ms().
             browser = pw.chromium.launch(
                 executable_path=_browser(pw), headless=True, timeout=left_ms() + 1000,
-                env={**os.environ, **temp_in(temp)},
+                env={**os.environ, "TMPDIR": folder},
                 args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--no-proxy-server",
                       "--host-resolver-rules=MAP * ~NOTFOUND" + (", EXCLUDE 127.0.0.1" if server else "")])
             session = browser.new_browser_cdp_session()

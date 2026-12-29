@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.1 (2026-12-29)
+
+### Fixed
+
+- Game, Lettering and other Chromium steps can start even when the system temporary directory is too long for a Unix socket. The runner uses a short, private directory and removes it when the browser closes.
+- On Linux the runner prefers the installed Chrome over a Playwright download so Game can use its sandbox. An explicit `NANOODLE_CHROME` path still wins and is checked before model calls.
+
 ## 0.16.0 (2026-12-28)
 
 ### New

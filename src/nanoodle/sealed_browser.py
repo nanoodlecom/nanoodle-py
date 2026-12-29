@@ -16,10 +16,10 @@ import tempfile
 import time
 from pathlib import Path
 
-from .chromium import (_INSTALL, PageServer, _browser, did_not_start, disconnected, end_at_once, has_ended, main_process,
-                       on_own_thread, temp_in)
+from .chromium import (_INSTALL, PageServer, _browser, browser_folder, did_not_start, disconnected, end_at_once, has_ended, main_process,
+                       on_own_thread)
 from .errors import NanoodleError
-from .local_media import browser_in_use, work_folder
+from .local_media import browser_in_use
 
 START_S = 60.0
 # Chromium looks up no name with the first flag, which also stops popups and WebSockets. The others stop WebRTC: full
@@ -52,7 +52,7 @@ def check_start(step, stopped):
             await browser.close()
 
     def work():
-        with browser_in_use(), work_folder() as folder:
+        with browser_in_use(), browser_folder() as folder:
             asyncio.run(start(folder))
     on_own_thread(work)
 
@@ -90,7 +90,7 @@ class SealedBrowser(object):
         env = {name: value for name, value in os.environ.items() if not _SECRET.search(name)}
         try:
             self._browser = await self._playwright.chromium.launch(
-                executable_path=path, chromium_sandbox=sandbox, timeout=START_S * 1000, env={**env, **temp_in(self._folder)},
+                executable_path=path, chromium_sandbox=sandbox, timeout=START_S * 1000, env={**env, "TMPDIR": self._folder},
                 # Ctrl-C goes to every program of a terminal. The step ends its browsers itself, in order.
                 handle_sigint=False, ignore_default_args=list(_NOT_PLAYWRIGHTS),
                 args=[*_FLAGS, *(("--use-angle=swiftshader", "--enable-unsafe-swiftshader") if three
