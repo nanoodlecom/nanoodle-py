@@ -31,6 +31,10 @@ _TYPES = {".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascri
 # The check before a run asks once for all steps, so this names none of them.
 _INSTALL = ("This step needs Chromium. Run python -m pip install 'nanoodle[render3d]' "
             "and python -m playwright install chromium, or open this workflow in the editor.")
+# Linux can allow the installed Chrome's sandbox while refusing a Playwright download.
+_INSTALLED_CHROME = (
+    "/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+) if sys.platform == "linux" else ()
 
 
 @contextlib.contextmanager
@@ -58,9 +62,7 @@ def _browser(pw):
         if program(named):
             return named
         raise NanoodleError(_INSTALL, code="missing-tool")
-    # Linux can allow the installed Chrome's sandbox while refusing a Playwright download.
-    installed = ("/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable")
-    for path in (os.environ.get("CHROME_PATH"), *(installed if sys.platform == "linux" else ()), pw.chromium.executable_path):
+    for path in (os.environ.get("CHROME_PATH"), *_INSTALLED_CHROME, pw.chromium.executable_path):
         if program(path):
             return path
     for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
