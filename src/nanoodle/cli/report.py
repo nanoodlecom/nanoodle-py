@@ -181,7 +181,7 @@ def _spec_entry(wf, spec, *keys):
     entry = {"key": spec.key, "nodeId": spec.node_id, "field": spec.field, "kind": spec.kind, "label": spec.label}
     for name in keys:
         entry[name] = getattr(spec, name)
-    if spec.default is not None or (node.type == "motiondirector" and spec.field == "target"):
+    if spec.default is not None or (node.type in ("motiondirector", "artdirector") and spec.field == "target"):
         entry["def"] = spec.default
     if spec.options is not None:
         entry["options"] = spec.options

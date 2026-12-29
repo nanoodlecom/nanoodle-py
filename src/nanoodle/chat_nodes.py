@@ -149,6 +149,8 @@ def ask_maker(engine, node, on_cost, messages, repair, effort, heard):
     small model for repairs and not the step's own."""
     if repair:
         options = {"model": MAKER_REPAIR_MODEL, "temperature": 0, "reasoning_effort": "none"}
+    elif node.type == "artdirector":
+        options = {"temperature": 0, "reasoning_effort": "low"}
     else:
         options = {**_step_options(engine, node), "reasoning_effort": effort}
     text, _thinking = _reply(_chat(engine, node, on_cost, messages, heard=heard, **options))

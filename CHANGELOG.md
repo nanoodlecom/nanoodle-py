@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.0 (2026-12-29)
+
+### Added
+- **Creature Breeder**, **Spell Forge** and **Living Worlds** generate assets locally from seeds, settings and an optional palette image. Reuse a creature's DNA, animate a spell sheet with its layout or export an island as a GLB with a map.
+- **Art Director** uses a single Patchling chat edit to turn a brief into a reusable design plan. Python checks settings, parent DNA, matching plan connections and spell sheet layouts before a paid request whenever their values are known.
+
 ## 0.19.0 (2026-12-29)
 
 ### Added

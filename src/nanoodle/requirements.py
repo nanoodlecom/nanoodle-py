@@ -8,6 +8,7 @@ and again by the engine about the values that actually arrived.
 import re
 from functools import partial
 
+from .atelier import check_design_settings
 from .audio_nodes import extra_json, remix_track
 from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, image_limit, model3d_input_mods, no_entry,
                       takes_no_prompt)
@@ -19,7 +20,7 @@ from .documents import check_document, check_known_request
 from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of, strict_json
-from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, MAKER_TYPES, MOTION_FILMS, NODE_TYPES, SOUND_PORT_RE,
+from .graph import (ART_STEPS, CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, MAKER_TYPES, MOTION_FILMS, NODE_TYPES, SOUND_PORT_RE,
                     VID_PORT_RE, optional_node)
 from .image_options import image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
@@ -608,6 +609,10 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         _check_animation(node.fields, wired_fields)
     if node.type == "motiondirector":
         check_director(node.fields, lambda field: field not in wired_fields)
+    if node.type in ART_STEPS:
+        writers = sources("plan") if "plan" in wired_fields and node.type != "artdirector" else ()
+        complete = bool(writers) and all(kind in ART_STEPS and port == "plan" for _, port, kind in writers)
+        check_design_settings(node, wired_fields | ports, complete)
     if node.type in MODEL_STEPS and "model" not in wired_fields and is_blank(node.fields.get("model")):
         raise NanoodleError("pick a model first", code="no-model")
     message = _missing_media(node, ports, wired_fields, lists, catalog, blank)
@@ -662,7 +667,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         from .motion import check_motion
         check_motion(node.type, node.fields, known=lambda field: field not in wired_fields,
                      has=ports.__contains__, sources=sources, sure=sure_motion_port)
-    else:
+    elif node.type not in ART_STEPS:
         _check_settings(node, wired_fields, catalog)
     if node.type == "mixaudio" and "mode" not in wired_fields:
         _check_starts(node.fields, ports)
@@ -697,7 +702,7 @@ _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("
           "overlayvideo": ("ffmpeg", "ffprobe", H264), "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,),
           **dict.fromkeys(MOTION_FILMS, (CHROMIUM, "ffmpeg", H264)),
           "draw2d": (SANDBOX,), "build3d": (SANDBOX,), "animated": (SANDBOX,),
-          "facerig": (SANDBOX,), "lipsync3d": (SANDBOX,)}
+          "facerig": (SANDBOX,), "lipsync3d": (SANDBOX,), **dict.fromkeys(ART_STEPS, (SANDBOX,))}
 # type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.
 _ONE_PICTURE = re.compile(r"^image$")
 _DRAWS = {"resize": _ONE_PICTURE, "mask": _ONE_PICTURE, "qr": _ONE_PICTURE,

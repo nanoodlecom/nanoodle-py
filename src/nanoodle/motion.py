@@ -248,16 +248,17 @@ def check_motion(ntype, fields, *, known, has, sources, sure=lambda port: True):
     if standalone:
         return
 
-    drawn = [(node, port) for node, port, kind in sources("image") if kind == "draw2d"]
-    still = next((node for node, port in drawn if port == "image"), None)
-    if still is not None and any(node == still for node, _, _ in sources("layout")):
-        raise NanoodleError("Connect the sprite sheet output of Draw 2D to the cutout or sheet input.",
+    drawn = [(node, port, NODE_TYPES[kind]["title"]) for node, port, kind in sources("image")
+             if kind in ("draw2d", "spellforge")]
+    still = next(((node, title) for node, port, title in drawn if port == "image"), None)
+    if still is not None and any(node == still[0] for node, _, _ in sources("layout")):
+        raise NanoodleError("Connect the sprite sheet output of %s to the cutout or sheet input." % still[1],
                             code="missing-input")
     if not known("layout") or _layout(f.get("layout"), f.get("clip")):
         if not has("image"):
             raise NanoodleError("Connect a sprite sheet with its layout.", code="missing-input")
-    elif any(port == "sheet" for _, port in drawn):
-        raise NanoodleError("Connect the layout output from Draw 2D as well as the sprite sheet.", code="missing-input")
+    elif title := next((name for _, port, name in drawn if port == "sheet"), None):
+        raise NanoodleError("Connect the layout output from %s as well as the sprite sheet." % title, code="missing-input")
 
 
 def draw_motion(engine, node, inp, on_cost):

@@ -9,8 +9,9 @@ from .branches import is_answer, is_run_if
 from .catalog import model3d_input_mods, takes_no_prompt
 from .errors import NanoodleError
 from .fields import choice_options, chosen_option, is_scalar, is_word
-from .graph import (DIRECTOR_TARGETS, EDIT_IMG_RE, IMAGE_TRANSITIONS, MAX_FRAMES, Graph, Node, WireIndex, display_name, frame_count,
-                    locked_node, optional_node, outputs_of, own_name, topo_order, wired_frames_floor)
+from .graph import (ART_GENERATORS, ART_STEPS, DIRECTOR_TARGETS, EDIT_IMG_RE, IMAGE_TRANSITIONS, MAX_FRAMES, Graph,
+                    Node, WireIndex, display_name, frame_count, locked_node, optional_node, outputs_of, own_name,
+                    topo_order, wired_frames_floor)
 from .motion_plan import PATH_CHOICES, PLAN_CONTROLS, SCENES
 from .steps import as_dict, keyframe_ports, model_of, sound_ports
 from .unset import folded, js_string, js_trim
@@ -84,6 +85,7 @@ INPUT_SPECS = {
     "build3d": [("prompt", "3D model",          "textarea", False, None)],
     "facerig": [("prompt", "Face notes", "textarea", True, None)],
     "animated": [("prompt", "How should it move?", "textarea", False, None)],
+    "artdirector": [("prompt", "Design brief", "textarea", False, None)],
     "motiondirector": [("prompt", "How should it move?", "textarea", False, None)],
     "image":   [("prompt", "Image prompt",      "textarea", False, None)],
     "tvideo":  [("prompt", "Video prompt",      "textarea", False, None)],
@@ -117,6 +119,10 @@ _EFFORTS = ["default", "low", "medium", "high"]
 _CRAFT = [("model", "Model", "model", None, None),
           ("rounds", "Improvements at most", "number", "2", None),
           ("reasoningEffort", "Reasoning effort", "select", "low", _EFFORTS, _OPEN)]
+_ART_SEED = ("seed", "Seed", "number", "1", None, {"min": 0, "max": 9999})
+_ART_FINISH = [("color", "Accent color", "text", "", None), ("plan", "Design plan", "textarea", None, None)]
+_PERCENT = {"min": 0, "max": 100}
+_SPELLS = ["portal", "fireball", "lightning", "bloom", "frost", "nova", "void", "tide"]
 _MOTION_LENGTH = ("duration", "Length (s)", "number", "5", None, {"min": 1, "max": 30})
 _MOTION_SHAPE = ("aspect", "Shape", "select", "16:9", _ASPECTS[:3])
 _SCENE_SETTINGS = [("density", "Density", "select", "medium", ["light", "medium", "dense"]),
@@ -163,6 +169,35 @@ SETTING_SPECS = {
                  ("loop", "Loop", "boolean", True, None),
                  ("rounds", "Repairs at most", "number", "2", None, {"min": 0, "max": 6}),
                  _CRAFT[2]],
+    "artdirector": [_CRAFT[0],
+                    ("target", "Design for", "select", "creaturebreeder", list(ART_GENERATORS)),
+                    ("plan", "Starting plan", "textarea", None, None)],
+    "creaturebreeder": [
+        ("family", "Family", "select", "grove", ["grove", "reef", "ember", "frost", "dusk", "storm"]),
+        _ART_SEED,
+        ("parentA", "Parent A DNA", "textarea", None, None),
+        ("parentB", "Parent B DNA", "textarea", None, None),
+        ("blend", "Parent B (%)", "number", "50", None, _PERCENT),
+        ("mutation", "Mutation (%)", "number", "20", None, _PERCENT),
+        ("ears", "Ear length (%)", "number", "50", None, _PERCENT),
+        *_ART_FINISH],
+    "spellforge": [
+        ("spell", "Spell", "select", "portal", _SPELLS),
+        ("blendWith", "Second spell", "select", "void", _SPELLS),
+        ("blend", "Second spell (%)", "number", "0", None, _PERCENT),
+        ("intensity", "Intensity (%)", "number", "65", None, _PERCENT),
+        _ART_SEED,
+        ("duration", "Length (s)", "number", "2", None, {"min": 0.5, "max": 8}),
+        ("frames", "Frames", "number", "16", None, {"min": 4, "max": 32}),
+        *_ART_FINISH],
+    "livingworlds": [
+        ("biome", "Biome", "select", "meadow", ["meadow", "alpine", "sakura", "ember", "lagoon", "frost"]),
+        _ART_SEED,
+        ("relief", "Relief (%)", "number", "55", None, _PERCENT),
+        ("forest", "Forest (%)", "number", "55", None, _PERCENT),
+        ("village", "Village (%)", "number", "55", None, _PERCENT),
+        ("river", "River (%)", "number", "55", None, _PERCENT),
+        *_ART_FINISH],
     "motiondirector": [("model", "Model", "model", None, None),
                        ("target", "Animation", "select", "animate2d", list(DIRECTOR_TARGETS)),
                        ("plan", "Starting plan", "textarea", None, None)],
@@ -414,7 +449,7 @@ def _is_set(node, field):
 
 
 def _field_default(node, field, spec_default):
-    if node.type == "motiondirector" and field == "target":
+    if node.type in ("motiondirector", "artdirector") and field == "target":
         return node.fields.get(field, spec_default)
     return node.fields[field] if _is_set(node, field) else spec_default
 
@@ -656,14 +691,25 @@ def derive_outputs(graph):
     return out
 
 
-def _fixed_end_picture(graph, links):
-    """A Particle morph can end on a word if an optional picture input is left blank."""
+def _fixed_picture(graph, links, port):
+    """An optional upload may be left blank. Keep controls for that case."""
     for link in links:
-        if link.to_port == "image2":
+        if link.to_port == port:
             source = graph.node(link.from_node)
             if source and not (source.type == "upload" and optional_node(source)):
                 return True
     return False
+
+
+def _art_controls(graph, links, rows):
+    """Generated plans always supply all the controls except the two parents. Manual plans can be partial."""
+    writers = [link for link in links if link.to_port == "plan"]
+    if writers and all(link.from_port == "plan" and (source := graph.node(link.from_node))
+                       and source.type in ART_STEPS for link in writers):
+        return [row for row in rows if row[0] in ("parentA", "parentB")]
+    if _fixed_picture(graph, links, "image"):
+        return [row for row in rows if row[0] != "color"]
+    return rows
 
 
 def _planned_controls(graph, links):
@@ -697,6 +743,8 @@ def derive_settings(graph):
         if node.type == "animate2d":
             planned = _planned_controls(graph, wires.inbound(node.id))
             rows = [row for row in rows if row[0] not in planned]
+        if node.type in ART_GENERATORS:
+            rows = _art_controls(graph, wires.inbound(node.id), rows)
         if node.type == "vedit":
             rows += map(_keyframe_setting, keyframe_ports({link.to_port for link in wires.inbound(node.id)}))
         if node.type == "mixaudio":
@@ -705,7 +753,7 @@ def derive_settings(graph):
         for (field, label, kind, default, options, *extra) in rows:
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream
-            if node.type == "transitionimage" and field == "word" and _fixed_end_picture(graph, wires.inbound(node.id)):
+            if node.type == "transitionimage" and field == "word" and _fixed_picture(graph, wires.inbound(node.id), "image2"):
                 continue
             limits = extra[0] if extra else {}
             if "needs" in limits and not wires.fed(node.id, limits["needs"]):
