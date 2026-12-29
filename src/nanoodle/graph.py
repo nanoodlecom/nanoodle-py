@@ -103,6 +103,8 @@ NODE_TYPES = {
                    "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
     "build3d":    {"title": "Build 3D",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
                    "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
+    "animated":   {"title": "Animated",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
+                   "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
     "motiondirector": {"title": "Motion director", "outputs": [("text", "text")], "network": True},
     "particles":  {"title": "Particle backdrop", "outputs": [("video", "video")], "static": ["background"]},
     "animate2d":  {"title": "Animate 2D",       "outputs": [("video", "video")], "static": ["image", "background"]},
@@ -197,7 +199,7 @@ NODE_TYPES = {
 }
 
 # The steps in which a chat model writes a program. They run two browsers as well.
-MAKER_TYPES = ("game", "draw2d", "build3d")
+MAKER_TYPES = ("game", "draw2d", "build3d", "animated")
 IMAGE_TRANSITIONS = ("particlemorph", "inktransition")
 DIRECTOR_TARGETS = ("animate2d", *IMAGE_TRANSITIONS)
 MOTION_FILMS = ("particles", "animate2d", "transitionimage")
@@ -227,6 +229,7 @@ _WIRE_FIELDS = {
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
+    "animated": (*_MAKER_FIELDS, "clip", "duration", "loop"),
     "particles": _PARTICLE_FIELDS,
     "animate2d": (*_PARTICLE_FIELDS, "path", "size", "travel", "backdrop", "color", "plan", "layout", "clip"),
     "transitionimage": ("effect", "mode", "morphFit", "word", "scatter", "backdrop", "direction", "detail", "fit", "color",
@@ -453,7 +456,7 @@ def sources_of(graph, links, port):
 
 def _wrong_motion_wire(source, target, link):
     """Keep a file out of a paid prompt, even in hand-written graphs."""
-    if target.type not in (*MOTION_STEPS, "transitionvideo") or is_run_if(link):
+    if target.type not in (*MOTION_STEPS, "transitionvideo", "animated") or is_run_if(link):
         return None
     port = link.from_port
     kind = dict(outputs_of(source)).get(port)
@@ -464,6 +467,12 @@ def _wrong_motion_wire(source, target, link):
             kind = "text"
         elif re.fullmatch(r"images|layers|picture[1-9][0-9]?|frame[1-9][0-9]*", port):
             kind = "image"
+    if target.type == "animated":
+        if link.to_port == "mesh":
+            model = kind == "model3d" or (source.type == "model3d" and re.fullmatch(r"model[0-9]+", port))
+            return None if model else "Connect a GLB model to Animated."
+        if EDIT_IMG_RE.fullmatch(link.to_port):
+            return None if kind == "image" else "Connect a picture to this animation input."
     if target.type == "transitionvideo":
         video = link.to_port in ("video", "video2")
         if kind != ("video" if video else "text"):

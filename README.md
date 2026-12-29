@@ -210,7 +210,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 |---|---|
 | local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, particles, animate2d, transitionimage, transitionvideo, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
-| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, motiondirector |
+| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, animated¶, motiondirector |
 
 Python also runs **depthshift**, a local step that makes a video out of a picture and
 its depth map with FFmpeg.
@@ -238,6 +238,8 @@ its depth map with FFmpeg.
   gets the sounds you describe) need a public `http(s)` link to the sound or video.
 - ¶ **game, draw2d, build3d:** a chat model writes a browser game, a drawing or a 3D model as code.
   The step runs it in Chromium and lets the model improve it. [See below](#build-a-game).
+- ¶ **animated** adds a motion clip to a GLB. A chat model edits keyframes with Patchling.
+  Chromium previews and checks the result locally.
 
 Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
 
@@ -310,6 +312,29 @@ nanoodle-py run knight.json --input "3D model=A stout knight. Clips: idle, walk,
   other GLB file, also one with a skeleton, and adds parts and animations to it.
 
 With `google/gemini-4-helium`, one drawing or model cost 0.05 to 0.12 USD in our tests.
+
+### Animate a 3D model
+
+Wire the `model` output of a 3D input, `build3d` or another `animated` step to `mesh`.
+Describe a movement in `prompt`, for example “Lean forward, lift one foot, and settle back
+on both feet.” Optional pose references go to `image`, `image2` and so on with a vision model.
+
+```json
+{"id":"bow","type":"animated","fields":{"model":"google/gemini-4-helium","prompt":"Bow slowly and hold the bow","clip":"Bow","duration":1.5,"loop":false}}
+```
+
+- `loop` defaults to `true`. A cycle returns to its starting pose. With `false` the preview
+  plays once and holds the last pose. Other GLB viewers may set their own playback mode.
+- `duration` is 0.25–30 seconds (default 2). `clip` defaults to `Motion`. A number is added
+  if the name is already taken.
+- The step moves existing joints and parts. It can move a solid mesh as a whole.
+  It needs a self-contained GLB. It does not add a skeleton.
+- One chat request makes the edit. `rounds` sets a limit of 0–6 additional paid attempts
+  if a check fails (default 2). Set it to 0 for a single request.
+
+The `model` output is the original GLB with the new clip first. The step also gives a
+preview `image`, a `sheet` of poses and a text `report`. Wire `model` to `render3d` in video
+mode, set `turntable` to 0 and match the clip length to film it from a fixed camera.
 
 ### Animate a picture locally
 

@@ -99,8 +99,8 @@ def _render(data, fields, plan, cancel_check, deadline):
                 settings = dict(scene)
                 if fps:
                     settings["azimuth"] += _number(fields, "turntable", 360) * t
-                    if "animClip" in scene:
-                        settings["animTime"] = duration * t
+                    settings["animTime"] = duration * t
+                    settings["cycleTime"] = duration * index / frames
                     if is_true(fields.get("clipSweep")):
                         settings["clipPos"] = 1.05 - 2.1 * t
                 png = page.evaluate("""fields => {

@@ -79,6 +79,7 @@ _MEDIA = {
     "splitsong": (("audio", NO_SONG),),
     "videosound": (("video", NO_CLIP),),
     "render3d": (("model", "Render 3D needs a model input"),),
+    "animated": (("mesh", "Connect a GLB model to Animated."),),
     "slice-3d": (("model", "Wire model into slice-3d."),),
     "sprite-stack-render": (("sheet", "Wire sheet into sprite-stack-render."),),
 }
@@ -89,6 +90,7 @@ _NO_PROMPT = {
     "game": "no game idea — describe the game to build, or the change to make",
     "draw2d": "nothing to draw — describe the drawing, or the change to make",
     "build3d": "nothing to build — describe the 3D model, or the change to make",
+    "animated": "Describe how the 3D model should move.",
     "image": "no prompt",
     "tvideo": "no prompt — describe the video to generate",
     "inpaint": "no prompt — say what to paint into the masked area",
@@ -497,6 +499,23 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
             refuse("the image to repaint is too large to inline (~4 MB send limit) — use a smaller image")
 
 
+def _check_animation(fields, wired):
+    def text(key):
+        value = fields.get(key)
+        return "" if key in wired or value is None else js_trim(js_string(value))
+
+    if len(text("clip")) > 64 or re.search(r"[\x00-\x1f\x7f\u2028\u2029]", text("clip")):
+        raise NanoodleError("Use a single line of up to 64 characters for the clip name.", code="invalid-setting")
+    if (("loop" not in wired and isinstance(fields.get("loop"), (list, dict)))
+            or text("loop").lower() not in ("", "true", "false", "yes", "no", "on", "off", "1", "0")):
+        raise NanoodleError("Set Loop to true or false.", code="invalid-setting")
+    rounds = number_of(text("rounds"))
+    if rounds is not None and int(rounds) != rounds:
+        raise NanoodleError("Animated takes 0 to 6 repairs.", code="invalid-setting")
+    if any(re.search(r"data:[^:,\s]*,|blob:", text(key), re.I) for key in ("prompt", "model", "clip")):
+        raise NanoodleError("Animated takes text here. Connect the GLB to the mesh input.", code="invalid-input")
+
+
 def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(), lists=None, picture=None,
                text_wired=False, spoken="", link=lambda port: None, meshes=lambda port: (), sources=lambda port: (),
                sure_motion_port=lambda port: True):
@@ -515,6 +534,8 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     """
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     lists, media = lists or {}, media or {}
+    if node.type == "animated":
+        _check_animation(node.fields, wired_fields)
     if node.type == "motiondirector":
         check_director(node.fields, lambda field: field not in wired_fields)
     if node.type in MODEL_STEPS and "model" not in wired_fields and is_blank(node.fields.get("model")):
@@ -605,7 +626,7 @@ _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("
           "transitionvideo": ("ffmpeg", "ffprobe", H264),
           "overlayvideo": ("ffmpeg", "ffprobe", H264), "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,),
           **dict.fromkeys(MOTION_FILMS, (CHROMIUM, "ffmpeg", H264)),
-          "draw2d": (SANDBOX,), "build3d": (SANDBOX,)}
+          "draw2d": (SANDBOX,), "build3d": (SANDBOX,), "animated": (SANDBOX,)}
 # type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.
 _ONE_PICTURE = re.compile(r"^image$")
 _DRAWS = {"resize": _ONE_PICTURE, "mask": _ONE_PICTURE, "qr": _ONE_PICTURE,

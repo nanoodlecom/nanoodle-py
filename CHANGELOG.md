@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0 (2026-12-29)
+
+### New
+
+- **Animated** (`animated`) adds a motion clip to an existing GLB. Describe the move, name the clip and choose its duration. A chat model edits keyframes with Patchling. The step checks the resulting motion and outputs the model, a preview, a pose sheet and a report. It preserves the mesh, materials, skin and existing clips.
+- `loop` defaults to true. Turn it off for a motion that ends in a held pose. Render 3D videos play the newest Animated clip by default and honor its loop setting.
+
 ## 0.16.0 (2026-12-28)
 
 ### New

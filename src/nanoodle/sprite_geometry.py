@@ -410,7 +410,7 @@ def slice_sequence(model_bytes, fields, palette_image, decode_image, *, check_ca
     """Return a shared layout and an iterator of packed full-size RGBA layer atlases."""
     size, layers, limit, count = slice_settings(fields)
     fields = preset_fields(fields)
-    kind, clip, start, duration, pose_at = read_model_poses(
+    kind, clip, times, duration, loop, pose_at = read_model_poses(
         model_bytes, decode_image, fields.get("clip") or "", count, check_cancel=check_cancel)
     axis = fields.get("upAxis") or "auto"
     if axis == "auto":
@@ -432,8 +432,9 @@ def slice_sequence(model_bytes, fields, palette_image, decode_image, *, check_ca
               "bounds": {"min": list(grid.low), "max": list(grid.high)},
               "pixelSize": grid.unit, "layerHeight": grid.step}
     if count > 1:
-        layout["animation"] = {"clip": clip, "frames": count, "duration": duration,
-                               "times": [start + i * duration / count for i in range(count)]}
+        layout["animation"] = {"clip": clip, "frames": count, "duration": duration, "times": times}
+        if not loop:
+            layout["animation"]["loop"] = False
 
     def atlases():
         for primitives in chain((first,), later_poses()):

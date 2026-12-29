@@ -2926,9 +2926,10 @@ def _node_unit_usd(node, m, wiring):
         repair = is_blank(f.get("rounds")) or js_number(f["rounds"]) != 0
         return chat_unit_usd(pricing, build * EST["gameIn"] + repair * EST["gameRepairIn"],
                              build * EST["gameOut"] + repair * EST["gameRepairOut"])
-    if ntype in ("draw2d", "build3d"):
-        _guess("a drawing or a 3D model takes as many tokens as its model needs")
-        build = not wiring.feeds(node, "drawing" if ntype == "draw2d" else "mesh")
+    if ntype in ("draw2d", "build3d", "animated"):
+        _guess("Animated estimates one motion edit. A longer plan or a correction can cost more."
+               if ntype == "animated" else "a drawing or a 3D model takes as many tokens as its model needs")
+        build = ntype != "animated" and not wiring.feeds(node, "drawing" if ntype == "draw2d" else "mesh")
         look = not build or is_blank(f.get("rounds")) or js_number(f["rounds"]) != 0
         # At its own effort a model wrote about six times as much as at a low one.
         more = 1 if is_unset(f.get("reasoningEffort")) or f["reasoningEffort"] == "low" else 6

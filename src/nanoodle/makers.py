@@ -1,4 +1,5 @@
-"""Game, Draw 2D and Build 3D: a chat model writes a program, the step plays it, and the model repairs it.
+"""Game, Draw 2D and Build 3D play and repair a generated program.
+Animated edits a set of keyframes and checks the new clip in the exported GLB.
 
 All of that logic is in page_assets/makers/page.html, which is made from nanoodle-js and runs in a Chromium of its own. This
 module is its driver: it answers the page's questions, with files, chat requests and plays in a second Chromium, and
@@ -41,11 +42,11 @@ _HEAR_EVERY_S = 0.2
 _COMPUTE_S, _PLAY_S = 60.0, 120.0
 
 # The rounds without a setting, and at most.
-_ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6)}
+_ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6), "animated": (2, 6)}
 _METHODS = {"game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing",),
-            "build3d": ("sculpture", "survey")}
+            "build3d": ("sculpture", "survey"), "animated": ("survey", "animate")}
 _OUTPUTS = {"game": ("game", "image", "map", "cast", "report"), "draw2d": ("image", "sheet", "layout", "report"),
-            "build3d": ("model", "image", "sheet", "report")}
+            "build3d": ("model", "image", "sheet", "report"), "animated": ("model", "image", "sheet", "report")}
 _WORDS = ("report", "layout")       # the outputs that are text
 _FILE_TYPES = {"game": "text/html", "model": "model/gltf-binary"}
 # What a live remark may hold: texts, numbers, and the two numbers of "usual".
@@ -92,6 +93,8 @@ def _messages(text):
 def _chat_limit(job):
     """The most requests that a step can come to: the build, and for each round a diff and its repair."""
     usual, most = _ROUNDS[job["type"]]
+    if job["type"] == "animated":
+        return 1 + (usual if job["rounds"] is None else max(0, min(most, int(job["rounds"]))))
     return 1 + 2 * (usual if job["rounds"] is None else max(1, min(most, int(job["rounds"]))))
 
 
@@ -138,6 +141,8 @@ class _Host(object):
         self.job = {"type": node.type, "model": model, "prompt": js_trim(text_field(node, "prompt")), "rounds": rounds,
                     "effort": node.fields.get("reasoningEffort"), "sees": chat_model_can(engine.catalog, model, "vision"),
                     "ports": list(self.files)}
+        if node.type == "animated":
+            self.job.update({field: node.fields.get(field) for field in ("clip", "duration", "loop")})
         # Messages call the step by its title.
         self.step = "game" if node.type == "game" else NODE_TYPES[node.type]["title"]
 
@@ -460,6 +465,8 @@ class _Step(object):
 
     async def _chat(self, message):
         fault = _chat_fault(message, self.effort)
+        if self.job["type"] == "animated" and message.get("model") != "step":
+            fault = "a chat with another model"
         if not fault and self.chatting:
             fault = "two chats at once"
         if not fault and not self.plays:
