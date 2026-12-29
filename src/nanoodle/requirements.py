@@ -18,7 +18,7 @@ from .decide import check_decide_images, decide_mode, decide_question_for
 from .documents import check_document, check_known_request
 from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
-from .fields import choice_options, is_blank, number_of
+from .fields import choice_options, is_blank, number_of, strict_json
 from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, MAKER_TYPES, MOTION_FILMS, NODE_TYPES, SOUND_PORT_RE,
                     VID_PORT_RE, optional_node)
 from .image_options import image_model_opts
@@ -79,6 +79,8 @@ _MEDIA = {
     "splitsong": (("audio", NO_SONG),),
     "videosound": (("video", NO_CLIP),),
     "render3d": (("model", "Render 3D needs a model input"),),
+    "facerig": (("mesh", "Connect a GLB model to Face Rig."),),
+    "lipsync3d": (("mesh", "Connect a face rig to Lip Sync 3D."), ("audio", "Connect a voice to Lip Sync 3D.")),
     "animated": (("mesh", "Connect a GLB model to Animated."),),
     "slice-3d": (("model", "Wire model into slice-3d."),),
     "sprite-stack-render": (("sheet", "Wire sheet into sprite-stack-render."),),
@@ -499,6 +501,72 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
             refuse("the image to repaint is too large to inline (~4 MB send limit) — use a smaller image")
 
 
+def _check_face(node, wired):
+    def text(key):
+        value = node.fields.get(key)
+        return "" if key in wired or value is None else js_trim(js_string(value))
+
+    def bad(message):
+        raise NanoodleError(message, code="invalid-setting")
+
+    if node.type == "facerig":
+        if any(re.search(r"data:[^:,\s]*,|blob:", text(k), re.I) for k in ("prompt", "model")):
+            raise NanoodleError("Face Rig takes text here. Connect the GLB to the mesh input.", code="invalid-input")
+        return
+    take, strength = number_of(text("take") or "1"), number_of(text("strength") or "1")
+    if take not in range(1, 9):
+        bad("Pick a gesture take from 1 to 8.")
+    if strength is None or not .25 <= strength <= 1.5:
+        bad("Set speech strength from 0.25 to 1.5.")
+    moods = ("happy", "worried", "surprised", "focused")
+    if text("expression") not in ("", "neutral", *moods):
+        bad("Use neutral, happy, worried, surprised or focused.")
+    if text("blink").lower() not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
+        bad("Set Blink to true or false.")
+    dialogue = "" if text("cues") else text("dialogue")
+    if dialogue and (len(dialogue.encode("utf-16-le", "surrogatepass")) > 4000 or
+                     not re.search("[a-zA-Z]", dialogue) or re.search("[0-9]", dialogue)):
+        bad("Use up to 2,000 characters of English dialogue. Spell out numbers.")
+    cues = text("cues")
+    if not cues:
+        return
+    if len(cues.encode("utf-16-le", "surrogatepass")) > 500000:
+        bad("Use up to 250,000 characters of mouth cue JSON.")
+    try:
+        obj = strict_json(cues)
+    except (ValueError, RecursionError):
+        bad("Use a JSON object with a mouthCues array.")
+    body = obj if isinstance(obj, dict) else {}
+    meta = body.get("metadata")
+    duration = body.get("duration")
+    if duration is None:
+        duration = meta.get("duration") if isinstance(meta, dict) else None
+    if duration is None:
+        duration = 60
+
+    def number(n):
+        return type(n) in (int, float) and 0 <= n <= 61
+
+    if not number(duration) or duration == 0 or duration > 60.05:
+        bad("Match the cue duration to the voice in seconds.")
+    mouths = ("rest", "aa", "ee", "ih", "oh", "ou", "mbp", "fv", "ss", "sh", "l", "dd", "rr", *"ABCDEFGHX")
+    for kind, names, size in [("mouthCues", mouths, 6000), ("expressions", (*moods, "blink", "wink"), 256)]:
+        rows = body.get(kind)
+        if rows is None and kind == "expressions":
+            continue
+        if not isinstance(rows, list) or len(rows) > size:
+            bad("Use an array of up to %d %s." % (size, kind))
+        prev = 0
+        for i, row in enumerate(rows, 1):
+            item = row if isinstance(row, dict) else {}
+            start, end = item.get("start"), item.get("end")
+            if (not number(start) or not number(end) or start < prev - 1e-7 or start >= duration or end > duration + .025
+                    or end - start < .00001 or item.get("value") not in names):
+                bad("Check %s item %d. Use ordered, non-overlapping start and end seconds within the voice and a valid value."
+                    % (kind, i))
+            prev = end
+
+
 def _check_animation(fields, wired):
     def text(key):
         value = fields.get(key)
@@ -534,6 +602,8 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     """
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     lists, media = lists or {}, media or {}
+    if node.type in ("facerig", "lipsync3d"):
+        _check_face(node, wired_fields)
     if node.type == "animated":
         _check_animation(node.fields, wired_fields)
     if node.type == "motiondirector":
@@ -626,7 +696,8 @@ _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("
           "transitionvideo": ("ffmpeg", "ffprobe", H264),
           "overlayvideo": ("ffmpeg", "ffprobe", H264), "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,),
           **dict.fromkeys(MOTION_FILMS, (CHROMIUM, "ffmpeg", H264)),
-          "draw2d": (SANDBOX,), "build3d": (SANDBOX,), "animated": (SANDBOX,)}
+          "draw2d": (SANDBOX,), "build3d": (SANDBOX,), "animated": (SANDBOX,),
+          "facerig": (SANDBOX,), "lipsync3d": (SANDBOX,)}
 # type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.
 _ONE_PICTURE = re.compile(r"^image$")
 _DRAWS = {"resize": _ONE_PICTURE, "mask": _ONE_PICTURE, "qr": _ONE_PICTURE,

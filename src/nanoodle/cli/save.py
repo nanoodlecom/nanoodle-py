@@ -75,7 +75,7 @@ def results_of(node, run):
         others.remove(out[main])
     for number, value in enumerate(others, 2):
         yield "image%d" % number, value
-    for port in ("text", "layout", "layers", "assets", "decision", "report"):
+    for port in ("text", "layout", "layers", "assets", "decision", "controls", "cues", "report"):
         if port != main and out.get(port):
             yield port, wired_text(out[port])
 

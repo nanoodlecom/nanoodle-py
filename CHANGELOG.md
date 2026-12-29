@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0 (2026-12-29)
+
+### Added
+- **Face Rig** (`facerig`) uses one Patchling edit to place speech and expression controls on an uploaded or built GLB.
+- **Lip Sync 3D** (`lipsync3d`) turns a voice into a one-shot morph animation locally. Edit timings, choose a ParticleGAN take and keep the original audio.
+- **Game** accepts per-character facial controls and speech timed to an audio clock. The game runs with the assets locally. Its model sees the face interface, with no mesh, voice, trained weights or face screenshots.
+
 ## 0.17.0 (2026-12-29)
 
 ### New

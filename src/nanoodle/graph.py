@@ -103,6 +103,10 @@ NODE_TYPES = {
                    "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
     "build3d":    {"title": "Build 3D",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
                    "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
+    "facerig":    {"title": "Face Rig",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("controls", "text"), ("report", "text")],
+                   "static": ["mesh"], "network": True},
+    "lipsync3d":  {"title": "Lip Sync 3D",      "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("controls", "text"), ("report", "text"),
+                                                           ("audio", "audio"), ("cues", "text")], "static": ["mesh", "audio"]},
     "animated":   {"title": "Animated",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
                    "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
     "motiondirector": {"title": "Motion director", "outputs": [("text", "text")], "network": True},
@@ -198,8 +202,8 @@ NODE_TYPES = {
     "comment":    {"title": "Comment",          "outputs": [], "note": True},
 }
 
-# The steps in which a chat model writes a program. They run two browsers as well.
-MAKER_TYPES = ("game", "draw2d", "build3d", "animated")
+# Chat-assisted makers. Lip Sync 3D uses the same runner with no chat model.
+MAKER_TYPES = ("game", "draw2d", "build3d", "animated", "facerig")
 IMAGE_TRANSITIONS = ("particlemorph", "inktransition")
 DIRECTOR_TARGETS = ("animate2d", *IMAGE_TRANSITIONS)
 MOTION_FILMS = ("particles", "animate2d", "transitionimage")
@@ -229,6 +233,8 @@ _WIRE_FIELDS = {
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
+    "facerig": ("model", "prompt", "reasoningEffort"),
+    "lipsync3d": ("take", "strength", "expression", "blink", "dialogue", "cues"),
     "animated": (*_MAKER_FIELDS, "clip", "duration", "loop"),
     "particles": _PARTICLE_FIELDS,
     "animate2d": (*_PARTICLE_FIELDS, "path", "size", "travel", "backdrop", "color", "plan", "layout", "clip"),
@@ -456,7 +462,7 @@ def sources_of(graph, links, port):
 
 def _wrong_motion_wire(source, target, link):
     """Keep a file out of a paid prompt, even in hand-written graphs."""
-    if target.type not in (*MOTION_STEPS, "transitionvideo", "animated") or is_run_if(link):
+    if target.type not in (*MOTION_STEPS, "transitionvideo", "animated", "facerig", "lipsync3d") or is_run_if(link):
         return None
     port = link.from_port
     kind = dict(outputs_of(source)).get(port)
@@ -467,10 +473,15 @@ def _wrong_motion_wire(source, target, link):
             kind = "text"
         elif re.fullmatch(r"images|layers|picture[1-9][0-9]?|frame[1-9][0-9]*", port):
             kind = "image"
-    if target.type == "animated":
+    if target.type in ("animated", "facerig", "lipsync3d"):
+        if link.to_port == "audio":
+            return None if kind == "audio" else "Connect a voice to Lip Sync 3D."
         if link.to_port == "mesh":
             model = kind == "model3d" or (source.type == "model3d" and re.fullmatch(r"model[0-9]+", port))
-            return None if model else "Connect a GLB model to Animated."
+            if model:
+                return None
+            return {"animated": "Connect a GLB model to Animated.", "facerig": "Connect a GLB model to Face Rig.",
+                    "lipsync3d": "Connect a face rig to Lip Sync 3D."}[target.type]
         if EDIT_IMG_RE.fullmatch(link.to_port):
             return None if kind == "image" else "Connect a picture to this animation input."
     if target.type == "transitionvideo":
