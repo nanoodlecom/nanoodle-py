@@ -44,11 +44,14 @@ _COMPUTE_S, _PLAY_S = 60.0, 120.0
 # The rounds without a setting, and at most.
 _ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6), "animated": (2, 6)}
 _METHODS = {"game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing",),
-            "build3d": ("sculpture", "survey"), "animated": ("survey", "animate")}
+            "build3d": ("sculpture", "survey"), "animated": ("survey", "animate"),
+            "facerig": ("preview",), "lipsync3d": ("decode", "preview")}
 _OUTPUTS = {"game": ("game", "image", "map", "cast", "report"), "draw2d": ("image", "sheet", "layout", "report"),
-            "build3d": ("model", "image", "sheet", "report"), "animated": ("model", "image", "sheet", "report")}
-_WORDS = ("report", "layout")       # the outputs that are text
-_FILE_TYPES = {"game": "text/html", "model": "model/gltf-binary"}
+            "build3d": ("model", "image", "sheet", "report"), "animated": ("model", "image", "sheet", "report"),
+            "facerig": ("model", "image", "sheet", "controls", "report"),
+            "lipsync3d": ("model", "image", "sheet", "controls", "report", "audio", "cues")}
+_WORDS = ("report", "layout", "controls", "cues")       # the outputs that are text
+_FILE_TYPES = {"game": "text/html", "model": "model/gltf-binary", "audio": "audio/[a-z0-9.+-]+"}
 # What a live remark may hold: texts, numbers, and the two numbers of "usual".
 _LIVE_TEXTS, _LIVE_NUMBERS = ("stage", "code", "picture", "label"), (
     "round", "rounds", "passed", "checks", "thinking", "lines")
@@ -92,6 +95,8 @@ def _messages(text):
 
 def _chat_limit(job):
     """The most requests that a step can come to: the build, and for each round a diff and its repair."""
+    if job["type"] in ("facerig", "lipsync3d"):
+        return 1 if job["type"] == "facerig" else 0
     usual, most = _ROUNDS[job["type"]]
     if job["type"] == "animated":
         return 1 + (usual if job["rounds"] is None else max(0, min(most, int(job["rounds"]))))
@@ -141,6 +146,8 @@ class _Host(object):
         self.job = {"type": node.type, "model": model, "prompt": js_trim(text_field(node, "prompt")), "rounds": rounds,
                     "effort": node.fields.get("reasoningEffort"), "sees": chat_model_can(engine.catalog, model, "vision"),
                     "ports": list(self.files)}
+        if node.type == "lipsync3d":
+            self.job.update({f: node.fields.get(f) for f in ("take", "strength", "expression", "blink", "dialogue", "cues")})
         if node.type == "animated":
             self.job.update({field: node.fields.get(field) for field in ("clip", "duration", "loop")})
         # Messages call the step by its title.
@@ -465,7 +472,7 @@ class _Step(object):
 
     async def _chat(self, message):
         fault = _chat_fault(message, self.effort)
-        if self.job["type"] == "animated" and message.get("model") != "step":
+        if self.job["type"] in ("animated", "facerig") and message.get("model") != "step":
             fault = "a chat with another model"
         if not fault and self.chatting:
             fault = "two chats at once"

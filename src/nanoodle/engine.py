@@ -1603,6 +1603,7 @@ _EXECUTORS = {
     "vision": chat_nodes.run_vision,
     "decide": chat_nodes.run_decide,
     **dict.fromkeys(MAKER_TYPES, _run_maker),
+    "lipsync3d": _run_maker,
     **dict.fromkeys(MOTION_FILMS, _run_motion),
     "motiondirector": run_director,
     "image": image_nodes.run_image,

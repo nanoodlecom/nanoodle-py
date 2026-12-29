@@ -239,7 +239,7 @@ class EndpointTest(unittest.TestCase):
         def kind(port):
             return "audio" if "audio" in port else "video" if re.search("vid|clip", port) else "image"
         files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
-        block = Path(__file__).parents[1] / "conformance/cases/media/fixtures/block.glb"
+        block = Path(__file__).parents[1] / "conformance/cases/media/fixtures/jaw.glb"
         model = make_data_url(block.read_bytes(), "model/gltf-binary")
         texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list")
         fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
@@ -260,8 +260,10 @@ class EndpointTest(unittest.TestCase):
                     extra, wires = [], [("a." + kind(port), "s." + port)]
                     for i, name in enumerate(names):
                         value = files[kind(name)]
-                        if ntype == "animated":
-                            source, out, value = ("mupload", "model", model) if name == "mesh" else ("upload", "image", PNG_URL)
+                        if ntype in ("animated", "facerig", "lipsync3d"):
+                            source, out, value = (("mupload", "model", model) if name == "mesh" else
+                                                  ("aupload", "audio", files["audio"]) if name == "audio" else
+                                                  ("upload", "image", PNG_URL))
                         extra.append({"id": f"t{i}", "type": source, "fields": {out: value}})
                         wires.append((f"t{i}.{out}", "s." + name))
                     run = Run([endpoint("a", mode=kind(port)), {"id": "s", "type": ntype, "fields": fields}, *extra],
@@ -270,8 +272,8 @@ class EndpointTest(unittest.TestCase):
                         self.assertEqual(run.opened, [])
                     codes.append(run.code)
                 with self.subTest(step=ntype, port=port):
-                    # A custom endpoint has no 3D output. Animated refuses that wire before reading a file.
-                    code = "invalid-target-port" if ntype == "animated" and port == "mesh" else "download"
+                    # A custom endpoint has no 3D output. A required mesh input refuses that wire before reading a file.
+                    code = "invalid-target-port" if ntype in ("animated", "facerig", "lipsync3d") and port == "mesh" else "download"
                     self.assertIn(code, codes)
 
     def test_a_sound_that_goes_into_a_chat_is_not_opened_for_an_endpoint(self):
