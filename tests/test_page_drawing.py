@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nanoodle import NanoodleError, RunError, Workflow
-from nanoodle.chromium import main_process, open_page, temp_in
+from nanoodle.chromium import main_process, open_page, browser_folder
 from nanoodle.drawing_turns import _LINE
 from nanoodle.engine import Engine
 from nanoodle.media import make_data_url
@@ -281,9 +281,16 @@ class LockFolderTest(unittest.TestCase):
             return True
         with tempfile.TemporaryDirectory(dir="/tmp") as root:
             for length in range(50, 70):
-                folder = root + "/" + "x" * (length - len(root) - 1)
-                with self.subTest(length):
-                    self.assertEqual(temp_in(folder), {"TMPDIR": folder} if fits(folder) else {})
+                for letter in ("x", "ø"):
+                    folder = root + "/" + letter * (length - len(root) - 1)
+                    with self.subTest(length=length, letter=letter):
+                        with browser_folder(folder) as chosen:
+                            self.assertEqual(chosen == folder, fits(folder))
+                            if chosen != folder:
+                                self.assertTrue(fits(chosen))
+                                self.assertEqual(Path(chosen).stat().st_mode & 0o077, 0)
+                        if chosen != folder:
+                            self.assertFalse(Path(chosen).exists())
 
 
 class ExitTest(unittest.TestCase):
