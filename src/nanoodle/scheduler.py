@@ -13,6 +13,7 @@ import threading
 import time
 from concurrent.futures import Future, wait
 
+from .atelier import check_design_sources
 from .branches import answers_yes_no, is_run_if, plan_branches
 from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
@@ -622,6 +623,7 @@ class GraphRun(object):
             engine.check_cancel()
             node, not_sent = self._ready(step.node, step.links)
             check_motion_targets(node, self.graph, step.links)
+            check_design_sources(node, self.graph, step.links)
             fitted, trimmed = with_fitted_prompt(node, node.fields, catalog=self.catalog, learned=self.prompt_caps)
             node = Node(node.id, node.type, fitted, node.name)
             engine.check_cancel()

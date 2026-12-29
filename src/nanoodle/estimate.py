@@ -48,6 +48,7 @@ from copy import copy
 from typing import Any, Optional, Union
 
 from .area_price import band_price, block_price, block_tariffs, held_size, megapixel_price, priced_size
+from .atelier import design_target
 from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
@@ -295,13 +296,21 @@ def _as_link(link):
     return Link(None, source, out, target, into)
 
 
+def _check_director_target(node):
+    """A blank or unknown target cannot receive a quote for the default plan."""
+    kind = _ntype(node)
+    if kind == "motiondirector":
+        director_target(_fields(node), node_id=_nid(node))
+    elif kind == "artdirector":
+        design_target(_fields(node), node_id=_nid(node))
+
+
 def _as_planned(graph, catalogs):
     """The graph with the texts put in that its inputs are sure to wire into settings. They are the saved ones, and
     the run can be given others, so such a step stays a guess."""
     nodes, links, steps = _nodes(graph), _links(graph), {}
     for node in nodes:
-        if _ntype(node) == "motiondirector":
-            director_target(_fields(node), node_id=_nid(node))
+        _check_director_target(node)
         if isinstance(_nid(node), Hashable):
             steps.setdefault(_nid(node), _as_step(node))
     known = with_known_settings(Graph(steps, [wire for wire in map(_as_link, links) if isinstance(
@@ -2938,7 +2947,7 @@ def _node_unit_usd(node, m, wiring):
         more = 1 if is_unset(f.get("reasoningEffort")) or f["reasoningEffort"] == "low" else 6
         return chat_unit_usd(pricing, build * EST["craftIn"] + look * EST["craftLookIn"],
                              more * (build * EST["craftOut"] + look * EST["craftLookOut"]))
-    if ntype == "motiondirector":
+    if ntype in ("motiondirector", "artdirector"):
         # The brief and the canonical plan take about 950 tokens. Count unknown texts as editor placeholders.
         def length(field):
             text = known_text(node, wiring, field)
@@ -3439,8 +3448,7 @@ def _pricing_row(kind, model_id, model):
 
 def node_unit_usd(node, catalogs=None, graph=None):
     """USD for one execution, or None when the node is free or unpriceable."""
-    if _ntype(node) == "motiondirector":
-        director_target(_fields(node), node_id=_nid(node))
+    _check_director_target(node)
     by_kind = _entries_by_kind(catalogs)
     kind, model_id, entries = _listed(node, by_kind)
     if not entries:
@@ -3453,7 +3461,7 @@ def estimate_graph_cost(graph: Union[Graph, Mapping[str, Any]], catalogs: Option
                         strict: bool = False) -> Estimate:
     """Sum a graph's per-run forecast.
 
-    An invalid Motion director target raises ``NanoodleError`` even without a catalog.
+    An invalid Motion director or Art Director target raises ``NanoodleError`` even without a catalog.
 
     ``catalogs`` is ``{"chat": [...], "image": [...], "video": [...], "audio": [...],
     "model3d": [...], "decision": [...]}`` — the same arrays ``/api/v1/*-models`` return,

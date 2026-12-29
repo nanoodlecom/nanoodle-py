@@ -109,6 +109,17 @@ NODE_TYPES = {
                                                            ("audio", "audio"), ("cues", "text")], "static": ["mesh", "audio"]},
     "animated":   {"title": "Animated",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
                    "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
+    # Art Director edits one design plan. Only the local generators see the palette image and parent DNA.
+    "artdirector": {"title": "Art Director", "outputs": [("plan", "text")], "network": True},
+    "creaturebreeder": {"title": "Creature Breeder", "static": ["image"],
+                        "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"),
+                                    ("dna", "text"), ("plan", "text"), ("report", "text")]},
+    "spellforge": {"title": "Spell Forge", "static": ["image"],
+                   "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"),
+                               ("plan", "text"), ("report", "text")]},
+    "livingworlds": {"title": "Living Worlds", "static": ["image"],
+                     "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"),
+                                 ("map", "text"), ("plan", "text"), ("report", "text")]},
     "motiondirector": {"title": "Motion director", "outputs": [("text", "text")], "network": True},
     "particles":  {"title": "Particle backdrop", "outputs": [("video", "video")], "static": ["background"]},
     "animate2d":  {"title": "Animate 2D",       "outputs": [("video", "video")], "static": ["image", "background"]},
@@ -202,8 +213,10 @@ NODE_TYPES = {
     "comment":    {"title": "Comment",          "outputs": [], "note": True},
 }
 
-# Chat-assisted makers. Lip Sync 3D uses the same runner with no chat model.
-MAKER_TYPES = ("game", "draw2d", "build3d", "animated", "facerig")
+# Chat-assisted makers. The local art generators and Lip Sync 3D use the same runner with no chat model.
+MAKER_TYPES = ("game", "draw2d", "build3d", "animated", "facerig", "artdirector")
+ART_GENERATORS = ("creaturebreeder", "spellforge", "livingworlds")
+ART_STEPS = (*ART_GENERATORS, "artdirector")
 IMAGE_TRANSITIONS = ("particlemorph", "inktransition")
 DIRECTOR_TARGETS = ("animate2d", *IMAGE_TRANSITIONS)
 MOTION_FILMS = ("particles", "animate2d", "transitionimage")
@@ -236,6 +249,10 @@ _WIRE_FIELDS = {
     "facerig": ("model", "prompt", "reasoningEffort"),
     "lipsync3d": ("take", "strength", "expression", "blink", "dialogue", "cues"),
     "animated": (*_MAKER_FIELDS, "clip", "duration", "loop"),
+    "artdirector": ("model", "prompt", "plan"),
+    "creaturebreeder": ("family", "seed", "parentA", "parentB", "blend", "mutation", "ears", "color", "plan"),
+    "spellforge": ("spell", "blendWith", "blend", "intensity", "seed", "duration", "frames", "color", "plan"),
+    "livingworlds": ("biome", "seed", "relief", "forest", "village", "river", "color", "plan"),
     "particles": _PARTICLE_FIELDS,
     "animate2d": (*_PARTICLE_FIELDS, "path", "size", "travel", "backdrop", "color", "plan", "layout", "clip"),
     "transitionimage": ("effect", "mode", "morphFit", "word", "scatter", "backdrop", "direction", "detail", "fit", "color",
@@ -462,7 +479,7 @@ def sources_of(graph, links, port):
 
 def _wrong_motion_wire(source, target, link):
     """Keep a file out of a paid prompt, even in hand-written graphs."""
-    if target.type not in (*MOTION_STEPS, "transitionvideo", "animated", "facerig", "lipsync3d") or is_run_if(link):
+    if target.type not in (*MOTION_STEPS, *ART_STEPS, "transitionvideo", "animated", "facerig", "lipsync3d") or is_run_if(link):
         return None
     port = link.from_port
     kind = dict(outputs_of(source)).get(port)
@@ -473,6 +490,10 @@ def _wrong_motion_wire(source, target, link):
             kind = "text"
         elif re.fullmatch(r"images|layers|picture[1-9][0-9]?|frame[1-9][0-9]*", port):
             kind = "image"
+    if target.type in ART_STEPS:
+        if link.to_port == "image":
+            return None if kind == "image" else "Connect a picture to Palette image."
+        return None if kind == "text" else "Connect text to this design setting."
     if target.type in ("animated", "facerig", "lipsync3d"):
         if link.to_port == "audio":
             return None if kind == "audio" else "Connect a voice to Lip Sync 3D."
@@ -513,7 +534,7 @@ def wire_problem(graph, link):
         return "invalid-source-port", (f'Node "{src}" has no output port "{link.from_port or "(missing)"}". '
                                        f'Reconnect its wire to node "{dst}".')
     if target.type in NODE_TYPES and (port == "onError" or (target.type == "decide" and port == "branch")
-                                      or (target.type == "motiondirector" and port == "target")):
+                                      or (target.type in ("motiondirector", "artdirector") and port == "target")):
         return "unsupported-target-port", (
             f'{wire} uses unsupported target port "{port}" — it has to be fixed in the graph and cannot come from a wire')
     if target.type in NODE_TYPES and not is_input_port(target, port) and not is_field_target(target, port) and not (
@@ -681,7 +702,7 @@ def materialize(data, warnings=None):
                     fields["morphFit"] = fit
             if not js_trim(name or ""):  # preserve the original output key
                 name = "Ink transition" if raw["type"] == "inktransition" else "Particle morph"
-        if ntype in ("motiondirector", "transitionimage") and isinstance(fields.get("plan"), dict):
+        if ntype in ("motiondirector", "transitionimage", *ART_STEPS) and isinstance(fields.get("plan"), dict):
             fields["plan"] = json_text(fields["plan"])
         if raw.get("type") == "decide-branch":
             fields["branch"] = True

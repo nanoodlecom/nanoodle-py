@@ -9,11 +9,12 @@ import binascii
 import os
 import re
 
+from .atelier import design_target
 from .documents import check_document, store_document
 from .errors import NanoodleError
 from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
                      safe_json, text_of, timeout_ms, wired_text)
-from .graph import MOTION_FILMS
+from .graph import ART_GENERATORS, MOTION_FILMS, NODE_TYPES
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import (MEDIA_INLINE_MAX, MediaRef, as_url, is_data_url, kind_of_file, make_data_url, media_from_file,
                     request_too_large)
@@ -184,20 +185,21 @@ def fixed_setting_options(spec):
     return list(spec.options) if spec.kind == "select" and spec.options and not spec.open else None
 
 
-def setting_value(spec, value, stored):
+def setting_value(spec, value, stored, *, node_type=None):
     """Check one setting override before anything runs.
 
     Each runner reads a setting its own way: a switch is on only for True or
     "true", a mode it does not know falls back to the first mode, and a number
     it cannot read is dropped. A typo would therefore become a different run.
     Normalize what is clearly meant (True, "yes", "JSON" in any case) and refuse
-    the rest before the first request. A repeated value is accepted unless it names an invalid animation.
+    the rest before the first request. Both directors must choose a valid target even on a repeated override.
     """
     def refuse(message, *args):
         return NanoodleError("setting %r " % spec.key + message % args, code="invalid-setting")
 
-    if spec.field == "target":  # Motion director must choose an animation even on a repeated override.
-        return director_target({"target": value})
+    if spec.field == "target":  # Both directors require a valid target even on a repeated override.
+        read_target = design_target if node_type == "artdirector" else director_target
+        return read_target({"target": value})
     if isinstance(value, (dict, list, tuple, set, bytes, bytearray, MediaRef)):
         raise refuse("expects a single value — got %s", kind_name(value))
     if is_blank(value):
@@ -252,10 +254,9 @@ def _read_field(node, field):
         return current_model(node.type, text) if kind == "model" else text
     if kind in _READERS:
         read = _READERS[kind][0](value)
-        if node.type == "lipsync3d" and read is None and not is_blank(value):
-            raise NanoodleError("Lip Sync 3D needs a number for %s." % field, code="invalid-setting", node_id=node.id)
-        if node.type == "animated" and read is None and not is_blank(value):
-            raise NanoodleError("Animated needs a number for %s." % field, code="invalid-setting", node_id=node.id)
+        if node.type in (*ART_GENERATORS, "animated", "lipsync3d") and read is None and not is_blank(value):
+            raise NanoodleError("%s needs a number for %s." % (NODE_TYPES[node.type]["title"], field),
+                                code="invalid-setting", node_id=node.id)
         return read
     return js_trim(value) if kind in MEDIA_KINDS and isinstance(value, str) else value
 
@@ -265,6 +266,8 @@ def tidy_fields(node, wired):
     # This setting cannot be wired. Check it after overrides, even on a conditional or skippable step.
     if node.type == "motiondirector" and "target" in node.fields:
         node.fields["target"] = director_target(node.fields, node_id=node.id)
+    if node.type == "artdirector":
+        node.fields["target"] = design_target(node.fields, node_id=node.id)
     for field in node.fields:
         if field not in wired:
             node.fields[field] = _read_field(node, field)

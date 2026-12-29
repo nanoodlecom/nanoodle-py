@@ -1,15 +1,21 @@
 # Changelog
 
-## 0.19.1 (2026-12-29)
+## 0.20.1 (2026-12-29)
 
 - Resize / crop now keeps the position chosen in the editor with `focusX` and `focusY`. Older workflows still crop the center.
 - Overlay video honors `fitInside` when a clip would extend beyond the frame. The default still allows clipping.
-- Composite images respects each overlay's size, position and stack order, even with an empty optional upload. Use `--set` to edit individual layers by their picture number.
+- The Composite images step respects each overlay's size, position and stack order, even with an empty optional upload. Use `--set` to edit individual layers by their picture number.
 - The report schema accepts Document inputs and outputs. The conformance runner checks each JSON report against that schema.
 - Keep output names in the same order as the other executors when a saved wire leads from a sticky note.
 - Video edit lists a keyframe time once even when several saved wire names refer to it.
 - Choice no longer asks callers for a selection that a wire already supplies.
 - Video edit and Avatar accept `size`, `aspect` and `duration` through `--set`. Omitting them still leaves the choice to the source and model.
+
+## 0.20.0 (2026-12-29)
+
+### Added
+- **Creature Breeder**, **Spell Forge** and **Living Worlds** generate assets locally from seeds, settings and an optional palette image. Reuse a creature's DNA, animate a spell sheet with its layout or export an island as a GLB with a map.
+- **Art Director** uses a single Patchling chat edit to turn a brief into a reusable design plan. Python checks settings, parent DNA, matching plan connections and spell sheet layouts before a paid request whenever their values are known.
 
 ## 0.19.0 (2026-12-29)
 

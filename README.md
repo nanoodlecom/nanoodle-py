@@ -208,9 +208,9 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, lipsync3d, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, lipsync3d, creaturebreeder, spellforge, livingworlds, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | resize, particles, animate2d, transitionimage, transitionvideo, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
-| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, animated¶, facerig¶, motiondirector |
+| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, animated¶, facerig¶, motiondirector, artdirector¶ |
 
 Python also runs **depthshift**, a local step that makes a video out of a picture and
 its depth map with FFmpeg.
@@ -219,7 +219,7 @@ its depth map with FFmpeg.
 - † **FFmpeg:** these steps need `ffmpeg` and `ffprobe` on your `PATH`. Without them only `resize`,
   trimming of PCM WAV and joining of matching MP4 files with `dedup: false` work.
 - **Chromium:** `render3d`, `lettering`, `vlettering`, `particles`, `animate2d`,
-  `transitionimage`, most looks of `qr`, the steps marked ¶ and
+  `transitionimage`, `lipsync3d`, `creaturebreeder`, `spellforge`, `livingworlds`, most looks of `qr`, the steps marked ¶ and
   every step that has to draw an SVG need it. [How to get it](#render-a-3d-model-locally).
 - **composite, mask:** `composite` puts several pictures into one. `mask` makes a black and white
   picture for `inpaint` out of a cutout or by brightness.
@@ -242,6 +242,27 @@ its depth map with FFmpeg.
   Chromium previews and checks the result locally.
 
 Try [joining two shots](https://github.com/nanoodlecom/awesome-noodles/blob/main/recipes/join-two-shots.md) without a key.
+
+### Design creatures, spells and worlds
+
+These three steps run locally in Chromium without an API key. Choose a seed to repeat a design.
+Connect a picture to `image` to take its palette, or enter an accent such as `#48c4ab`.
+
+- **Creature Breeder** exports a GLB and `dna`. Wire two creatures' `dna` outputs to a third creature's `parentA` and `parentB` and set `blend` to the percentage from B.
+- **Spell Forge** combines two spells into a transparent loop. Connect `sheet` to Animate 2D's `image` and `layout` to its `layout` on the same step.
+- **Living Worlds** builds a miniature island. Pick a biome, adjust its forest, river and village and reuse the GLB and JSON `map`.
+
+Each step returns a `plan` you can replay on another step of the same type.
+For a text edit, connect the plan to **Art Director**, choose the matching `target`
+and set `model` to a chat model such as `google/gemini-4-helium`.
+Try “Mix lightning into the portal, keep the seed and make it last three seconds.”
+Art Director makes one paid model call and applies the edit with Patchling.
+Connect its `plan` to a new Spell Forge.
+Keep palette pictures and parent DNA on the local steps.
+
+Use `--save-step` with a node ID to save its plan and any DNA, sprite layout or world map as JSON.
+Try the [example graphs for Apricot the fox, Thunder Gate and Blossom Island](https://github.com/nanoodlecom/nanoodle/tree/main/examples/atelier).
+Files ending in `-local.json` replay the settings that Google Gemini 4 Helium chose without another model call.
 
 ### Long recordings and texts
 
