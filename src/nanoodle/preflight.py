@@ -11,14 +11,16 @@ from contextlib import contextmanager
 from functools import partial
 from typing import NamedTuple
 
+from .atelier import check_design_sources
 from .branches import is_answer, is_run_if, plan_branches
 from .catalog import MODEL_KINDS
 from .content import absolute_link
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
 from .fitted_sound import Held, check_held, held_too_large
-from .graph import (MOTION_STEPS, NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, display_name, ensure_wired_frames,
-                    field_wires, locked_node, optional_node, picture_number, sources_of, topo_order, wire_problem)
+from .graph import (ART_STEPS, MOTION_STEPS, NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, display_name,
+                    ensure_wired_frames, field_wires, locked_node, optional_node, picture_number, sources_of,
+                    topo_order, wire_problem)
 from .input_wires import can_omit_output, conditional_nodes
 from .inputs import input_value, may_misread, setting_value, stored_field, takes_text, tidy_fields, wired_field
 from .inline_images import inline_length
@@ -153,7 +155,7 @@ def _apply_settings(graph, resolver, settings):
                                 node_id=target.id, node_name=display_name(target))
         try:
             with blamed(target):
-                target.fields[spec.field] = setting_value(spec, value, target.fields.get(spec.field))
+                target.fields[spec.field] = setting_value(spec, value, target.fields.get(spec.field), node_type=target.type)
             if spec.field == "language":
                 target.fields["languagePicked"] = target.fields[spec.field]     # a choice (audio_settings)
         except NanoodleError as error:
@@ -392,7 +394,8 @@ class _Planner(object):
 
     def _brings_early(self, node, fills):
         """Check known numbers, colors, JSON and blank texts before any paid step, plus all fields for these steps."""
-        ahead = node.type in (*MOTION_STEPS, "transitionvideo", "vlettering", "upload", "aupload", "vupload", "dupload", "split", "compare")
+        ahead = node.type in (*ART_STEPS, *MOTION_STEPS, "transitionvideo", "vlettering", "upload", "aupload",
+                              "vupload", "dupload", "split", "compare")
 
         def is_blank_text(port):
             text = brought_to(port, fills, self.text_of)
@@ -548,6 +551,7 @@ def check_steps(planner, steps):
             step = planner.step(node)
             check_motion_targets(step.node, graph, wires.inbound(node.id), planner.certain,
                                  effect_known="effect" not in step.later)
+            check_design_sources(step.node, graph, wires.inbound(node.id), planner.certain)
             check_step(step.node, step.ports, step.later, planner.catalog, step.media, step.blank, step.lists, picture,
                        "text" in step.taken, step.spoken, planner.link_to(node), planner.meshes_to(node),
                        sources=partial(sources_of, graph, wires.inbound(node.id)),

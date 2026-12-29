@@ -100,6 +100,7 @@ PROMPT_CAPS = {
 # "no" for it: an LLM's own limit is tokens, and it is never the node being fitted.
 CAP_KIND = {
     "llm": "chat", "vision": "chat", "game": "chat", "draw2d": "chat", "build3d": "chat", "animated": "chat", "facerig": "chat",
+    "artdirector": "chat",
     "image": "image", "edit": "image", "inpaint": "image",
     "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",
     "music": "audio", "remix": "audio", "tts": "audio",

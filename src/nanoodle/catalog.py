@@ -16,7 +16,7 @@ from .unset import js_string, js_trim, js_truthy
 # not here is a free local step.
 MODEL_KINDS = {
     "llm": "chat", "vision": "chat", "game": "chat", "draw2d": "chat", "build3d": "chat", "animated": "chat", "facerig": "chat",
-    "motiondirector": "chat",
+    "motiondirector": "chat", "artdirector": "chat",
     "decide": "decision", "decide-branch": "decision",
     "image": "image", "edit": "image", "inpaint": "image",
     "tvideo": "video", "ivideo": "video", "vedit": "video", "lipsync": "video",

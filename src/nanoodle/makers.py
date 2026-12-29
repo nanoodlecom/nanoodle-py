@@ -1,5 +1,6 @@
 """Game, Draw 2D and Build 3D play and repair a generated program.
 Animated edits a set of keyframes and checks the new clip in the exported GLB.
+Art Director edits one plan. The three local art generators can render it without a model call.
 
 All of that logic is in page_assets/makers/page.html, which is made from nanoodle-js and runs in a Chromium of its own. This
 module is its driver: it answers the page's questions, with files, chat requests and plays in a second Chromium, and
@@ -23,7 +24,8 @@ from .chromium import browser_folder, on_own_thread
 from .engine import NodeCancelled
 from .errors import NanoodleError
 from .fields import is_blank, number_of, strict_json
-from .graph import NODE_TYPES
+from .graph import ART_GENERATORS, ART_STEPS, NODE_TYPES
+from .iodef import SETTING_SPECS
 from .inline_images import fit_picture, model_pictures, tell_fitted
 from .local_media import browser_in_use, video_stills
 from .media import as_url, is_data_url
@@ -45,12 +47,10 @@ _COMPUTE_S, _PLAY_S = 60.0, 120.0
 _ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6), "animated": (2, 6)}
 _METHODS = {"game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing", "survey"),
             "build3d": ("sculpture", "survey"), "animated": ("survey", "animate"),
-            "facerig": ("preview",), "lipsync3d": ("decode", "preview")}
-_OUTPUTS = {"game": ("game", "image", "map", "cast", "report"), "draw2d": ("image", "sheet", "layout", "report"),
-            "build3d": ("model", "image", "sheet", "report"), "animated": ("model", "image", "sheet", "report"),
-            "facerig": ("model", "image", "sheet", "controls", "report"),
-            "lipsync3d": ("model", "image", "sheet", "controls", "report", "audio", "cues")}
-_WORDS = ("report", "layout", "controls", "cues")       # the outputs that are text
+            "facerig": ("preview",), "lipsync3d": ("decode", "preview"),
+            "artdirector": (), **dict.fromkeys(ART_GENERATORS, ("palette", "preview"))}
+# The type of a port depends on its step. Game.map is an image and Living Worlds.map is text.
+_OUTPUTS = {kind: dict(NODE_TYPES[kind]["outputs"]) for kind in _METHODS}
 _FILE_TYPES = {"game": "text/html", "model": "model/gltf-binary", "audio": "audio/[a-z0-9.+-]+"}
 # What a live remark may hold: texts, numbers, and the two numbers of "usual".
 _LIVE_TEXTS, _LIVE_NUMBERS = ("stage", "code", "picture", "label"), (
@@ -95,8 +95,10 @@ def _messages(text):
 
 def _chat_limit(job):
     """The most requests that a step can come to: the build, and for each round a diff and its repair."""
-    if job["type"] in ("facerig", "lipsync3d"):
-        return 1 if job["type"] == "facerig" else 0
+    if job["type"] in ("lipsync3d", *ART_GENERATORS):
+        return 0
+    if job["type"] in ("facerig", "artdirector"):
+        return 1
     usual, most = _ROUNDS[job["type"]]
     if job["type"] == "animated":
         return 1 + (usual if job["rounds"] is None else max(0, min(most, int(job["rounds"]))))
@@ -150,6 +152,10 @@ class _Host(object):
             self.job.update({f: node.fields.get(f) for f in ("take", "strength", "expression", "blink", "dialogue", "cues")})
         if node.type == "animated":
             self.job.update({field: node.fields.get(field) for field in ("clip", "duration", "loop")})
+        if node.type in ART_STEPS:
+            # An absent target selects the default. A null target would be an invalid design.
+            self.job.update({key: node.fields[key] for key, *_ in SETTING_SPECS[node.type]
+                             if key in node.fields and key != "model"})
         # Messages call the step by its title.
         self.step = "game" if node.type == "game" else NODE_TYPES[node.type]["title"]
 
@@ -189,6 +195,10 @@ class _Step(object):
         self.chats, self.chatting, self.working, self.messages = 0, False, 0, 0
         self.questions = {"file": self._file, "picture": self._file, "stills": self._stills, "open": self._open,
                           "play": self._play, "chat": self._chat}
+        if self.kind == "artdirector":
+            self.questions = {"chat": self._chat}
+        elif self.kind in ART_GENERATORS:
+            self.questions = {"file": self._file, "open": self._open, "play": self._play}
 
     async def run(self):
         loop = asyncio.get_running_loop()
@@ -386,9 +396,9 @@ class _Step(object):
         outputs, out = message.get("outputs"), {}
         if not _only(outputs, _OUTPUTS[self.kind]):
             _refuse("other outputs")
-        for port in _OUTPUTS[self.kind]:
+        for port, kind in _OUTPUTS[self.kind].items():
             value = outputs.get(port)
-            if port in _WORDS and port in outputs:
+            if kind == "text" and port in outputs:
                 if not isinstance(value, str):
                     _refuse("an output of another kind")
                 out[port] = self._with_words(value, "\nstopped early: ", 240)
@@ -419,6 +429,8 @@ class _Step(object):
         three, size = message.get("three"), message.get("size")
         if self.opened or type(three) is not bool or not _whole(size):
             _refuse("another browser")
+        if self.kind in ART_GENERATORS and three != (self.kind != "spellforge"):
+            _refuse("a browser of another kind")
         self.opened = True
         if size > _FILES_MAX:
             raise NanoodleError("%s: the wired files are too large to be tried out in a page (%d MB, 55 MB fit). Use a "
@@ -474,11 +486,15 @@ class _Step(object):
 
     async def _chat(self, message):
         fault = _chat_fault(message, self.effort)
-        if self.job["type"] in ("animated", "facerig") and message.get("model") != "step":
+        if self.kind in ("animated", "facerig", "artdirector") and message.get("model") != "step":
             fault = "a chat with another model"
+        if not fault and self.kind == "artdirector" and (
+                message["stream"] or message.get("effort") != "low"
+                or any(not isinstance(row["content"], str) for row in message["messages"])):
+            fault = "something other than a single text edit"
         if not fault and self.chatting:
             fault = "two chats at once"
-        if not fault and not self.plays:
+        if not fault and not self.plays and self.kind != "artdirector":
             fault = "a chat before a browser"
         self.chats += not fault
         if self.chats > _chat_limit(self.job):
@@ -511,7 +527,7 @@ class _Step(object):
 
 
 def run_maker(engine, node, inp, on_cost):
-    """One Game, Draw 2D or Build 3D step."""
+    """Run one maker in its own browser."""
     host = _Host(engine, node, inp, on_cost)
 
     @engine.as_this_step
