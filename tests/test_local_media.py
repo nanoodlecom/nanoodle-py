@@ -43,6 +43,11 @@ class ResizePlanTest(unittest.TestCase):
         p = resize_plan(200, 100, "fill", 50, 50)
         self.assertEqual((p["cw"], p["ch"]), (50, 50))
         self.assertGreaterEqual(p["dw"], 50)
+        self.assertEqual(p["dx"], -25)
+        for focus, expected in [("", -25), ("bad", -25), (-3, 0), ("12.5", -6.25), (145, -50)]:
+            self.assertEqual(resize_plan(200, 100, "fill", 50, 50, focus)["dx"], expected)
+            self.assertEqual(resize_plan(100, 200, "fill", 50, 50, 50, focus)["dy"], expected)
+        self.assertEqual(resize_plan(200, 100, "exact", 50, 50, 90)["dx"], 0)
 
     def test_missing_dims(self):
         self.assertIsNone(resize_plan(10, 10, "fit", 0, 0))

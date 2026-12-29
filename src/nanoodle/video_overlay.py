@@ -47,7 +47,7 @@ def check_overlay_start(start, below):
         raise _failed(_TOO_LATE)
 
 
-def overlay_plan(below, top, place=None, x=None, y=None, scale=None):
+def overlay_plan(below, top, place=None, x=None, y=None, scale=None, fit_inside=False):
     """Where the upper video goes on the lower one, in pixels: (x, y, width, height). ``below`` and ``top`` are the sizes
     of the two. ``scale`` is its width in percent of the frame, so a tall one may reach over the edge. ``place`` names one
     of nine spots. ``x`` and ``y`` take its place: 0 is the left or top edge, 50 the middle, 100 the other edge."""
@@ -59,6 +59,9 @@ def overlay_plan(below, top, place=None, x=None, y=None, scale=None):
     scale = number_of(scale)
     width = max(1, round_half_up(below[0] * min(400, max(1, 30 if scale is None else scale)) / 100))
     height = max(1, round_half_up(width * top[1] / top[0]))
+    if js_string(fit_inside).lower() in ("true", "1") and (width > below[0] or height > below[1]):
+        ratio = min(below[0] / top[0], below[1] / top[1])
+        width, height = (max(1, round_half_up(side * ratio)) for side in top)
     return (round_half_up((below[0] - width) * share(x, "left", "right")),
             round_half_up((below[1] - height) * share(y, "top", "bottom")), width, height)
 
@@ -210,7 +213,7 @@ def _lay_over(folder, low, high, fields, start, ending, tell, ra):
     shown = [clock for _begin, clock, on in parts if on]
     width, height, _most, bitrate = trim_plan(*low.size, low.seconds, max(low.fps, high.fps), "keep")
     x, y, wide, tall = overlay_plan((width, height), high.size, *(
-        fields.get(name) for name in ("place", "x", "y", "scale")))
+        fields.get(name) for name in ("place", "x", "y", "scale", "fitInside")))
     tell("putting the videos together: %d pictures of %d×%d…" % (len(parts), width, height))
     clock, first = os.path.join(folder, "clock.mp4"), _micros(parts[0][1])
     with open(clock, "wb") as f:
@@ -285,7 +288,7 @@ def _sound_of(folder, low, high, sound, start, ending, ra):
 
 def overlay_video(below, top, fields, on_progress=lambda message: None, fetcher=None, cancel_check=lambda: None,
                   deadline=None):
-    """One video over another, as an MP4. ``fields`` are place, x, y, scale, start, ``ending`` ("stay", "loop" or "leave")
+    """One video over another, as an MP4. ``fields`` are place, x, y, scale, fitInside, start, ``ending`` ("stay", "loop" or "leave")
     and ``sound`` ("below", "top" or "both"). Nothing has to be set."""
     cancel_check()
     ra = _run_args(cancel_check, deadline)

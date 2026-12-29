@@ -1436,6 +1436,7 @@ def _run_resize(engine, node, inp, on_cost):
     return {"image": engine._media_ref(resize_crop_image(
         as_url(img), node.fields.get("mode") or "fit",
         node.fields.get("width"), node.fields.get("height"),
+        focus_x=node.fields.get("focusX"), focus_y=node.fields.get("focusY"),
         **engine._local_opts()))}
 
 

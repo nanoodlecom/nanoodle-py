@@ -197,7 +197,12 @@ def mask_on_black(image):
 
 # ---- resize ---------------------------------------------------------------------
 
-def resize_plan(sw, sh, mode, tw, th):
+def _focus(value):
+    position = number_of(value)
+    return 0.5 if position is None else max(0, min(100, position)) / 100
+
+
+def resize_plan(sw, sh, mode, tw, th, focus_x=None, focus_y=None):
     """Canvas (cw, ch) and where the picture is drawn on it. ``tw``/``th`` of 0 are not set."""
     if not (tw > 0) and not (th > 0):
         return None
@@ -211,7 +216,7 @@ def resize_plan(sw, sh, mode, tw, th):
         return {"cw": bw, "ch": bh, "dx": 0, "dy": 0, "dw": bw, "dh": bh}
     scale = max(bw / sw, bh / sh)
     dw, dh = sw * scale, sh * scale
-    return {"cw": bw, "ch": bh, "dx": (bw - dw) / 2, "dy": (bh - dh) / 2, "dw": dw, "dh": dh}
+    return {"cw": bw, "ch": bh, "dx": (bw - dw) * _focus(focus_x), "dy": (bh - dh) * _focus(focus_y), "dw": dw, "dh": dh}
 
 
 def _check_size(width, height):
@@ -229,7 +234,8 @@ def resize_target(width, height):
     return size
 
 
-def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None, deadline=None):
+def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None, deadline=None, *,
+                      focus_x=None, focus_y=None):
     """A PNG stays a PNG. Anything else becomes a JPEG, or a PNG when some of it is see-through. Whether the
     result fits into a request is up to the step that sends it."""
     from PIL import Image
@@ -238,7 +244,7 @@ def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None
     data = media_bytes(url, fetcher)
 
     def plan_for(width, height):
-        plan = resize_plan(width, height, mode or "fit", *target)
+        plan = resize_plan(width, height, mode or "fit", *target, focus_x, focus_y)
         _check_size(plan["cw"], plan["ch"])
         return plan
 
@@ -254,7 +260,7 @@ def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None
         return _png_url(draw(image, size, plan["dx"], plan["dy"], plan["dw"], plan["dh"]).convert("RGBA"))
     # A photo keeps more detail when every one of its pixels counts.
     shown_w, shown_h = image.width * plan["cw"] / plan["dw"], image.height * plan["ch"] / plan["dh"]
-    left, top = (image.width - shown_w) / 2, (image.height - shown_h) / 2
+    left, top = -plan["dx"] * image.width / plan["dw"], -plan["dy"] * image.height / plan["dh"]
     box = (max(0, left), max(0, top), min(image.width, left + shown_w), min(image.height, top + shown_h))
     made = image.convert("RGB" if image.mode == "L" else image.mode).resize(size, Image.Resampling.BICUBIC, box=box)
     return _png_url(made) if made.mode == "RGBA" and made.getextrema()[3][0] < 255 else _jpeg_url(made.convert("RGB"))

@@ -113,6 +113,10 @@ _QR_TEXTURES = ["plain", "hedge", "grass", "moss", "snow", "ice", "sand", "slate
                 "concrete", "brick", "terracotta", "plaster", "walnut", "oak", "paleWood", "cork", "velvet", "linen",
                 "cotton", "denim", "wool", "leather", "rust"]
 _FILM = [("fps", "Frames per second", "select", "", None), ("num_samples", "Samples", "number", None, None)]
+_EDIT_DIMENSIONS = [("size", "Size", "select", "", None),
+                    ("resolution", "Resolution", "select", "", None),
+                    ("aspect", "Aspect ratio", "select", None, _ASPECTS, _OPEN),
+                    ("duration", "Duration", "select", None, ["5", "10"], _OPEN), *_FILM]
 _EFFORTS = ["default", "low", "medium", "high"]
 _CRAFT = [("model", "Model", "model", None, None),
           ("rounds", "Improvements at most", "number", "2", None),
@@ -225,10 +229,10 @@ SETTING_SPECS = {
                ("duration", "Duration", "select", "5", ["5", "10"], _OPEN), *_FILM],
     "vedit": [("model", "Model", "model", None, None),
               ("prompt", "Edit instruction", "textarea", None, None),
-              ("resolution", "Resolution", "select", "", None), *_FILM],
+              *_EDIT_DIMENSIONS],
     "lipsync": [("model", "Model", "model", None, None),
                 ("prompt", "Guidance prompt", "textarea", None, None),
-                ("resolution", "Resolution", "select", "", None), *_FILM],
+                *_EDIT_DIMENSIONS],
     "music": [("model", "Model", "model", None, None),
               ("lyrics", "Lyrics", "textarea", None, None),
               ("instrumental", "Instrumental", "boolean", None, None),
@@ -307,7 +311,9 @@ SETTING_SPECS = {
                             ("yawEnd", "End yaw", "number", "360", None)],
     "resize": [("mode", "Mode", "select", "fit", ["fit", "fill", "exact"]),
                ("width", "Width", "number", None, None),
-               ("height", "Height", "number", None, None)],
+               ("height", "Height", "number", None, None),
+               ("focusX", "Left to right (%)", "number", "50", None, {"min": 0, "max": 100, "when": ("mode", "fill")}),
+               ("focusY", "Top to bottom (%)", "number", "50", None, {"min": 0, "max": 100, "when": ("mode", "fill")})],
     "composite": [("layout", "Layout", "select", "over", ["layer", "over", "row", "grid"]),
                   # Out of range is moved into it, so there are no limits to refuse by.
                   ("scale", "Size (%)", "number", "50", None, _LAYER),
@@ -385,6 +391,7 @@ SETTING_SPECS = {
                      ("x", "Left to right (%)", "number", None, None, {"only_set": True}),
                      ("y", "Top to bottom (%)", "number", None, None, {"only_set": True}),
                      ("scale", "Size (%)", "number", "30", None),
+                     ("fitInside", "Fit inside", "boolean", False, None),
                      ("start", "Start (s)", "number", "0", None),
                      ("ending", "When it ends", "select", "stay", ["stay", "loop", "leave"]),
                      ("sound", "Sound", "select", "below", ["below", "top", "both"])],
@@ -463,6 +470,8 @@ def derive_inputs(graph, catalog=None, unlisted=None):
                                      default=_field_default(node, "mask", None), node_name=name))
             continue
         if node.type == "choice":
+            if fed("selected"):
+                continue
             # Options that arrive on a wire are not known yet, so neither is the choice.
             wired = fed("options")
             opts = [] if wired else choice_options(node.fields.get("options"))
@@ -623,7 +632,7 @@ def derive_outputs(graph):
     duplicates suffixed ' 2', ' 3' in topo order; primary port first. A wire into
     "run only if" uses nothing, unless it takes the answer of a step."""
     try:
-        order = topo_order(graph, graph.links)
+        order = topo_order(graph, graph.links, include_notes=True)
     except NanoodleError:   # a cycle: still list the outputs, run() reports it
         order = list(graph.nodes)
     wires = WireIndex(graph.links)
@@ -698,7 +707,9 @@ def derive_settings(graph):
             planned = _planned_controls(graph, wires.inbound(node.id))
             rows = [row for row in rows if row[0] not in planned]
         if node.type == "vedit":
-            rows += map(_keyframe_setting, keyframe_ports({link.to_port for link in wires.inbound(node.id)}))
+            # A saved graph can have several port names for the same keyframe time.
+            ports = keyframe_ports({link.to_port for link in wires.inbound(node.id)})
+            rows += dict.fromkeys(map(_keyframe_setting, ports))
         if node.type == "mixaudio":
             for port in sound_ports({link.to_port for link in wires.inbound(node.id)}):
                 rows += _mix_settings(port)
