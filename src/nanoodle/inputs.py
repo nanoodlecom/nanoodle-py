@@ -251,7 +251,10 @@ def _read_field(node, field):
         text = text_of(value, "node %s: %s" % (node.id, field))
         return current_model(node.type, text) if kind == "model" else text
     if kind in _READERS:
-        return _READERS[kind][0](value)
+        read = _READERS[kind][0](value)
+        if node.type == "animated" and read is None and not is_blank(value):
+            raise NanoodleError("Animated needs a number for %s." % field, code="invalid-setting", node_id=node.id)
+        return read
     return js_trim(value) if kind in MEDIA_KINDS and isinstance(value, str) else value
 
 

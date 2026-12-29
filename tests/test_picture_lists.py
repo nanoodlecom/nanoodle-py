@@ -30,7 +30,7 @@ class TakesListTest(unittest.TestCase):
             ports = step["inputPorts"] + [re.sub(r"\\d\*\$$", "2", family[1:]) for family in step["inputPortFamilies"]]
             taking[ntype] = " ".join(port for port in ports if takes_list(Node("n", ntype, {"model": "single"}), port, CATALOG))
         self.assertEqual({ntype: ports for ntype, ports in taking.items() if ports}, {
-            "build3d": "image2", "composite": "image2", "decide": "img2", "draw2d": "image2", "edit": "image2",
+            "animated": "image2", "build3d": "image2", "composite": "image2", "decide": "img2", "draw2d": "image2", "edit": "image2",
             "endpoint": "audio image text video", "game": "image2", "ivideo": "middle2 ref2 refaudio2 refvideo2",
             "llm": "img2", "tvideo": "ref2 refaudio2 refvideo2", "vedit": "ref2 refaudio2 refvideo2"})
 

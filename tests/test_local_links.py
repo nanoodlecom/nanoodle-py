@@ -166,6 +166,7 @@ class PaidStepTest(unittest.TestCase):
                 ("game", "audio", "aupload", "audio", (MP3, "audio/mpeg")),
                 ("game", "vid1", "vupload", "video", (MP4, "video/mp4")),
                 ("game", "mesh", "mupload", "model", (GLB, "model/gltf-binary")),
+                ("animated", "mesh", "mupload", "model", (GLB, "model/gltf-binary")),
                 ("build3d", "mesh", "mupload", "model", (GLB, "model/gltf-binary"))):
             with self.subTest(step=ntype, port=port):
                 run = Run([{"id": "f", "type": source, "fields": {out: link}},
@@ -238,6 +239,8 @@ class EndpointTest(unittest.TestCase):
         def kind(port):
             return "audio" if "audio" in port else "video" if re.search("vid|clip", port) else "image"
         files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
+        block = Path(__file__).parents[1] / "conformance/cases/media/fixtures/block.glb"
+        model = make_data_url(block.read_bytes(), "model/gltf-binary")
         texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list")
         fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
         catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}],
@@ -254,16 +257,22 @@ class EndpointTest(unittest.TestCase):
                 for names in ([], beside):
                     # Transition video requires a video wire for the other clip.
                     source, out = ("vupload", "video") if ntype == "transitionvideo" else ("text", "text")
-                    extra = [{"id": f"t{i}", "type": source, "fields": {out: files[kind(name)]}}
-                             for i, name in enumerate(names)]
+                    extra, wires = [], [("a." + kind(port), "s." + port)]
+                    for i, name in enumerate(names):
+                        value = files[kind(name)]
+                        if ntype == "animated":
+                            source, out, value = ("mupload", "model", model) if name == "mesh" else ("upload", "image", PNG_URL)
+                        extra.append({"id": f"t{i}", "type": source, "fields": {out: value}})
+                        wires.append((f"t{i}.{out}", "s." + name))
                     run = Run([endpoint("a", mode=kind(port)), {"id": "s", "type": ntype, "fields": fields}, *extra],
-                              [("a." + kind(port), "s." + port), *((f"t{i}.{out}", "s." + name) for i, name in enumerate(names))],
-                              catalog=catalog)
+                              wires, catalog=catalog)
                     with self.subTest(step=ntype, port=port, beside=names):
                         self.assertEqual(run.opened, [])
                     codes.append(run.code)
                 with self.subTest(step=ntype, port=port):
-                    self.assertIn("download", codes)
+                    # A custom endpoint has no 3D output. Animated refuses that wire before reading a file.
+                    code = "invalid-target-port" if ntype == "animated" and port == "mesh" else "download"
+                    self.assertIn(code, codes)
 
     def test_a_sound_that_goes_into_a_chat_is_not_opened_for_an_endpoint(self):
         nodes = [endpoint("a", mode="audio"), endpoint("b", mode="chat")]

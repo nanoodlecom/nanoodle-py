@@ -503,12 +503,12 @@ def _splats(data, check_cancel):
 
 
 def read_model_poses(raw_bytes, decode_image, clip, frames, *, check_cancel=None):
-    """Return (kind, clip name, start, duration, pose_at_index); decode shared geometry once."""
+    """Return (kind, clip name, times, duration, loop, pose_at_index); decode shared geometry once."""
     try:
         if raw_bytes.startswith(b"ply"):
             animation_selection([], clip, frames)
             splats = _splats(raw_bytes, check_cancel)
-            return "splat", None, 0.0, 0.0, lambda _: splats
+            return "splat", None, [0.0], 0.0, True, lambda _: splats
         if raw_bytes.startswith(b"glTF"):
             doc, binary = _unpack_glb(raw_bytes)
         else:
@@ -526,17 +526,22 @@ def read_model_poses(raw_bytes, decode_image, clip, frames, *, check_cancel=None
         if frames > 1 and duration <= 0:
             raise NanoodleError("The selected animation has zero duration. Use frames=1 for a single pose.")
 
+        extras = anim.get("extras") if anim else None
+        loop = not (isinstance(extras, dict) and extras.get("nanoodleAnimated") is True and extras.get("loop") is False)
+        intervals = frames if loop else max(1, frames - 1)
+        times = [start + i * duration / intervals for i in range(frames)]
+
         def pose_at(index):
             if type(index) is not int or not 0 <= index < frames:
                 raise NanoodleError("Animation frame index is out of range.")
-            return scene.pose(tracks, start + index * duration / frames)
+            return scene.pose(tracks, times[index])
 
-        return "mesh", name, start, duration, pose_at
+        return "mesh", name, times, duration, loop, pose_at
     except (TypeError, KeyError, ValueError, AttributeError, OverflowError, struct.error) as exc:
         raise NanoodleError(f"Invalid sprite model: {exc}") from exc
 
 
 def read_model(raw_bytes, decode_image, *, check_cancel=None):
     """Return (source kind, primitives) in the authored rest pose."""
-    kind, _, _, _, pose_at = read_model_poses(raw_bytes, decode_image, None, 1, check_cancel=check_cancel)
+    kind, *_, pose_at = read_model_poses(raw_bytes, decode_image, None, 1, check_cancel=check_cancel)
     return kind, pose_at(0)

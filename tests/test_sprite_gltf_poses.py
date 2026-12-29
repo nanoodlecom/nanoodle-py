@@ -73,14 +73,23 @@ class GltfPosesTest(unittest.TestCase):
     def test_unnamed_clip_and_animated_sparse_morph(self):
         rig = json.dumps(_rig()).encode()
         for selected in [None, "Animation 1"]:
-            _, name, start, duration, pose = read_model_poses(rig, None, selected, 4)
-            self.assertEqual((name, start, duration), ("Animation 1", 2, 2))
+            _, name, times, duration, loop, pose = read_model_poses(rig, None, selected, 4)
+            self.assertTrue(loop)
+            self.assertEqual((name, times, duration), ("Animation 1", [2, 2.5, 3, 3.5], 2))
             expected = [(4.25, 2, 0), (4.375, 1.5, 0), (4.5, 1, 0), (4.625, 0.5, 0)]
             self.assertEqual([pose(i)[0].positions[0] for i in range(4)], expected)
             self.assertEqual(pose(0)[0].positions[0], expected[0])
         self.assertEqual(read_model_poses(rig, None, "Animation 1", 1)[-1](0)[0].positions[0], expected[0])
         with self.assertRaisesRegex(NanoodleError, "Available clips: Animation 1"):
             read_model_poses(rig, None, "animation 1", 1)
+
+    def test_animated_once_samples_the_last_pose(self):
+        rig = _rig()
+        rig["animations"][0]["extras"] = {"nanoodleAnimated": True, "loop": False}
+        _, _, times, _, loop, pose = read_model_poses(json.dumps(rig).encode(), None, None, 3)
+        self.assertFalse(loop)
+        self.assertEqual(times, [2, 3, 4])
+        self.assertEqual(pose(2)[0].positions[0], (4.75, 0, 0))
 
     def test_reject_invalid_skin_and_clip(self):
         doc = _rig()

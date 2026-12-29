@@ -302,8 +302,8 @@ class LoopPageTest(unittest.TestCase):
     def test_the_limits_of_its_requests(self):
         limits = [_chat_limit({"type": kind, "rounds": rounds}) for kind, rounds in (
             ("game", None), ("game", 0), ("game", 99), ("game", -4), ("game", 2.9), ("draw2d", None), ("draw2d", 0),
-            ("build3d", 99))]
-        self.assertEqual(limits, [7, 3, 17, 3, 5, 5, 3, 13])
+            ("build3d", 99), ("animated", 0), ("animated", None), ("animated", 9))]
+        self.assertEqual(limits, [7, 3, 17, 3, 5, 5, 3, 13, 1, 3, 7])
 
 
 @needs_browser

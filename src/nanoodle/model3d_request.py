@@ -218,7 +218,7 @@ def check_paint_model(settings, pictured, catalog, model):
 
 # The steps that open a 3D file here: the port for it, and the kinds of file they read.
 _READS_MESH = {"render3d": ("model", ("GLB", "GLTF")), "slice-3d": ("model", ("GLB", "GLTF", "PLY")),
-               "game": ("mesh[0-9]*", ("GLB",)), "build3d": ("mesh", ("GLB",))}
+               "game": ("mesh[0-9]*", ("GLB",)), "build3d": ("mesh", ("GLB",)), "animated": ("mesh", ("GLB",))}
 
 
 def wired_meshes(links, graph, wires):

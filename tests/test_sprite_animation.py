@@ -149,6 +149,18 @@ class StackAnimationTest(unittest.TestCase):
             out["video"].bytes(), reference_video(sheets, plan, fields, 0.75)
         )
 
+    def test_one_shot_holds_its_final_pose_while_the_camera_keeps_turning(self):
+        seq = read_stack_animation(Path(fixture("media/sprite-sequence.apng")).read_bytes())
+        self.assertTrue(seq.loop)
+        sheets = [seq.sheet(i) for i in range(3)]
+        raw = encode_stack_animation(128, 16, (s[2] for s in sheets), 3, 0.375, loop=False)
+        self.assertFalse(read_stack_animation(raw).loop)
+        with Image.open(io.BytesIO(raw)) as im:
+            self.assertEqual(im.info["loop"], 1)
+        fields = {"scale": 1, "turntable": True, "yawStart": 0, "yawEnd": 180, "fps": 8, "duration": 0.75}
+        plan = [(min(i, 2), i * 36) for i in range(6)]
+        self.assertEqual(render_upload(raw, fields)["video"].bytes(), reference_video(sheets, plan, fields, 0.75))
+
     def test_unmarked_apng_is_a_still_and_corrupt_marked_poses_fail(self):
         raw = Path(fixture("media/sprite-sequence.apng")).read_bytes()
         plain = raw.replace(_chunk(b"nsTA", b"\x01"), b"")

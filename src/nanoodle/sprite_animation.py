@@ -15,7 +15,7 @@ from .sprite_codecs import (
 )
 
 
-def encode_stack_animation(width, height, atlases, count, duration):
+def encode_stack_animation(width, height, atlases, count, duration, *, loop=True):
     if not 2 <= count <= 64:
         raise NanoodleError("An animated sprite sheet needs 2–64 poses.")
     delay = duration / count
@@ -27,7 +27,7 @@ def encode_stack_animation(width, height, atlases, count, duration):
     numerator = max(1, min(65535, floor(delay * denominator + 0.5)))
     out = bytearray(_rgba_header(width, height))
     out.extend(_chunk(b"nsTA", b"\x01"))
-    out.extend(_chunk(b"acTL", struct.pack(">II", count, 0)))
+    out.extend(_chunk(b"acTL", struct.pack(">II", count, 0 if loop else 1)))
     sequence = 0
     written = 0
     for rgba in atlases:
@@ -57,6 +57,7 @@ class StackAnimation:
     height: int
     delays: list
     data: list
+    loop: bool
 
     def sheet(self, index):
         # Each fdAT/IDAT contains the same deflate stream as a regular PNG IDAT.
@@ -131,7 +132,7 @@ def read_stack_animation(data):
             if not seen_marker or count or length != 8:
                 raise NanoodleError("Invalid sprite animation header.")
             count, plays = struct.unpack(">II", body)
-            if not 2 <= count <= 64 or plays:
+            if not 2 <= count <= 64 or plays > 1:
                 raise NanoodleError("Invalid sprite animation count or loop setting.")
         elif kind == b"fcTL":
             if (
@@ -184,7 +185,7 @@ def read_stack_animation(data):
                 or not frame_bytes
             ):
                 raise NanoodleError("Invalid sprite animation end.")
-            return StackAnimation(width, height, delays, frames)
+            return StackAnimation(width, height, delays, frames, plays == 0)
         elif kind != b"PLTE" and not kind[0] & 32:
             raise NanoodleError("Unsupported critical sprite animation chunk.")
         if frame_bytes > (width * 4 + 1) * height + 65536:

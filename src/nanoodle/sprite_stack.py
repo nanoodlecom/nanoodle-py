@@ -150,7 +150,8 @@ def run_sprite(engine, node, inp, on_cost):
         first = next(atlases)
         motion = layout.get("animation")
         if motion:
-            data = encode_stack_animation(width, height, chain((first,), atlases), motion["frames"], motion["duration"])
+            data = encode_stack_animation(width, height, chain((first,), atlases), motion["frames"],
+                                          motion["duration"], loop=motion.get("loop", True))
         else:
             data = encode_png(width, height, first)
         out["sheet"] = media(data, "image/png")
@@ -187,7 +188,8 @@ def run_sprite(engine, node, inp, on_cost):
                     if turntable:
                         elapsed = i * duration / count
                         poses = len(animation.data)
-                        index = math.floor(elapsed * poses / (animation.delays[0] * poses)) % poses
+                        index = math.floor(elapsed * poses / (animation.delays[0] * poses))
+                        index = index % poses if animation.loop else min(index, poses - 1)
                     if index != current_index:
                         current_view = view if index == 0 else _Projection(animation.sheet(index), fields)
                         current_index = index
