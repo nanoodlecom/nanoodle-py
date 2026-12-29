@@ -2926,6 +2926,9 @@ def _node_unit_usd(node, m, wiring):
         repair = is_blank(f.get("rounds")) or js_number(f["rounds"]) != 0
         return chat_unit_usd(pricing, build * EST["gameIn"] + repair * EST["gameRepairIn"],
                              build * EST["gameOut"] + repair * EST["gameRepairOut"])
+    if ntype == "facerig":
+        _guess("Face Rig estimates one placement edit with a view of the face.")
+        return chat_unit_usd(pricing, EST["craftLookIn"], EST["craftLookOut"])
     if ntype in ("draw2d", "build3d", "animated"):
         _guess("Animated estimates one motion edit. A longer plan or a correction can cost more."
                if ntype == "animated" else "a drawing or a 3D model takes as many tokens as its model needs")

@@ -114,6 +114,7 @@ class WorkflowReference(unittest.TestCase):
             graph = Graph({"source": Node("source", "text", {}), "file": Node("file", "dupload", {}),
                            "picture": Node("picture", "upload", {}),
                            "clip": Node("clip", "vupload", {}),
+                           "voice": Node("voice", "aupload", {}),
                            "model": Node("model", "mupload", {}),
                            "step": Node("step", kind, {})}, [], [])
             for name in [] if inputs == "—" else inputs.split(", "):
@@ -124,8 +125,9 @@ class WorkflowReference(unittest.TestCase):
                             "image", "background", "image2"):
                         self.assertIn("Connect a picture", wire_issue(graph, Link("l0", *source, "step", port)))
                         source = ("picture", "image")
-                    if kind == "animated":
-                        source = ("model", "model") if port == "mesh" else ("picture", "image")
+                    if kind in ("animated", "facerig", "lipsync3d"):
+                        source = (("model", "model") if port == "mesh" else
+                                  ("voice", "audio") if port == "audio" else ("picture", "image"))
                     if kind == "transitionvideo":
                         self.assertIn("Connect a video", wire_issue(graph, Link("l0", *source, "step", port)))
                         source = ("clip", "video")
