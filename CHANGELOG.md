@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.1 (unreleased)
+
+### Fixed
+- Seedance 2.6 estimates use the source clip’s length for extensions, edits and motion control. A missing source length or an unlisted rate leaves the step unpriced.
+
 ## 0.21.0 (2026-12-30)
 
 ### Changed
