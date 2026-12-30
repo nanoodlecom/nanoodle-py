@@ -21,8 +21,9 @@ Motion director defaults to `animate2d` only when `target` is absent. Estimates
 check this choice even without a catalog. A blank, null or unknown target raises
 `NanoodleError` with code `invalid-setting`. The accepted names are `animate2d`,
 `particlemorph` and `inktransition`, in any case with optional outer whitespace.
-Art Director follows the same rule. Its targets are `creaturebreeder` (the default),
-`spellforge` and `livingworlds`. The three asset generators are local and free.
+Art Director follows the same rule. Its targets are `spellforge` (the default)
+and `livingworlds`. Both generators are local and free. Build 3D uses a paid chat
+model and has its own estimate.
 
 ## The answer
 

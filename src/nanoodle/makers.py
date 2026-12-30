@@ -1,6 +1,6 @@
 """Game, Draw 2D and Build 3D play and repair a generated program.
 Animated edits a set of keyframes and checks the new clip in the exported GLB.
-Art Director edits one plan. The three local art generators can render it without a model call.
+Art Director edits one plan. Spell Forge and Living Worlds render locally without a model call.
 
 All of that logic is in page_assets/makers/page.html, which is made from nanoodle-js and runs in a Chromium of its own. This
 module is its driver: it answers the page's questions, with files, chat requests and plays in a second Chromium, and
@@ -429,7 +429,7 @@ class _Step(object):
         three, size = message.get("three"), message.get("size")
         if self.opened or type(three) is not bool or not _whole(size):
             _refuse("another browser")
-        if self.kind in ART_GENERATORS and three != (self.kind != "spellforge"):
+        if self.kind in ART_GENERATORS and three != (self.kind == "livingworlds"):
             _refuse("a browser of another kind")
         self.opened = True
         if size > _FILES_MAX:

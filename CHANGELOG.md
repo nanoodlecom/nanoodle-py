@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.0 (2026-12-30)
+
+### Changed
+- **Art Director** edits plans for **Spell Forge** and **Living Worlds**. A missing target now selects Spell Forge. Invalid targets stop the workflow before a model request.
+- For character models, add **Build 3D** explicitly. It uses a paid chat model. Workflows with the retired character generator stop before making requests.
+
 ## 0.20.0 (2026-12-29)
 
 ### Added
