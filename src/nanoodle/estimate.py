@@ -73,7 +73,8 @@ from .setting_ports import option_key
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
-from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
+from .video_price import (guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd,
+                          video_source_job, video_source_usd)
 from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
                               video_sent_keys, with_shot_secs)
 
@@ -1016,6 +1017,8 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
             return None
         return (max(least, math.ceil(seconds)) if _gt(least, 0) else seconds) * rate
     dur = pick_dur(p, raw, f)
+    if f.get("sourceJob"):
+        return video_source_usd(p, f, dur)
     frame_bill = _frame_limited_billing(p, f, dur)
     # A minimum only the pricing block gives (MiniMax H3 bills at least 5 s
     # without a LoRA) holds on every per-second path below; the LoRA path keeps
@@ -2712,8 +2715,16 @@ def _node_unit_usd(node, m, wiring):
         params_c, defaults_c = _param_ctx(m)
         audio_ctx = {"params": params_c, "defaults": defaults_c, "sp": sp}
         source = wiring.source(node, "video")
+        source_job = ntype == "vedit" and video_source_job(lp, run.job_opts)
         quote = dict(_input_video_price_fields(pg, _video_request_fields(m, f, ntype, sent), source, None),
-                     modelOpts=run.job_opts, clip=ntype == "vedit", **run.counts)
+                     modelOpts=run.job_opts, clip=ntype == "vedit", sourceJob=source_job, **run.counts)
+        if source_job:
+            seconds, certain = length_of(wiring.before(node, "video"), wiring, _num)
+            if not _gt(seconds, 0) or not math.isfinite(seconds):
+                return None
+            if not certain:
+                _guess("the length of the source video is uncertain")
+            quote["inputVideoSeconds"] = seconds
         # An avatar lasts as long as its voice, a lip-sync model on a clip bills that too, and an edit that is
         # sent no length lasts as long as its clip.
         by_source = lp.get("unit") == "input_video_second"

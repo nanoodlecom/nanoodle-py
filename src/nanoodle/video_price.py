@@ -1,8 +1,8 @@
 """What the inputs and the job of a video add to its price: references, a source clip, an edit, a longer
 clip, borrowed motion. Newer catalog entries spell each rate out, so these functions read them by name.
 
-Where an entry has no price for the tier of the run, pick_by_res takes the dearest and notes a guess. A
-price that rests on the length of a clip that goes in is a guess too.
+A job with an explicit source formula needs its own rate. Other tables can use pick_by_res to take the
+dearest rate as a guess. An uncertain source length also gives a guess.
 
 ``p`` is the pricing. It remembers which fields were read, and one that was not is reported as missing from
 the estimate. So a field is only read when the price needs it. ``f`` are the fields of the step, with
@@ -29,11 +29,50 @@ def _text(value):
     return js_string(value) if _truthy(value) else ""
 
 
+def video_source_job(p, opts):
+    """Seedance 2.6 lists a formula per job. Older entries use different terms for the same mode names."""
+    opts = _dict(opts)
+    mode = opts.get("mode")
+    if not _truthy(mode) or mode == "auto":
+        mode = _text(opts.get("task"))
+    if mode in ("extend", "video-extend"):
+        key = "video_extend"
+    elif mode == "motion-control":
+        key = "motion_control"
+    elif mode in ("", "auto", "edit", "video-edit"):
+        key = "video_edit"
+    else:
+        return None
+    rule = _dict(p.get(key)).get("billing")
+    expected = ("new+max(ceil(2*new/3),min(30,ceil(source)))" if key == "video_extend"
+                else "max(4,ceil(source))")
+    return key if isinstance(rule, str) and re.sub(r"\s", "", rule) == expected else None
+
+
+def video_source_usd(p, f, dur):
+    """The output length sets only the new segment. Never use it as a substitute for the clip."""
+    table = _dict(_dict(p.get(f["sourceJob"])).get("per_second_by_resolution"))
+    rate = _num(table.get(js_string(f.get("resolution") or p.get("default_resolution"))))
+    seconds = _num(f.get("inputVideoSeconds"))
+    if not (rate and rate > 0 and seconds and seconds > 0):
+        return None
+    # Read: the selected job replaces generation, reference and generic edit rates.
+    p.get("per_second_by_resolution")
+    p.get("with_video_reference")
+    p.get("video_edit")
+    source = math.ceil(seconds)
+    if f["sourceJob"] != "video_extend":
+        return rate * max(4, source)
+    low, high = _num(p.get("min_duration")), _num(p.get("max_duration"))
+    if not float(dur).is_integer() or dur < (low or 1) or (high is not None and dur > high):
+        return None
+    return rate * (dur + max(math.ceil(2 * dur / 3), min(30, source)))
+
+
 def video_job_usd(p, f, dur, clip):
     """The price of a video with a source clip or references, or None when the entry has no rule for them, so
-    that the new video alone is billed. The length of a clip that goes in is not known before the run: each
-    counts as long as the new video (``dur``), up to the combined seconds the entry states. ``clip``: is a
-    source clip wired?"""
+    that the new video alone is billed. Without a source formula, each input clip counts as long as the
+    new video (``dur``), up to the combined seconds the entry states. ``clip`` says whether a source is wired."""
     def at(v):
         if isinstance(v, dict):
             return pick_by_res(v.get("per_second_by_resolution") or v, f.get("resolution"), p.get("default_resolution"))

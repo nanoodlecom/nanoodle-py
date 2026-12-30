@@ -52,14 +52,14 @@ def _held_file(source):
     return file if is_data_url(file) else None
 
 
-def length_of(source, wiring):
+def length_of(source, wiring, read_duration=js_parse_float):
     """The length of what the step ``source`` hands on. It is as long as its ``duration`` says, a file as its bytes say,
     and a cut as long as it is set to, if its source is not shorter."""
     cuts = {}
     while source and source.type in ("trim", "extractaudio") and source.id not in cuts:
         cuts[source.id] = source
         source = wiring.before(source, "audio", "video")
-    seconds, known = _own_length(source, wiring) if source else (None, False)
+    seconds, known = _own_length(source, wiring, read_duration) if source else (None, False)
     for cut in reversed(cuts.values()):
         seconds = cut_length(cut.type, cut.fields.get("start"), cut.fields.get("length"),
                              math.inf if seconds is None else seconds)
@@ -68,14 +68,14 @@ def length_of(source, wiring):
     return Length(seconds, known)
 
 
-def _own_length(source, wiring):
+def _own_length(source, wiring, read_duration):
     file = _held_file(source)
     held = held_seconds(file) if file and not wiring.into(source) else None
     if held:
         return held, True
     length = source.fields.get("duration")
-    seconds = math.nan if is_unset(length) else js_parse_float(length)
-    return (seconds, wiring.keeps_length(source)) if seconds > 0 else (None, False)
+    seconds = None if is_unset(length) else read_duration(length)
+    return (seconds, wiring.keeps_length(source)) if seconds is not None and seconds > 0 else (None, False)
 
 
 def recording_parts(node, row, wiring):
