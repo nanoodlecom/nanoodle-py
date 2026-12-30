@@ -272,9 +272,11 @@ class EndpointTest(unittest.TestCase):
                         self.assertEqual(run.opened, [])
                     codes.append(run.code)
                 with self.subTest(step=ntype, port=port):
-                    # A custom endpoint has no 3D output. A required mesh input refuses that wire before reading a file.
-                    code = "invalid-target-port" if ntype in ("animated", "facerig", "lipsync3d") and port == "mesh" else "download"
-                    self.assertIn(code, codes)
+                    # A character port rejects an endpoint wire before any download.
+                    if (ntype in ("animated", "facerig", "lipsync3d") and port == "mesh") or ntype in ("skeleton", "localskeleton", "moveset"):
+                        self.assertEqual(codes, ["invalid-target-port", "invalid-target-port"])
+                    else:
+                        self.assertIn("download", codes)
 
     def test_a_sound_that_goes_into_a_chat_is_not_opened_for_an_endpoint(self):
         nodes = [endpoint("a", mode="audio"), endpoint("b", mode="chat")]

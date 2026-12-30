@@ -254,7 +254,7 @@ def _read_field(node, field):
         return current_model(node.type, text) if kind == "model" else text
     if kind in _READERS:
         read = _READERS[kind][0](value)
-        if node.type in (*ART_GENERATORS, "animated", "lipsync3d") and read is None and not is_blank(value):
+        if node.type in (*ART_GENERATORS, "moveset", "animated", "lipsync3d") and read is None and not is_blank(value):
             raise NanoodleError("%s needs a number for %s." % (NODE_TYPES[node.type]["title"], field),
                                 code="invalid-setting", node_id=node.id)
         return read

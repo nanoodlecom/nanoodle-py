@@ -45,7 +45,8 @@ _COMPUTE_S, _PLAY_S = 60.0, 120.0
 
 # The rounds without a setting, and at most.
 _ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6), "animated": (2, 6)}
-_METHODS = {"game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing", "survey"),
+_METHODS = {"localskeleton": ("humanoid",), "skeleton": ("humanoid",), "moveset": ("humanoid",),
+            "game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing", "survey"),
             "build3d": ("sculpture", "survey"), "animated": ("survey", "animate"),
             "facerig": ("preview",), "lipsync3d": ("decode", "preview"),
             "artdirector": (), **dict.fromkeys(ART_GENERATORS, ("palette", "preview"))}
@@ -95,9 +96,9 @@ def _messages(text):
 
 def _chat_limit(job):
     """The most requests that a step can come to: the build, and for each round a diff and its repair."""
-    if job["type"] in ("lipsync3d", *ART_GENERATORS):
+    if job["type"] in ("localskeleton", "moveset", "lipsync3d", *ART_GENERATORS):
         return 0
-    if job["type"] in ("facerig", "artdirector"):
+    if job["type"] in ("skeleton", "facerig", "artdirector"):
         return 1
     usual, most = _ROUNDS[job["type"]]
     if job["type"] == "animated":
@@ -156,6 +157,8 @@ class _Host(object):
             # An absent target selects the default. A null target would be an invalid design.
             self.job.update({key: node.fields[key] for key, *_ in SETTING_SPECS[node.type]
                              if key in node.fields and key != "model"})
+        if node.type == "moveset":
+            self.job.update({field: node.fields.get(field) for field in ("moves", "take", "speed")})
         # Messages call the step by its title.
         self.step = "game" if node.type == "game" else NODE_TYPES[node.type]["title"]
 
@@ -486,7 +489,7 @@ class _Step(object):
 
     async def _chat(self, message):
         fault = _chat_fault(message, self.effort)
-        if self.kind in ("animated", "facerig", "artdirector") and message.get("model") != "step":
+        if self.kind in ("skeleton", "animated", "facerig", "artdirector") and message.get("model") != "step":
             fault = "a chat with another model"
         if not fault and self.kind == "artdirector" and (
                 message["stream"] or message.get("effort") != "low"

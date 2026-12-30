@@ -527,7 +527,11 @@ def read_model_poses(raw_bytes, decode_image, clip, frames, *, check_cancel=None
             raise NanoodleError("The selected animation has zero duration. Use frames=1 for a single pose.")
 
         extras = anim.get("extras") if anim else None
-        loop = not (isinstance(extras, dict) and extras.get("nanoodleAnimated") is True and extras.get("loop") is False)
+        ours = isinstance(extras, dict) and (
+            extras.get("nanoodleAnimated") is True
+            or (type(extras.get("nanoodleMoveset")) is int and extras["nanoodleMoveset"] == 1)
+        )
+        loop = not (ours and extras.get("loop") is False)
         intervals = frames if loop else max(1, frames - 1)
         times = [start + i * duration / intervals for i in range(frames)]
 

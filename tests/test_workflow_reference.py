@@ -112,7 +112,7 @@ class WorkflowReference(unittest.TestCase):
             kind = key.strip("`")
             seen.append(kind)
             graph = Graph({"source": Node("source", "text", {}), "file": Node("file", "dupload", {}),
-                           "picture": Node("picture", "upload", {}),
+                           "picture": Node("picture", "upload", {}), "body": Node("body", "mupload", {}),
                            "clip": Node("clip", "vupload", {}),
                            "voice": Node("voice", "aupload", {}),
                            "model": Node("model", "mupload", {}),
@@ -128,6 +128,9 @@ class WorkflowReference(unittest.TestCase):
                     if kind in ("animated", "facerig", "lipsync3d"):
                         source = (("model", "model") if port == "mesh" else
                                   ("voice", "audio") if port == "audio" else ("picture", "image"))
+                    if kind in ("skeleton", "localskeleton", "moveset"):
+                        self.assertIn("Connect a GLB", wire_issue(graph, Link("l0", *source, "step", port)))
+                        source = ("body", "model")
                     if kind == "transitionvideo":
                         self.assertIn("Connect a video", wire_issue(graph, Link("l0", *source, "step", port)))
                         source = ("clip", "video")

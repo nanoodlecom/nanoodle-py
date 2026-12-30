@@ -108,7 +108,7 @@ _CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsy
                               "presenter_audio": ("tvideo", "vedit"), "guest_audio": ("tvideo", "vedit")},
                   "vupload": {"video": ("trimvideo", "transitionvideo", "overlayvideo", "extractaudio", "vframes", "vlettering"),
                               "top": ("overlayvideo",), "vid": ("game",)},
-                  "mupload": {"mesh": ("game", "build3d", "animated", "facerig", "lipsync3d")}}
+                  "mupload": {"mesh": ("skeleton", "localskeleton", "moveset", "game", "build3d", "animated", "facerig", "lipsync3d")}}
 
 
 def _has_to_fit(graph, spec, wires):
