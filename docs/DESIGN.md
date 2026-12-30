@@ -168,7 +168,7 @@ Every file in `src/nanoodle/`, by task:
 | `vlettering.py`, `motion.py`, `page_film.py` | Video lettering, Particle backdrop, Animate 2D and Transition image stream frames from Chromium to ffmpeg |
 | `motion_plan.py`, `motion_director.py`, `motion_diff.py` | Validate a [motion plan](SPEC-motion-diff.md), make one chat request and apply the reply in memory |
 | `makers.py`, `saved_drawing.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the script inside a picture of Draw 2D, the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
-| `atelier.py` | [Design plans](#design-plans), their connections, creature parents and Art Director briefs |
+| `atelier.py` | [Design plans](#design-plans), their connections and Art Director briefs |
 | `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
 | `documents.py`, `split_text.py`, `compare.py` | Reading and checking the file of a Document input, what a Split text step takes out of a text, and what a Compare answers |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
@@ -188,17 +188,18 @@ These steps are a loop: a chat model writes a page, Chromium plays it, the model
 
 ## Design plans
 
-Creature Breeder, Spell Forge and Living Worlds share the makers page. Their jobs can read an optional palette image and open a local renderer. Art Director can request one text edit with low reasoning effort. The host keeps its file and rendering methods unavailable to that step.
+Spell Forge and Living Worlds share the makers page. Their jobs can read an optional palette image and open a local renderer. Art Director can request one text edit with low reasoning effort. The host keeps its file and rendering methods unavailable to that step.
 
-The same setting definitions describe the editable fields and bound each plan. Parent DNA is checked separately. A partial plan overrides the controls it names. A plan from one of these four steps supplies every control except the parents. Check its source and target after applying overrides, and check conditional wires again when they deliver a value.
+Art Director defaults to Spell Forge when the target is absent. The setting definitions for the selected generator bound each edit. A hand-written plan can override individual controls. Plans from either generator or Art Director supply every control. Check the source and target after applying overrides, and check conditional wires again when they deliver a value.
 
-The three generators use ParticleGAN's `unified_v22` training recipe and synthetic data from the
+Build 3D creates character models as a separate paid step. Its preview image can supply a palette to either generator. Loading an unknown step never converts it to a paid build.
+
+Both generators use ParticleGAN's `unified_v22` training recipe and synthetic data from the
 [MIT-licensed Nanoodle project](https://github.com/nanoodlecom/nanoodle/blob/main/LICENSE).
 The packaged page includes the exported weights.
 
 | Generator and training code | Synthetic data | Training report |
 | --- | --- | --- |
-| [Creature Breeder](https://github.com/nanoodlecom/nanoodle/blob/main/scripts/atelier/creature/train.py) | 384 fresh designs per batch | [8,000 steps](https://github.com/nanoodlecom/nanoodle/blob/main/scripts/atelier/creature/results.json) |
 | [Spell Forge](https://github.com/nanoodlecom/nanoodle/blob/main/scripts/atelier/spell/train.py) | 16,384 examples of cyclic motion | [6,000 steps](https://github.com/nanoodlecom/nanoodle/blob/main/scripts/atelier/spell/results.json) |
 | [Living Worlds](https://github.com/nanoodlecom/nanoodle/blob/main/scripts/atelier/world/train.py) | 65,536 island profiles | [9,000 steps](https://github.com/nanoodlecom/nanoodle/blob/main/scripts/atelier/world/results.json) |
 

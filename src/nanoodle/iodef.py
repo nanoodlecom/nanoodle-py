@@ -174,17 +174,8 @@ SETTING_SPECS = {
                  ("rounds", "Repairs at most", "number", "2", None, {"min": 0, "max": 6}),
                  _CRAFT[2]],
     "artdirector": [_CRAFT[0],
-                    ("target", "Design for", "select", "creaturebreeder", list(ART_GENERATORS)),
+                    ("target", "Design for", "select", "spellforge", list(ART_GENERATORS)),
                     ("plan", "Starting plan", "textarea", None, None)],
-    "creaturebreeder": [
-        ("family", "Family", "select", "grove", ["grove", "reef", "ember", "frost", "dusk", "storm"]),
-        _ART_SEED,
-        ("parentA", "Parent A DNA", "textarea", None, None),
-        ("parentB", "Parent B DNA", "textarea", None, None),
-        ("blend", "Parent B (%)", "number", "50", None, _PERCENT),
-        ("mutation", "Mutation (%)", "number", "20", None, _PERCENT),
-        ("ears", "Ear length (%)", "number", "50", None, _PERCENT),
-        *_ART_FINISH],
     "spellforge": [
         ("spell", "Spell", "select", "portal", _SPELLS),
         ("blendWith", "Second spell", "select", "void", _SPELLS),
@@ -729,11 +720,11 @@ def _fixed_picture(graph, links, port):
 
 
 def _art_controls(graph, links, rows):
-    """Generated plans always supply all the controls except the two parents. Manual plans can be partial."""
+    """Generated plans supply every control. Manual plans can be partial."""
     writers = [link for link in links if link.to_port == "plan"]
     if writers and all(link.from_port == "plan" and (source := graph.node(link.from_node))
                        and source.type in ART_STEPS for link in writers):
-        return [row for row in rows if row[0] in ("parentA", "parentB")]
+        return []
     if _fixed_picture(graph, links, "image"):
         return [row for row in rows if row[0] != "color"]
     return rows

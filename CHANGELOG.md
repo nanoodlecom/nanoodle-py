@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.1 (2026-12-29)
+## 0.21.1 (2026-12-30)
 
 - Resize / crop now keeps the position chosen in the editor with `focusX` and `focusY`. Older workflows still crop the center.
 - Overlay video honors `fitInside` when a clip would extend beyond the frame. The default still allows clipping.
@@ -10,6 +10,12 @@
 - Video edit lists a keyframe time once even when several saved wire names refer to it.
 - Choice no longer asks callers for a selection that a wire already supplies.
 - Video edit and Avatar accept `size`, `aspect` and `duration` through `--set`. Omitting them still leaves the choice to the source and model.
+
+## 0.21.0 (2026-12-30)
+
+### Changed
+- **Art Director** edits plans for **Spell Forge** and **Living Worlds**. A missing target now selects Spell Forge. Invalid targets stop the workflow before a model request.
+- For character models, add **Build 3D** explicitly. It uses a paid chat model. Workflows with the retired character generator stop before making requests.
 
 ## 0.20.0 (2026-12-29)
 

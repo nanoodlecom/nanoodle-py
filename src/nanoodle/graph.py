@@ -109,11 +109,8 @@ NODE_TYPES = {
                                                            ("audio", "audio"), ("cues", "text")], "static": ["mesh", "audio"]},
     "animated":   {"title": "Animated",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
                    "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
-    # Art Director edits one design plan. Only the local generators see the palette image and parent DNA.
+    # Art Director edits one design plan. Only the local generators see the palette image.
     "artdirector": {"title": "Art Director", "outputs": [("plan", "text")], "network": True},
-    "creaturebreeder": {"title": "Creature Breeder", "static": ["image"],
-                        "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"),
-                                    ("dna", "text"), ("plan", "text"), ("report", "text")]},
     "spellforge": {"title": "Spell Forge", "static": ["image"],
                    "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"),
                                ("plan", "text"), ("report", "text")]},
@@ -215,7 +212,7 @@ NODE_TYPES = {
 
 # Chat-assisted makers. The local art generators and Lip Sync 3D use the same runner with no chat model.
 MAKER_TYPES = ("game", "draw2d", "build3d", "animated", "facerig", "artdirector")
-ART_GENERATORS = ("creaturebreeder", "spellforge", "livingworlds")
+ART_GENERATORS = ("spellforge", "livingworlds")
 ART_STEPS = (*ART_GENERATORS, "artdirector")
 IMAGE_TRANSITIONS = ("particlemorph", "inktransition")
 DIRECTOR_TARGETS = ("animate2d", *IMAGE_TRANSITIONS)
@@ -250,7 +247,6 @@ _WIRE_FIELDS = {
     "lipsync3d": ("take", "strength", "expression", "blink", "dialogue", "cues"),
     "animated": (*_MAKER_FIELDS, "clip", "duration", "loop"),
     "artdirector": ("model", "prompt", "plan"),
-    "creaturebreeder": ("family", "seed", "parentA", "parentB", "blend", "mutation", "ears", "color", "plan"),
     "spellforge": ("spell", "blendWith", "blend", "intensity", "seed", "duration", "frames", "color", "plan"),
     "livingworlds": ("biome", "seed", "relief", "forest", "village", "river", "color", "plan"),
     "particles": _PARTICLE_FIELDS,
