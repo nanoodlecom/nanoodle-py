@@ -151,6 +151,85 @@ class EstimateSettingsTest(unittest.TestCase):
         self.near(avatar(None, strict=False, source=speech), 0.3)
         self.unpriced(avatar(None, source=speech))
 
+    def test_a_source_formula_uses_javascript_whitespace_and_a_text_job_name(self):
+        edit = {"billing": "max(4,\ufeffceil(source))", "per_second_by_resolution": {"720p": 0.19}}
+        row = {"id": "m", "pricing": {"video_edit": edit}, "supported_parameters": {"parameters": {
+            "duration": _select("10", "10"), "resolution": _select("720p", "720p")}}}
+        self.near(self.edit(row), 0.95, "five seconds of source despite ten requested")
+        for opts in ({"mode": ["video-edit"]}, {"task": ["edit"]}):
+            self.assertEqual(self.edit(row, strict=False, modelOpts=opts)["basis"], "guess", opts)
+        edit["billing"] = "max(4,\x85ceil(source))"
+        self.unpriced(self.edit(row), "U+0085 is not whitespace in a JavaScript formula")
+
+    def test_a_reference_job_needs_one_unambiguous_video(self):
+        rule = {"billing": "output+max(ceil(2*output/3), ceil(sum(max(2, clip))))",
+                "max_reference_seconds": 30, "per_second_by_resolution": {"720p": 0.23}}
+        row = {"id": "m", "pricing": {"with_video_reference": rule, "min_duration": 4, "max_duration": 30},
+               "supported_parameters": {"parameters": {"duration": _select("5", "5"),
+                                                       "resolution": _select("720p", "720p", "1080p")}}}
+
+        def price(extra=None, wired=None, resolution="720p"):
+            opts = {"mode": "reference-to-video", **(extra or {})}
+            return self.edit(row, strict=False, wired=wired, modelOpts=opts, resolution=resolution)
+
+        for port in ("refvideo", "refvideo2", "video"):
+            self.unpriced(price(wired=port), port)
+        for key in ("reference_videos", "reference_video_urls", "referenceVideos"):
+            for value in (["x"], {"toString": "[]"}, 0, False, "more"):
+                self.unpriced(price({key: value}), (key, value))
+            for value in (None, [], " ", "[ ]"):
+                self.near(price({key: value}), 2.30, (key, value))
+        self.unpriced(price(resolution="1080p"))
+        self.near(price({"videoUrl": "https://example.invalid/stale.mp4"}), 2.30)
+
+    def test_input_plus_output_bills_measured_seconds_and_keeps_fractional_quotes_uncertain(self):
+        pricing = {"video_edit_billing": "input plus output seconds", "video_edit_per_second_by_resolution": {"720p": 0.22},
+                   "per_second_by_resolution": {"720p": 0.36, "1080p": 0.90}}
+        row = {"id": "m", "pricing": pricing, "supported_parameters": {"parameters": {
+            "duration": _select("5", "5", "10"), "resolution": _select("720p", "720p", "1080p")}}}
+
+        def price(seconds, strict=False, resolution="720p", **opts):
+            step = ("vedit", {"duration": "5", "resolution": resolution, "modelOpts": opts})
+            return line(step, "video", row, strict, ("vupload", {"duration": seconds}), "video")
+
+        self.near(price(10, strict=True), 3.30)
+        self.near(price(5.1), 2.222)
+        self.assertEqual(price(5.1)["basis"], "guess")
+        self.unpriced(price(5.1, strict=True))
+        self.unpriced(price(10, resolution="1080p"))
+        self.unpriced(price("5 seconds"))
+        for task in (False, 0, ["edit"]):
+            self.unpriced(price(10, task=task), task)
+        row["supported_parameters"]["parameters"]["duration"] = {"type": "number"}
+        self.unpriced(line(("vedit", {"duration": "5 seconds"}), "video", row, False, ("vupload", {"duration": 10}), "video"))
+        del pricing["video_edit_per_second_by_resolution"]
+        self.unpriced(price(10))
+
+    def test_a_measured_input_needs_a_known_source_for_strict_pricing(self):
+        row = {"id": "m", "supported_parameters": {"parameters": {}}, "pricing": {
+            "unit": "USD/input_video_second", "default_resolution": "source",
+            "per_second_by_resolution": {"source": 0.01}, "minimum_billable_duration": 3, "maximum_billable_duration": 120}}
+        step = ("vedit", {"duration": "25", "resolution": "720p", "inputVideoSeconds": 25})
+
+        def price(source, seconds, strict=True):
+            return line(step, "video", row, strict, (source, {"duration": seconds}), "video")
+
+        self.near(price("vupload", 9.1), 0.10)
+        self.unpriced(price("vupload", "9.1 seconds", strict=False))
+        self.near(price("particles", 9.1, strict=False), 0.10)
+        self.unpriced(price("particles", 9.1))
+
+    def test_an_edit_by_variant_uses_the_listed_default_and_only_its_own_rates(self):
+        row = {"id": "m", "supported_parameters": {"parameters": {
+            "variant": _select("turbo", "standard", "turbo"), "duration": _select("5", "5", "6"),
+            "resolution": _select("720p", "720p", "1080p")}}, "pricing": {
+            "billing": "rate x (source-video seconds + output seconds), rounded up; standard bills the source for at least 2 s",
+            "standard_per_second_by_resolution": {"720p": 0.075, "1080p": 0.1875},
+            "turbo_per_second_by_resolution": {"720p": 0.095}}}
+        self.near(self.edit(row, duration="30"), 0.95, "the run sends five seconds at the default turbo rate")
+        self.unpriced(self.edit(row, resolution="1080p", strict=False))
+        self.unpriced(self.edit(row, modelOpts={"variant": ["turbo"]}, strict=False))
+
     def test_the_clip_of_a_video_edit_is_billed_as_the_reference_it_is(self):
         parameters = {"duration": _select("5", "5"), "resolution": _select("720p", "720p")}
 

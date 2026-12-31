@@ -16,12 +16,14 @@ def numbers(*values):
     return struct.pack(">%dI" % len(values), *values)
 
 
-def track(kind, times, edit=None):
+def track(kind, times, edit=None, delay=None):
     """A track with these [count, ticks] pairs, at 1000 ticks a second. ``edit``: (length, start) in the same ticks."""
     edits = [box(b"edts", box(b"elst", numbers(0, 1, *edit, 0x10000)))] if edit else []
+    durations = box(b"stts", numbers(0, len(times), *(n for pair in times for n in pair)))
+    offsets = b"" if delay is None else box(b"ctts", numbers(0, 1, sum(count for count, _ in times), delay))
     return box(b"trak", *edits, box(
         b"mdia", box(b"mdhd", numbers(0, 0, 0, 1000, 0, 0)), box(b"hdlr", bytes(8), kind, bytes(12)),
-        box(b"minf", box(b"stbl", box(b"stts", numbers(0, len(times), *(n for pair in times for n in pair)))))))
+        box(b"minf", box(b"stbl", durations, offsets))))
 
 
 def film(*tracks):
@@ -47,6 +49,13 @@ class SoundLengthTest(unittest.TestCase):
         self.assertIsNone(stated_seconds(film()))
         for length in range(len(data)):
             self.assertIn(stated_seconds(data[:length]), (None, 4, 9))
+
+    def test_a_video_edit_already_accounts_for_the_delay_before_the_first_picture(self):
+        times = [(91, 100)]
+        self.assertEqual(stated_seconds(film(track(b"vide", times, (9100, 200), delay=200))), 9.1)
+        self.assertEqual(stated_seconds(film(track(b"vide", times, (7000, 200), delay=200))), 7)
+        self.assertEqual(stated_seconds(film(track(b"vide", times, (9100, 200)))), 8.9)
+        self.assertEqual(stated_seconds(film(track(b"soun", times, (9100, 200), delay=200)), only_sound=True), 8.9)
 
     def test_the_frames_of_a_bare_aac_are_counted_and_anything_between_them_is_no_guess(self):
         self.assertEqual(stated_seconds(aac(375)), 8)

@@ -53,7 +53,7 @@ from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_i
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .fields import is_blank, is_filled, json_text, round_half_up
-from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Link, Node, feeds_input
+from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_VIDEO_PORT_RE, Graph, Link, Node, feeds_input
 from .image_options import image_model_opts, option_cost, row_options
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
 from .lora import takes_lora
@@ -73,7 +73,8 @@ from .setting_ports import option_key
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
-from .video_price import guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd
+from .video_price import (guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd,
+                          video_source_job, video_source_usd)
 from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
                               video_sent_keys, with_shot_secs)
 
@@ -1016,6 +1017,8 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
             return None
         return (max(least, math.ceil(seconds)) if _gt(least, 0) else seconds) * rate
     dur = pick_dur(p, raw, f)
+    if f.get("sourceJob"):
+        return video_source_usd(p, f, dur, _dict(audio_ctx).get("sp"))
     frame_bill = _frame_limited_billing(p, f, dur)
     # A minimum only the pricing block gives (MiniMax H3 bills at least 5 s
     # without a LoRA) holds on every per-second path below; the LoRA path keeps
@@ -2284,6 +2287,19 @@ def _scored_clip(node, row, wiring):
 _NO_REFS_TEXT_RE = re.compile(r"{0}*(?:\[{0}*\])?{0}*".format(_WS))
 
 
+def _single_reference_clip(node, wiring, opts):
+    """Only the primary video has a measured duration. Extra wires or saved reference lists make the sum unknown."""
+    if wiring.ports(node, REF_VIDEO_PORT_RE) or sum(_to(link)[1] == "video" for link in wiring.into(node)) != 1:
+        return False
+    for key in REF_KEYS["refvideo"]:
+        value = opts.get(key)
+        if value is None or value == []:
+            continue
+        if not isinstance(value, str) or not _NO_REFS_TEXT_RE.fullmatch(value):
+            return False
+    return True
+
+
 def _has_authored_video_refs(options):
     o = _dict(options)
     for key in REF_KEYS["ref"]:
@@ -2712,8 +2728,18 @@ def _node_unit_usd(node, m, wiring):
         params_c, defaults_c = _param_ctx(m)
         audio_ctx = {"params": params_c, "defaults": defaults_c, "sp": sp}
         source = wiring.source(node, "video")
+        source_job = ntype == "vedit" and video_source_job(lp, run.job_opts)
         quote = dict(_input_video_price_fields(pg, _video_request_fields(m, f, ntype, sent), source, None),
-                     modelOpts=run.job_opts, clip=ntype == "vedit", **run.counts)
+                     modelOpts=run.job_opts, clip=ntype == "vedit", sourceJob=source_job, **run.counts)
+        if source_job:
+            if source_job == "with_video_reference" and not _single_reference_clip(node, wiring, run.job_opts):
+                return None
+            seconds, certain = length_of(wiring.before(node, "video"), wiring, _num)
+            if not _gt(seconds, 0) or not math.isfinite(seconds):
+                return None
+            if not certain:
+                _guess("the length of the source video is uncertain")
+            quote["inputVideoSeconds"] = seconds
         # An avatar lasts as long as its voice, a lip-sync model on a clip bills that too, and an edit that is
         # sent no length lasts as long as its clip.
         by_source = lp.get("unit") == "input_video_second"
@@ -2745,7 +2771,7 @@ def _node_unit_usd(node, m, wiring):
                 if not quote["lengthHint"]:
                     own_length = quote["duration"]
                 quote = dict(quote, duration=avatar_clamp_secs(model_id, secs, pg), lengthHint=False)
-        elif ntype == "vedit" and (by_source or is_unset(quote["duration"])):
+        elif ntype == "vedit" and not source_job and (by_source or is_unset(quote["duration"])):
             follows = "clip"
             input_seconds, known = _source_seconds(node, wiring, "video")
             if run.hears and not by_source:
@@ -2755,10 +2781,10 @@ def _node_unit_usd(node, m, wiring):
                 input_seconds = _jmax(input_seconds or 0, voice or 0) or None
             if input_seconds is not None and not by_source:
                 quote = dict(quote, duration=input_seconds)
-        if quote.get("lengthHint"):
+        if quote.get("lengthHint") and not source_job:
             _guess("the run does not send this length to the model, which bills its own or the input's length")
         # (A modelOpts duration is merged by _video_request_fields, under the same length rules.)
-        assumed = None if by_source else _assumed_clip_seconds(untracked(pg), quote, sp)
+        assumed = None if by_source or source_job else _assumed_clip_seconds(untracked(pg), quote, sp)
         if assumed is not None:
             quote = dict(quote, duration=assumed["seconds"])
         # Still images the request carries: Image→Video's start frame (wired or an input) and end frame.
@@ -2792,8 +2818,8 @@ def _node_unit_usd(node, m, wiring):
                         or _quietly(lambda: at(plain, dict(quote, duration=longer))) != u):
                     _guess("the catalog lists no duration parameter for this model, so the provider may bill its own length")
             said = [_dict(plain).get("notes"), _dict(plain).get("note"), m.get("description")]
-            if (not dubs and _bills_input_length(plain)) or (ntype == "vedit" and any(
-                    text is not None and _CLIP_BILLING_RE.search(js_string(text)) for text in said)):
+            if not source_job and ((not dubs and _bills_input_length(plain)) or (ntype == "vedit" and any(
+                    text is not None and _CLIP_BILLING_RE.search(js_string(text)) for text in said))):
                 guess_clip_length()
             # The quote table leaves such a charge out: a start image adds $0.01 to Grok Lite.
             if (model_id in VIDEO_QUOTE_PER_SECOND and (stills or any(run.counts.values()) or ntype in ("vedit", "lipsync"))
@@ -2824,7 +2850,8 @@ def _node_unit_usd(node, m, wiring):
             # estimate reads, so only plain output-second billing stays "catalog".
             edit_billing = _dict(plain).get("video_edit_billing")
             edit_billing = js_trim(js_string("" if edit_billing is None else edit_billing))
-            if ntype == "vedit" and edit_billing and not re.fullmatch(r"generated output seconds", edit_billing, re.I):
+            if (ntype == "vedit" and not source_job and edit_billing
+                    and not re.fullmatch(r"generated output seconds", edit_billing, re.I)):
                 _guess('the catalog bills a video edit as "%s"' % edit_billing)
         # The length matters where a long clip, or a length another modelOpts key
         # names (read every way it may be, _length_readings), bills differently or

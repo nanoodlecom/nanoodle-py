@@ -147,16 +147,20 @@ def _box(data, parent, *path):
     return parent
 
 
-def _track_seconds(data, track, clock):
+def _track_seconds(data, track, clock, video):
     """How long a track plays. Its edit list leaves out what the encoder put in front of the sound and behind it."""
     media = _box(data, track, b"mdia")
     head, _end = _box(data, media, b"mdhd")
-    times, end = _box(data, media, b"minf", b"stbl", b"stts")
+    table = _box(data, media, b"minf", b"stbl")
+    times, end = _box(data, table, b"stts")
     scale, = struct.unpack_from(">I", data, head + (20 if data[head] == 1 else 12))
     count = min(struct.unpack_from(">I", data, times + 4)[0], max(0, end - times - 8) // 8)
     ticks = sum(samples * length for samples, length in struct.iter_unpack(
         ">II", memoryview(data)[times + 8:times + 8 + count * 8]))
     first, last, _odd = mp4cat.played_part(data, _box(data, track, b"edts", b"elst"), clock, scale)
+    # For reordered frames the edit already accounts for the delay before the first picture.
+    if video and first > 0 and last is not None and _box(data, table, b"ctts"):
+        return min(ticks, last - first) / scale
     return ((ticks if last is None else min(ticks, last)) - first) / scale
 
 
@@ -170,9 +174,10 @@ def _mp4_seconds(data, only_sound):
     clock = _box(data, movie, b"mvhd")
     for kind, _start, body, end in mp4cat.walk(data, *movie):
         handler = _box(data, (body, end), b"mdia", b"hdlr") if kind == b"trak" else None
-        if not handler or (only_sound and data[handler[0] + 8:handler[0] + 12] != b"soun"):
+        media = handler and data[handler[0] + 8:handler[0] + 12]
+        if not media or (only_sound and media != b"soun"):
             continue
-        longest = max(longest, _track_seconds(data, (body, end), clock))
+        longest = max(longest, _track_seconds(data, (body, end), clock, media == b"vide"))
         if only_sound:
             break
     return longest or None
