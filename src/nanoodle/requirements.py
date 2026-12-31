@@ -374,8 +374,10 @@ def _check_humanoid(node, wired):
                     not isinstance(value, str) or re.search(r"\b(?:data:[^\s,]*,|blob:)|^\s*data:", value, re.I)):
                 raise NanoodleError("Use text for Skeleton’s model and fitting notes.", code="invalid-setting")
     if node.type == "moveset":
-        take = number_of(node.fields.get("take"))
-        if "take" not in wired and take is not None and int(take) != take:
+        saved = node.fields.get("take")
+        take = number_of(saved)
+        if ("take" not in wired and not is_blank(saved)
+                and (take is None or not 0 <= take <= 8 or int(take) != take)):
             raise NanoodleError("Choose take 1 to 8 or use 0 for all takes.", code="invalid-setting")
         selection = node.fields.get("moves")
         if "moves" not in wired and not is_blank(selection):
