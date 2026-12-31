@@ -154,7 +154,7 @@ class _Host(object):
         if networks:
             self.job["networks"] = networks
         if node.type == "lipsync3d":
-            self.job.update({f: node.fields.get(f) for f in ("take", "strength", "expression", "blink", "dialogue", "cues")})
+            self.job.update({f: node.fields.get(f) for f in ("mode", "take", "strength", "expression", "blink", "dialogue", "cues")})
         if node.type == "animated":
             self.job.update({field: node.fields.get(field) for field in ("clip", "duration", "loop")})
         if node.type in ART_STEPS:

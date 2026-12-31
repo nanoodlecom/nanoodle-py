@@ -86,7 +86,7 @@ _MEDIA = {
     "videosound": (("video", NO_CLIP),),
     "render3d": (("model", "Render 3D needs a model input"),),
     "facerig": (("mesh", "Connect a GLB model to Face Rig."),),
-    "lipsync3d": (("mesh", "Connect a face rig to Lip Sync 3D."), ("audio", "Connect a voice to Lip Sync 3D.")),
+    "lipsync3d": (("mesh", "Connect a face rig to Lip Sync 3D."),),
     "animated": (("mesh", "Connect a GLB model to Animated."),),
     "slice-3d": (("model", "Wire model into slice-3d."),),
     "sprite-stack-render": (("sheet", "Wire sheet into sprite-stack-render."),),
@@ -546,7 +546,7 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
             refuse("the image to repaint is too large to inline (~4 MB send limit) — use a smaller image")
 
 
-def _check_face(node, wired):
+def _check_face(node, wired, ports, taken, sources):
     def text(key):
         value = node.fields.get(key)
         return "" if key in wired or value is None else js_trim(js_string(value))
@@ -558,6 +558,9 @@ def _check_face(node, wired):
         if any(re.search(r"data:[^:,\s]*,|blob:", text(k), re.I) for k in ("prompt", "model")):
             raise NanoodleError("Face Rig takes text here. Connect the GLB to the mesh input.", code="invalid-input")
         return
+    mode = text("mode") or "recording"
+    if mode not in ("recording", "game"):
+        bad("Choose Recording or Game dialogue in Lip Sync 3D.")
     take, strength = number_of(text("take") or "1"), number_of(text("strength") or "1")
     if take not in range(1, 9):
         bad("Pick a gesture take from 1 to 8.")
@@ -568,6 +571,15 @@ def _check_face(node, wired):
         bad("Use neutral, happy, worried, surprised or focused.")
     if text("blink").lower() not in ("", "true", "false", "yes", "no", "on", "off", "1", "0"):
         bad("Set Blink to true or false.")
+    if "mode" in wired:
+        return
+    if mode == "game":
+        if (any(p in ports or sources(p) for p in ("audio", "dialogue", "cues"))
+                or "audio" in taken or "cues" in taken):
+            bad("Game dialogue takes only a fitted face. Connect Voice Network to Game for speech or choose Recording here.")
+        return
+    if "mesh" in ports and "audio" not in ports:
+        raise NanoodleError("Connect a voice to Lip Sync 3D or choose Game dialogue.", code="missing-input")
     dialogue = "" if text("cues") else text("dialogue")
     if dialogue and (len(dialogue.encode("utf-16-le", "surrogatepass")) > 4000 or
                      not re.search("[a-zA-Z]", dialogue) or re.search("[0-9]", dialogue)):
@@ -631,7 +643,7 @@ def _check_animation(fields, wired):
 
 def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(), lists=None, picture=None,
                text_wired=False, spoken="", link=lambda port: None, meshes=lambda port: (), sources=lambda port: (),
-               sure_motion_port=lambda port: True):
+               sure_motion_port=lambda port: True, taken=()):
     """Raise the first reason ``node`` cannot run.
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
@@ -643,6 +655,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     port bring a "file", a "drawn" picture, an "http" or an "https" link? None when that is not known (link_only.py).
     ``meshes(port)``: the kinds of 3D file that input steps bring to a port, "" where nobody knows.
     ``sources(port)``: all wired sources in preflight, the ones that supplied a value during the run.
+    ``taken``: the output ports that have consumers.
     ``sure_motion_port(port)``: whether the end picture or the writers of a motion setting are certain.
     """
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
@@ -651,8 +664,10 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     if node.type in GAME_NETWORKS:
         network_recipe(node, wired_fields)
         return
+    if node.type == "game" and not is_blank(node.fields.get("voice")):
+        raise NanoodleError("Connect Voice Network to Network on Game.", code="invalid-setting")
     if node.type in ("facerig", "lipsync3d"):
-        _check_face(node, wired_fields)
+        _check_face(node, wired_fields, ports, taken, sources)
     if node.type == "animated":
         _check_animation(node.fields, wired_fields)
     if node.type == "motiondirector":

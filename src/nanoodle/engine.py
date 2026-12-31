@@ -1291,9 +1291,10 @@ class Engine(object):
         if fn is None:
             raise NanoodleError("node type %r cannot be executed" % node.type, code="unknown-node-type")
         filled = [port for port, value in inp.items() if value]
+        taken = {link.from_port for link, _step in self.takers(node.id)}
         check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
                    lists={port: len(value) for port, value in inp.items() if isinstance(value, list)},
-                   text_wired=any(link.from_port == "text" for link, _step in self.takers(node.id)),
+                   text_wired="text" in taken, taken=taken,
                    link=lambda port: link_kind(inp.get(port)), meshes=partial(self.held_meshes, node.id),
                    sources=partial(self.sources, node.id))
 

@@ -63,7 +63,7 @@ _TEXT_KINDS = ("text", "textarea", "model")
 _READERS = {"number": (number_of, "a number"), "color": (color_of, "a color such as #efe6d2")}
 # Text arrives here, at every port called "text" and where a video step takes a list as JSON; every
 # other input port takes media. A document is always the file itself.
-_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode"), "llm": ("document",), "game": NETWORK_PORTS}
+_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode"), "llm": ("document",), "game": tuple(NETWORK_PORTS)}
 
 
 def _json_of(kind):
