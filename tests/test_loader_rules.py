@@ -139,6 +139,21 @@ class InterfaceTest(unittest.TestCase):
                 setting_value(spec, value, "warm")
             self.assertEqual(ctx.exception.code, "invalid-setting")
 
+    def test_only_a_saved_scalar_can_be_repeated_as_a_setting_override(self):
+        wf = Workflow.from_dict({"nodes": [{"id": "c", "type": "collisionnet"}, {"id": "v", "type": "overlayvideo"}]})
+        settings = {spec.key: spec for spec in wf.settings}
+        for key, stored, text in [
+            ("c.style", ["invalid"], "invalid"), ("c.style", {}, "[object Object]"),
+            ("c.strength", [101], "101"), ("v.fitInside", ["maybe"], "maybe"),
+        ]:
+            with self.subTest(key=key, stored=stored):
+                with self.assertRaises(NanoodleError) as ctx:
+                    setting_value(settings[key], text, stored)
+                self.assertEqual(ctx.exception.code, "invalid-setting")
+                self.assertEqual(setting_value(settings[key], text, text), text)
+        self.assertEqual(setting_value(settings["c.strength"], "42", {"toString": "3"}), "42")
+        self.assertEqual(setting_value(settings["v.fitInside"], False, False), "false")
+
     def test_motion_overrides_are_normalized_even_when_they_repeat_a_saved_value(self):
         fields = {"color": "FFFFFF", "backdrop": " SEA "}
         wf = Workflow.from_dict({"nodes": [{"id": "n", "type": "animate2d", "fields": fields}]})
