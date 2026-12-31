@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.3 (2026-12-31)
+
+### Fixed
+- When Ctrl-C or SIGTERM stops FFmpeg before Python handles the signal, the run and the interrupted step now both report `cancelled`.
+
 ## 0.23.2 (2026-12-31)
 
 ### Fixed
