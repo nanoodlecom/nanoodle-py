@@ -167,7 +167,7 @@ SETTING_SPECS = {
     "draw2d": _CRAFT,
     "skeleton": [_CRAFT[0]],
     "moveset": [("moves", "Clips", "select", "All", MOTION_NAMES, _OPEN),
-                ("take", "Take", "number", "1", None, {"min": 0, "max": 8}),
+                ("take", "Take", "select", "1", list("123456780")),
                 ("speed", "Playback speed", "number", "1", None, {"min": 0.25, "max": 3})],
     "build3d": _CRAFT,
     "facerig": [_CRAFT[0], _CRAFT[2]],
