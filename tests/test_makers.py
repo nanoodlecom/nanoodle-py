@@ -417,7 +417,47 @@ def streamed(text, thought="", size=50, tail=b"data: [DONE]\n\n"):
     return HttpResponse(200, {"content-type": "text/event-stream"}, b": hold on\n\n" + b"".join(body) + tail)
 
 
+class SkeletonTest(unittest.TestCase):
+    def test_skeleton_text_uses_editor_word_and_space_boundaries(self):
+        # Check preflight without a mesh. Ordinary notes reach the missing mesh check.
+        invalid = ("invalid-setting", "Use text for Skeleton’s model and fitting notes. (node x)")
+        missing = ("missing-input", "Connect a standing character GLB to Skeleton. (node x)")
+        for kind, field in [("localskeleton", "prompt"), ("skeleton", "prompt"), ("skeleton", "model")]:
+            for text, expected in [
+                ("肩部data:image/png;base64,AAAA", invalid),
+                ("caféBLOB:local", invalid),
+                ("note data:text\u0085,example", invalid),
+                ("note data:text\ufeff,example", missing),
+                ("Keep metadata:hips, shoulders", missing),
+            ]:
+                with self.subTest(kind=kind, field=field, text=text):
+                    asked = []
+                    wf = Workflow.from_dict(graph(kind, **{field: text}), api_key="test-key",
+                                            http=lambda *a, **_k: asked.append(a))
+                    with self.assertRaises(NanoodleError) as caught:
+                        wf.run()
+                    self.assertEqual((caught.exception.code, str(caught.exception)), expected)
+                    self.assertEqual((caught.exception.node_id, asked), ("x", []))
+
+
 class MovesetTest(unittest.TestCase):
+    def test_moveset_checks_the_effective_speed_before_the_mesh(self):
+        invalid = ("invalid-setting", "Choose a Moveset speed from 0.25 to 3. (node x)")
+        missing = ("missing-input", "Connect the model from Skeleton to Moveset. (node x)")
+        for speed, wired, expected in [
+            ("0.24", None, invalid), (4, None, invalid),
+            (0.25, None, missing), ("3", None, missing), (None, None, missing),
+            (" ", None, missing), (4, "1", missing), (1, "0", invalid),
+        ]:
+            with self.subTest(speed=speed, wired=wired):
+                data = graph("moveset", speed=speed)
+                if wired is not None:
+                    data["nodes"].append({"id": "rate", "type": "text", "fields": {"text": wired}})
+                    data["links"].append({"from": {"node": "rate", "port": "text"}, "to": {"node": "x", "port": "speed"}})
+                with self.assertRaises(NanoodleError) as caught:
+                    Workflow.from_dict(data).run()
+                self.assertEqual((caught.exception.code, str(caught.exception)), expected)
+
     def test_an_invalid_take_stops_before_the_skeleton_request(self):
         mesh = Path(__file__).parents[1] / "conformance" / "cases" / "media" / "fixtures" / "standing.glb"
         for take in ("-1", 9, 1.5, "bad", False, []):

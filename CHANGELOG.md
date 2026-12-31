@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.1 (2026-12-31)
+
+### Fixed
+- Skeleton and Local Skeleton now reject inline media in fitting notes even when the address touches non-ASCII text. Their word and whitespace checks match the editor.
+- Check fitting notes and clip selections before asking for a missing mesh.
+- Moveset checks the playback speed before asking for a missing mesh. A connected value takes precedence over the saved speed.
+
 ## 0.22.0 (2026-12-31)
 
 ### Added
