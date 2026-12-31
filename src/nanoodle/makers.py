@@ -24,7 +24,7 @@ from .chromium import browser_folder, on_own_thread
 from .engine import NodeCancelled
 from .errors import NanoodleError
 from .fields import is_blank, number_of, strict_json
-from .graph import ART_GENERATORS, ART_STEPS, NODE_TYPES
+from .graph import ART_GENERATORS, ART_STEPS, NETWORK_PORTS, NODE_TYPES
 from .iodef import SETTING_SPECS
 from .inline_images import fit_picture, model_pictures, tell_fitted
 from .local_media import browser_in_use, video_stills
@@ -140,7 +140,9 @@ class _Host(object):
     def __init__(self, engine, node, inp, on_cost):
         self.engine, self.node, self.on_cost = engine, node, on_cost
         # A port can bring several pictures.
-        self.files = {port: port_media(value) for port, value in inp.items() if value}
+        # Network recipes stay as text, outside the ports a page can ask us to fetch.
+        networks = {port: inp[port] for port in NETWORK_PORTS if node.type == "game" and inp.get(port)}
+        self.files = {port: port_media(value) for port, value in inp.items() if value and port not in networks}
         saved = node.fields.get("game")
         # The game to change is wired in, or kept in the step: as a data URL, or as the text of a saved page.
         if node.type == "game" and "game" not in self.files and not is_blank(saved):
@@ -149,6 +151,8 @@ class _Host(object):
         self.job = {"type": node.type, "model": model, "prompt": js_trim(text_field(node, "prompt")), "rounds": rounds,
                     "effort": node.fields.get("reasoningEffort"), "sees": chat_model_can(engine.catalog, model, "vision"),
                     "ports": list(self.files)}
+        if networks:
+            self.job["networks"] = networks
         if node.type == "lipsync3d":
             self.job.update({f: node.fields.get(f) for f in ("take", "strength", "expression", "blink", "dialogue", "cues")})
         if node.type == "animated":

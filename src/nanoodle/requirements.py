@@ -20,8 +20,9 @@ from .documents import check_document, check_known_request
 from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of, strict_json
-from .graph import (ART_STEPS, CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, CHAT_MAKERS, MOTION_FILMS, NODE_TYPES, SOUND_PORT_RE,
-                    VID_PORT_RE, optional_node)
+from .game_networks import network_recipe
+from .graph import (ART_STEPS, CLIP_PORT_RE, EDIT_IMG_RE, GAME_NETWORKS, IMG_PORT_RE, CHAT_MAKERS, MOTION_FILMS,
+                    NODE_TYPES, SOUND_PORT_RE, VID_PORT_RE, optional_node)
 from .image_options import image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
 from .iodef import MOTION_NAMES, MOTION_PACKS
@@ -647,6 +648,9 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     lists, media = lists or {}, media or {}
     _check_humanoid(node, wired_fields)
+    if node.type in GAME_NETWORKS:
+        network_recipe(node, wired_fields)
+        return
     if node.type in ("facerig", "lipsync3d"):
         _check_face(node, wired_fields)
     if node.type == "animated":

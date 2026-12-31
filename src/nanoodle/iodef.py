@@ -154,6 +154,12 @@ def _transition_settings(hold, seed):
             ("plan", "Motion plan", "textarea", None, None)]
 
 
+def _network_settings(styles):
+    return [("style", "Style", "select", styles[0], styles),
+            ("strength", "Strength (%)", "number", "70", None, _PERCENT),
+            _ART_SEED]
+
+
 SETTING_SPECS = {
     "llm": [("model", "Model", "model", None, None),
             ("temperature", "Temperature", "number", "0.8", None),
@@ -161,6 +167,9 @@ SETTING_SPECS = {
             ("format", "Output format", "select", "Text", ["Text", "JSON"]),
             ("reasoningEffort", "Reasoning effort", "select", "default", _EFFORTS, _OPEN),
             ("showThinking", "Show thinking", "boolean", None, None)],
+    "collisionnet": _network_settings(["rubber", "stone", "gel"]),
+    "effectsnet": _network_settings(["sparks", "dust", "bloom"]),
+    "steeringnet": _network_settings(["seek", "orbit", "evade"]),
     "game": [("model", "Model", "model", None, None),
              ("rounds", "Repairs at most", "number", "3", None),
              ("reasoningEffort", "Reasoning effort", "select", "default", _EFFORTS, _OPEN)],
