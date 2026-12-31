@@ -4,6 +4,7 @@
 
 ### Fixed
 - Seedance 2.6 estimates use the source clip’s length for extensions, edits and motion control. Extensions also bill the new segment. A missing source length or rate leaves the step unpriced.
+- MP4 durations account for reordered video frames, avoiding an undercount when a clip crosses a billing boundary.
 
 ## 0.23.1 (2026-12-31)
 
