@@ -1,6 +1,7 @@
 """How the local steps use other programs: which are needed, which encoder, when they stop, what they leave."""
 
 import io
+import json
 import os
 import shutil
 import signal
@@ -16,10 +17,12 @@ from PIL import Image
 
 from tests import fixture
 from tests._util import tripwire_http
+from tests.test_cli import run_cli
 
 from nanoodle import MediaRef, NanoodleError, RunError, Workflow
 from nanoodle import local_media
 from nanoodle.media import make_data_url, media_from_file
+from nanoodle.scheduler import GraphRun
 
 HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
@@ -269,6 +272,39 @@ class StopTest(FakeFfmpeg):
         timer.start()
         self.addCleanup(timer.cancel)
         self.stopped("cancelled", self.step(), cancel=cancel)
+
+    def test_signal_handled_after_ffmpeg_has_already_stopped(self):
+        # A group signal can reach the program before Python runs the handler on the main thread.
+        self.program("ffprobe", "exit 1")
+        path = os.path.join(self.folder, "graph.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(GRAPH % media("clipA.mp4"))
+        wait = GraphRun._wait
+
+        def after_exit(run, _seconds):
+            item = wait(run, 5)
+            if item and item[0] == "x" and signum:
+                signal.raise_signal(signum)
+            return item
+
+        for script, signum, code in (("kill -INT $$", signal.SIGINT, "cancelled"),
+                                    ("kill -TERM $$", signal.SIGTERM, "cancelled"),
+                                    ("exit 255", signal.SIGINT, "cancelled"),
+                                    ("exit 255", signal.SIGTERM, "cancelled"),
+                                    ("kill -TERM $$", None, "media-failed"),
+                                    ("exit 255", None, "media-failed"),
+                                    ("exit 2", None, "media-failed"),
+                                    ("exit 2", signal.SIGINT, "media-failed")):
+            with self.subTest(script=script, signum=signum), mock.patch.object(GraphRun, "_wait", after_exit):
+                self.program("ffmpeg", script)
+                status, out, err = run_cli(["run", path, "--json", "--out", os.path.join(self.folder, "out")])
+                self.assertEqual(status, 130 if signum else 1, err)
+                report = json.loads(out)
+                self.assertEqual(report["runError"]["code"], code)
+                self.assertEqual([(e["nodeId"], e["code"]) for e in report["errors"]], [("x", code)])
+                self.assertEqual(report["nodes"]["v"]["status"], "done")
+                self.assertEqual(report["costUsd"], 0)
+                self.assertEqual(os.listdir(self.temp), [])
 
     def test_sigterm_ends_the_command_like_ctrl_c(self):
         path = os.path.join(self.folder, "graph.json")
