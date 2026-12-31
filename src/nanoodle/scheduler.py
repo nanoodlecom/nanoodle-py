@@ -19,7 +19,7 @@ from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
 from .errors import NanoodleError, RunError
 from .fields import is_blank, wired_text
-from .graph import (MAKER_TYPES, NODE_TYPES, Node, display_name, ensure_wired_frames, is_field_wire, picture_number,
+from .graph import (CHAT_MAKERS, NODE_TYPES, Node, display_name, ensure_wired_frames, is_field_wire, picture_number,
                     sources_of)
 from .input_wires import competing_input_issues
 from .inputs import stored_field, takes_text, wired_field
@@ -363,7 +363,7 @@ class GraphRun(object):
         """Fail a step whose worker is still busy; what it returns later is discarded."""
         step = self.in_flight.pop(nid)
         self.abandoned = True
-        if (step.node.type in MAKER_TYPES or not NODE_TYPES[step.node.type].get("network")
+        if (step.node.type in CHAT_MAKERS or not NODE_TYPES[step.node.type].get("network")
                 or nid in self.engine.steps_in_parts):
             self.stopping.append(step.future)
         # A deposit the wallet already sent must stay traceable. The worker that sent

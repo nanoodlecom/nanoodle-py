@@ -20,10 +20,12 @@ from .documents import check_document, check_known_request
 from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
 from .fields import choice_options, is_blank, number_of, strict_json
-from .graph import (ART_STEPS, CLIP_PORT_RE, EDIT_IMG_RE, IMG_PORT_RE, MAKER_TYPES, MOTION_FILMS, NODE_TYPES, SOUND_PORT_RE,
-                    VID_PORT_RE, optional_node)
+from .game_networks import network_recipe
+from .graph import (ART_STEPS, CLIP_PORT_RE, EDIT_IMG_RE, GAME_NETWORKS, IMG_PORT_RE, CHAT_MAKERS, MOTION_FILMS,
+                    NODE_TYPES, SOUND_PORT_RE, VID_PORT_RE, optional_node)
 from .image_options import image_model_opts
 from .inline_images import INLINE_IMAGE_BUDGET, inline_length, smallest_length
+from .iodef import MOTION_NAMES, MOTION_PACKS
 from .iodef import SETTING_SPECS
 from .link_only import check_links, check_video_links, text_kind
 from .linked_sound import NO_CLIP, NO_SONG
@@ -48,7 +50,7 @@ from .speech_parts import check_speech_texts, texts_to_speak
 from .split_text import check_names, split_text
 from .steps import as_dict, model_of, port_number
 from .transcript import output_of, transcript_fields, transcript_source
-from .unset import js_string, js_trim
+from .unset import _JS_SPACE, js_string, js_trim
 from .video_jobs import needs_video_list
 from .video_reference import (VIDEO_STEPS, check_quote, check_video_ports, check_video_wires, shots_for_prompt,
                               video_entry)
@@ -60,6 +62,9 @@ MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
 
 # type -> ((port, the runner's message when it is empty), ...)
 _MEDIA = {
+    "localskeleton": (("mesh", "Connect a standing character GLB to Skeleton."),),
+    "skeleton": (("mesh", "Connect a standing character GLB to Skeleton."),),
+    "moveset": (("mesh", "Connect the model from Skeleton to Moveset."),),
     "vision": (("image", "no image input"),),
     "ivideo": (("image", "no image input"),),
     "resize": (("image", "no image input"),),
@@ -347,6 +352,8 @@ def _check_limits(node, wired_fields):
         value = number_of(node.fields.get(field))
         if value is not None and not (low is None or low <= value) or (
                 value is not None and high is not None and value > high):
+            if node.type == "moveset" and field == "speed":
+                raise NanoodleError(f"Choose a Moveset speed from {low} to {high}.", code="invalid-setting")
             raise NanoodleError("%s must be %s — got %s" % (
                 field, "at least %s" % low if high is None else "between %s and %s" % (low, high), value),
                 code="invalid-setting")
@@ -362,6 +369,42 @@ def _check_lyrics(node, wired_fields, extra):
                             "%s needs Lyrics — fill the Lyrics field of this step" % model, code="missing-input")
 
 
+# The editor uses ASCII word boundaries but JavaScript whitespace inside a data URL.
+_FIT_ADDRESS = re.compile(rf"\b(?:data:[^{_JS_SPACE},]*,|blob:)|^[{_JS_SPACE}]*data:", re.I | re.ASCII)
+
+
+def _check_humanoid(node, wired):
+    if node.type in ("skeleton", "localskeleton"):
+        for key in ("model", "prompt"):
+            value = node.fields.get(key)
+            if key not in wired and value is not None and (
+                    not isinstance(value, str) or _FIT_ADDRESS.search(value)):
+                raise NanoodleError("Use text for Skeleton’s model and fitting notes.", code="invalid-setting")
+    if node.type == "moveset":
+        saved = node.fields.get("take")
+        take = number_of(saved)
+        if ("take" not in wired and not is_blank(saved)
+                and (take is None or not 0 <= take <= 8 or int(take) != take)):
+            raise NanoodleError("Choose take 1 to 8 or use 0 for all takes.", code="invalid-setting")
+        selection = node.fields.get("moves")
+        if "moves" not in wired and not is_blank(selection):
+            names = {name.lower(): name for name in MOTION_NAMES}
+            choices = {}
+            for part in selection.split(",") if isinstance(selection, str) else [""]:
+                label, at, pin = js_trim(part).lower().partition("@")
+                name = names.get(label)
+                if name is None:
+                    raise NanoodleError("Select a Moveset pack or use comma-separated clip names.", code="invalid-setting")
+                if at:
+                    if name in MOTION_PACKS or len(pin) != 1 or pin not in "12345678":
+                        raise NanoodleError("Choose a take for a single clip, such as Walk@3.", code="invalid-setting")
+                    if "take" not in wired and take == 0:
+                        raise NanoodleError("Use a default take from 1 to 8 when choosing individual takes.", code="invalid-setting")
+                    if choices.setdefault(name, pin) != pin:
+                        raise NanoodleError(f"Choose just one take for {name}.", code="invalid-setting")
+        _check_limits(node, wired)  # Check speed before a missing mesh, like the other Moveset options.
+
+
 def _check_settings(node, wired_fields, catalog):
     """Refuse stored settings that no step can work with, by reading them as the step will."""
     if node.type == "vlettering":
@@ -370,7 +413,8 @@ def _check_settings(node, wired_fields, catalog):
             check_film_words(node.fields.get("text"))
         if "finish" not in wired_fields:
             check_finish(node.fields.get("finish"))
-    _check_limits(node, wired_fields)
+    if node.type != "moveset":
+        _check_limits(node, wired_fields)
     fields, check = _LOCAL_CHECKS.get(node.type, ((), None))
     if check and not wired_fields & fields:
         check(node.fields)
@@ -446,7 +490,7 @@ def _check_model_input(node, ports, images, catalog):
     if node.type == "decide":
         check_decide_images(images, decide_limits(catalog, model))
         return
-    if node.type in MAKER_TYPES:
+    if node.type in CHAT_MAKERS:
         images = sum(1 for port in ports if EDIT_IMG_RE.match(port))
     elif node.type != "llm":
         images = int(node.type == "vision")
@@ -603,6 +647,10 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     """
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     lists, media = lists or {}, media or {}
+    _check_humanoid(node, wired_fields)
+    if node.type in GAME_NETWORKS:
+        network_recipe(node, wired_fields)
+        return
     if node.type in ("facerig", "lipsync3d"):
         _check_face(node, wired_fields)
     if node.type == "animated":
@@ -701,6 +749,7 @@ _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("
           "transitionvideo": ("ffmpeg", "ffprobe", H264),
           "overlayvideo": ("ffmpeg", "ffprobe", H264), "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,),
           **dict.fromkeys(MOTION_FILMS, (CHROMIUM, "ffmpeg", H264)),
+          "skeleton": (SANDBOX,), "localskeleton": (SANDBOX,), "moveset": (SANDBOX,),
           "draw2d": (SANDBOX,), "build3d": (SANDBOX,), "animated": (SANDBOX,),
           "facerig": (SANDBOX,), "lipsync3d": (SANDBOX,), **dict.fromkeys(ART_STEPS, (SANDBOX,))}
 # type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.

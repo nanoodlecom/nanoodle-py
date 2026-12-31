@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from nanoodle import NanoodleError, Workflow
 from nanoodle.engine import Engine
+from nanoodle.graph import NETWORK_PORTS
 from nanoodle.media import make_data_url, parse_data_url, sound_format
 from nanoodle.transport import HttpResponse
 from nanoodle.web_address import web_address
@@ -241,7 +242,7 @@ class EndpointTest(unittest.TestCase):
         files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
         block = Path(__file__).parents[1] / "conformance/cases/media/fixtures/jaw.glb"
         model = make_data_url(block.read_bytes(), "model/gltf-binary")
-        texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list")
+        texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list", *NETWORK_PORTS)
         fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
         catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}],
                    "audio": [{"id": "m", "supported_parameters": {"image_url": {}, "video_url": {}}}]}
@@ -272,9 +273,11 @@ class EndpointTest(unittest.TestCase):
                         self.assertEqual(run.opened, [])
                     codes.append(run.code)
                 with self.subTest(step=ntype, port=port):
-                    # A custom endpoint has no 3D output. A required mesh input refuses that wire before reading a file.
-                    code = "invalid-target-port" if ntype in ("animated", "facerig", "lipsync3d") and port == "mesh" else "download"
-                    self.assertIn(code, codes)
+                    # A character port rejects an endpoint wire before any download.
+                    if (ntype in ("animated", "facerig", "lipsync3d") and port == "mesh") or ntype in ("skeleton", "localskeleton", "moveset"):
+                        self.assertEqual(codes, ["invalid-target-port", "invalid-target-port"])
+                    else:
+                        self.assertIn("download", codes)
 
     def test_a_sound_that_goes_into_a_chat_is_not_opened_for_an_endpoint(self):
         nodes = [endpoint("a", mode="audio"), endpoint("b", mode="chat")]

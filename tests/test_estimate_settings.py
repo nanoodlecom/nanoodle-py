@@ -151,6 +151,16 @@ class EstimateSettingsTest(unittest.TestCase):
         self.near(avatar(None, strict=False, source=speech), 0.3)
         self.unpriced(avatar(None, source=speech))
 
+    def test_a_source_formula_uses_javascript_whitespace_and_a_text_job_name(self):
+        edit = {"billing": "max(4,\ufeffceil(source))", "per_second_by_resolution": {"720p": 0.19}}
+        row = {"id": "m", "pricing": {"video_edit": edit}, "supported_parameters": {"parameters": {
+            "duration": _select("10", "10"), "resolution": _select("720p", "720p")}}}
+        self.near(self.edit(row), 0.95, "five seconds of source despite ten requested")
+        for opts in ({"mode": ["video-edit"]}, {"task": ["edit"]}):
+            self.assertEqual(self.edit(row, strict=False, modelOpts=opts)["basis"], "guess", opts)
+        edit["billing"] = "max(4,\x85ceil(source))"
+        self.unpriced(self.edit(row), "U+0085 is not whitespace in a JavaScript formula")
+
     def test_the_clip_of_a_video_edit_is_billed_as_the_reference_it_is(self):
         parameters = {"duration": _select("5", "5"), "resolution": _select("720p", "720p")}
 

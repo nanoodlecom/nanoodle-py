@@ -197,7 +197,12 @@ def mask_on_black(image):
 
 # ---- resize ---------------------------------------------------------------------
 
-def resize_plan(sw, sh, mode, tw, th):
+def _focus(value):
+    position = number_of(value)
+    return 0.5 if position is None else max(0, min(100, position)) / 100
+
+
+def resize_plan(sw, sh, mode, tw, th, focus_x=None, focus_y=None):
     """Canvas (cw, ch) and where the picture is drawn on it. ``tw``/``th`` of 0 are not set."""
     if not (tw > 0) and not (th > 0):
         return None
@@ -211,7 +216,7 @@ def resize_plan(sw, sh, mode, tw, th):
         return {"cw": bw, "ch": bh, "dx": 0, "dy": 0, "dw": bw, "dh": bh}
     scale = max(bw / sw, bh / sh)
     dw, dh = sw * scale, sh * scale
-    return {"cw": bw, "ch": bh, "dx": (bw - dw) / 2, "dy": (bh - dh) / 2, "dw": dw, "dh": dh}
+    return {"cw": bw, "ch": bh, "dx": (bw - dw) * _focus(focus_x), "dy": (bh - dh) * _focus(focus_y), "dw": dw, "dh": dh}
 
 
 def _check_size(width, height):
@@ -229,7 +234,8 @@ def resize_target(width, height):
     return size
 
 
-def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None, deadline=None):
+def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None, deadline=None, *,
+                      focus_x=None, focus_y=None):
     """A PNG stays a PNG. Anything else becomes a JPEG, or a PNG when some of it is see-through. Whether the
     result fits into a request is up to the step that sends it."""
     from PIL import Image
@@ -238,7 +244,7 @@ def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None
     data = media_bytes(url, fetcher)
 
     def plan_for(width, height):
-        plan = resize_plan(width, height, mode or "fit", *target)
+        plan = resize_plan(width, height, mode or "fit", *target, focus_x, focus_y)
         _check_size(plan["cw"], plan["ch"])
         return plan
 
@@ -254,7 +260,7 @@ def resize_crop_image(url, mode, tw, th, fetcher=None, cancel_check=lambda: None
         return _png_url(draw(image, size, plan["dx"], plan["dy"], plan["dw"], plan["dh"]).convert("RGBA"))
     # A photo keeps more detail when every one of its pixels counts.
     shown_w, shown_h = image.width * plan["cw"] / plan["dw"], image.height * plan["ch"] / plan["dh"]
-    left, top = (image.width - shown_w) / 2, (image.height - shown_h) / 2
+    left, top = -plan["dx"] * image.width / plan["dw"], -plan["dy"] * image.height / plan["dh"]
     box = (max(0, left), max(0, top), min(image.width, left + shown_w), min(image.height, top + shown_h))
     made = image.convert("RGB" if image.mode == "L" else image.mode).resize(size, Image.Resampling.BICUBIC, box=box)
     return _png_url(made) if made.mode == "RGBA" and made.getextrema()[3][0] < 255 else _jpeg_url(made.convert("RGB"))
@@ -312,18 +318,29 @@ def _background(value):
     return (*bytes.fromhex(colour[1]), 255) if colour else (0, 0, 0, 0)
 
 
-def _layered(urls, background, place, fetcher, **limits):
+def _layered(urls, background, place, fetcher, slots, fields, **limits):
     """All pictures on the first one, which gives the size. One after the other is drawn and let go."""
     from PIL import Image
+
+    def value(key, fallback):
+        number = number_of(fields.get(key))
+        return fallback if number is None else number
+
+    axes = ("scale", "x", "y")
+    defaults = [value(key, fallback) for key, fallback in zip(axes, (*place, 50, 50, 50))]
+    # The first picture stays at the back. Equal ranks retain port and list order.
+    entries = list(zip(slots, urls))
+    entries[1:] = sorted(entries[1:], key=lambda item: value("z" + str(item[0]), item[0] - 1))
     canvas = None
-    for url in urls:
+    for slot, url in entries:
         limits["cancel_check"]()
         image = load_picture(url, fetcher, **limits)[0]
         if canvas is None:
             canvas = Image.new("RGBA", image.size, _background(background))
             canvas.alpha_composite(image.convert("RGBA"))
             continue
-        x, y, w, h = layer_place(canvas.size, image.size, *place)
+        position = [value(key + str(slot), fallback) for key, fallback in zip(axes, defaults)]
+        x, y, w, h = layer_place(canvas.size, image.size, *position)
         left, top, right, bottom = max(0, x), max(0, y), min(canvas.width, x + w), min(canvas.height, y + h)
         if left < right and top < bottom:
             shown = draw(image, (right - left, bottom - top), x - left, y - top, w, h)
@@ -332,13 +349,16 @@ def _layered(urls, background, place, fetcher, **limits):
 
 
 def composite_images(urls, layout="over", gap=0, background="transparent", place=(),
-                     fetcher=None, cancel_check=lambda: None, deadline=None):
+                     fetcher=None, cancel_check=lambda: None, deadline=None, *, slots=None, fields=None):
     """Several pictures in one PNG, in order. ``place``: scale, x and y in percent for ``layer``."""
     from PIL import Image
     if len(urls) < 2:
         raise NanoodleError("Connect at least two pictures.", code="missing-input")
     if layout == "layer":
-        return _png_url(_layered(urls, background, place, fetcher, cancel_check=cancel_check, deadline=deadline))
+        if slots is None:
+            slots = range(1, len(urls) + 1)
+        return _png_url(_layered(urls, background, place, fetcher, slots, fields or {},
+                                 cancel_check=cancel_check, deadline=deadline))
     images, pixels, limit = [], 0, MAX_SIDE * MAX_SIDE
     width = height = 0
     for url in urls:

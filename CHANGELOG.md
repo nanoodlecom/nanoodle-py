@@ -1,9 +1,50 @@
 # Changelog
 
-## 0.21.1 (unreleased)
+## 0.23.2 (2026-12-31)
 
 ### Fixed
-- Seedance 2.6 estimates use the source clip’s length for extensions, edits and motion control. A missing source length or an unlisted rate leaves the step unpriced.
+- Seedance 2.6 estimates use the source clip’s length for extensions, edits and motion control. Extensions also bill the new segment. A missing source length or rate leaves the step unpriced.
+
+## 0.23.1 (2026-12-31)
+
+### Fixed
+- When a saved setting is an object or list, `--set` and library overrides now validate the replacement even if its text matches the old value’s string representation. Invalid overrides return `invalid-setting` before any request.
+
+## 0.23.0 (2026-12-31)
+
+### Added
+- Collision Network, Effects Network and Steering Network make JSON recipes locally. Game accepts each on its own input and embeds the selected networks in the playable page.
+
+## 0.22.1 (2026-12-31)
+
+### Fixed
+- Skeleton and Local Skeleton now reject inline media in fitting notes even when the address touches non-ASCII text. Their word and whitespace checks match the editor.
+- Check fitting notes and clip selections before asking for a missing mesh.
+- Moveset checks the playback speed before asking for a missing mesh. A connected value takes precedence over the saved speed.
+
+## 0.22.0 (2026-12-31)
+
+### Added
+- **Local Skeleton** uses a compact model and Patchling in your browser. No key is required.
+- **Skeleton** fits a standing GLB with one Patchling edit and shows the joints from two angles.
+- Follow long gloves past the wrist, keep material seams together and repair damaged normals on generated meshes.
+- Share one skin across compatible Build 3D solids and track the corners of flat boot soles as they roll.
+- **Moveset** runs locally. It gives a fitted character 24 moves with eight variations each. Choose one take or export all 192 clips in one model. Wire the resulting GLB to Game.
+- Game can blend Moveset clips locally, keeping boots above the floor and guiding arms around the character.
+- One-shot clips from Moveset reach the last pose in Render 3D and Slice 3D. Game can select a few moves from a large library.
+- Choose a different take for each clip in one **Moveset**. For example, `All, Walk@3, Kick@7` keeps the other 22 clips on the default take. Clip names stay the same for Game.
+
+## 0.21.1 (2026-12-30)
+
+- Resize / crop now keeps the position chosen in the editor with `focusX` and `focusY`. Older workflows still crop the center.
+- Overlay video honors `fitInside` when a clip would extend beyond the frame. The default still allows clipping.
+- Overlay video rounds half-pixel positions up on both axes, including when the top clip extends beyond the frame.
+- The Composite images step respects each overlay's size, position and stack order, even with an empty optional upload. Use `--set` to edit individual layers by their picture number.
+- The report schema accepts Document inputs and outputs. The conformance runner checks each JSON report against that schema.
+- Keep output names in the same order as the other executors when a saved wire leads from a sticky note.
+- Video edit lists a keyframe time once even when several saved wire names refer to it.
+- Choice no longer asks callers for a selection that a wire already supplies.
+- Video edit and Avatar accept `size`, `aspect` and `duration` through `--set`. Omitting them still leaves the choice to the source and model.
 
 ## 0.21.0 (2026-12-30)
 

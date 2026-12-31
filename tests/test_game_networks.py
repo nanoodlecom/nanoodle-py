@@ -1,0 +1,109 @@
+"""Network recipes and the Game job before it opens a browser."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from nanoodle import NanoodleError, Workflow
+from nanoodle.cli.save import ResultSaver
+from nanoodle.makers import _Host
+
+
+def node(name, kind, **fields):
+    return {"id": name, "type": kind, "fields": fields}
+
+
+def link(source, port, target, field):
+    return {"from": {"node": source, "port": port}, "to": {"node": target, "port": field}}
+
+
+class GameNetworks(unittest.TestCase):
+    def test_local_steps_need_no_tools_or_key_and_save_the_exact_recipe(self):
+        wf = Workflow.from_dict({"nodes": [
+            node("c", "collisionnet"), node("e", "effectsnet", style=" bloom ", seed="0099"),
+            node("s", "steeringnet", style="  ", strength=100.0, seed=0),
+        ]})
+        self.assertEqual(wf.inputs, [])
+        self.assertEqual(wf.estimate().items, [])
+        self.assertEqual([out.ports for out in wf.outputs], [["network"]] * 3)
+        with patch("nanoodle.preflight.check_tool", side_effect=AssertionError("unexpected tool")):
+            run = wf.run(settings={"e.strength": "0"})
+        self.assertEqual((run.cost_usd, run.cost_exact), (0, True))
+        expected = {
+            "c": '{"version":1,"kind":"collision","style":"rubber","strength":70,"seed":1}',
+            "e": '{"version":1,"kind":"effects","style":"bloom","strength":0,"seed":99}',
+            "s": '{"version":1,"kind":"steering","style":"seek","strength":100,"seed":0}',
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            saver = ResultSaver(wf, run, folder)
+            saver.save_steps(wf.graph.nodes.values())
+            self.assertFalse(saver.errors)
+            for key, answer in expected.items():
+                self.assertEqual(run.nodes[key].out, {"network": answer})
+                path = Path(saver.step_files[key]["network"])
+                self.assertEqual(path.suffix, ".json")
+                self.assertEqual(path.read_text("utf-8"), answer)
+
+    def test_text_can_override_all_controls_and_read_the_result(self):
+        fields = {"style": "orbit", "seed": "9999", "strength": " 08 "}
+        wf = Workflow.from_dict({
+            "nodes": [node("s", "steeringnet", style="invalid", seed=False, strength=-1), node("j", "join"),
+                      *(node(key, "text", text=text) for key, text in fields.items())],
+            "links": [link("s", "network", "j", "a"), *(link(key, "text", "s", key) for key in fields)],
+        })
+        self.assertFalse(any(item.node_id == "s" for item in wf.settings))
+        self.assertEqual(wf.run().nodes["j"].out["text"],
+                         '{"version":1,"kind":"steering","style":"orbit","strength":8,"seed":9999}')
+
+    def test_recipes_reach_game_outside_files_and_prompt(self):
+        seen = []
+
+        def capture(engine, step, inputs, on_cost):
+            seen.append(_Host(engine, step, inputs, on_cost))
+            return {"game": "data:text/html;base64,PGI+"}
+
+        http = Mock(side_effect=AssertionError("unexpected provider request"))
+        game = node("g", "game", model="m", prompt="Build a pond.", networks="untrusted")
+        ports = ("collision", "effects", "steering")
+        for active in ((), ports[:1], ports):
+            wf = Workflow.from_dict({
+                "nodes": [game, *(node(p, p + "net") for p in active)],
+                "links": [link(p, "network", "g", p) for p in active],
+            }, api_key="test-key", http=http)
+            with patch("nanoodle.preflight.check_tool"), patch("nanoodle.makers.run_maker", capture):
+                run = wf.run()
+            host = seen.pop()
+            self.assertEqual(host.files, {})
+            self.assertEqual(host.job["ports"], [])
+            self.assertEqual(host.job["prompt"], "Build a pond.")
+            self.assertEqual("networks" in host.job, bool(active))
+            self.assertEqual(host.job.get("networks", {}), {p: run.nodes[p].out["network"] for p in active})
+        http.assert_not_called()
+
+    def refuse(self, nodes, links, code, reason):
+        http = Mock(side_effect=AssertionError("unexpected provider request"))
+        paid = node("paid", "llm", model="m", prompt="Write one line")
+        wf = Workflow.from_dict({"nodes": [paid, *nodes], "links": links}, api_key="test-key", http=http)
+        with self.assertRaisesRegex(NanoodleError, reason) as problem:
+            wf.run()
+        self.assertEqual(problem.exception.code, code)
+        http.assert_not_called()
+
+    def test_refuse_bad_settings_before_an_independent_paid_step(self):
+        for field, value, reason in [
+            ("style", "Stone", "choose rubber, stone or gel"), ("style", [], "choose rubber"),
+            ("strength", 1.5, "strength must"), ("strength", 101, "strength must"),
+            ("seed", "1e2", "seed must"), ("seed", "0x10", "seed must"),
+            ("seed", True, "seed must"), ("seed", "１", "seed must"), ("seed", -1, "seed must"),
+        ]:
+            self.refuse([node("n", "collisionnet", **{field: value})], [], "invalid-input", reason)
+        self.refuse([node("n", "effectsnet"), node("t", "text", text="1.0")],
+                    [link("t", "text", "n", "seed")], "invalid-input", "Effects Network: seed must")
+
+    def test_only_matching_networks_feed_game(self):
+        for kind, port in [("text", "text"), ("collisionnet", "network")]:
+            self.refuse([node("s", kind), node("g", "game")], [link("s", port, "g", "effects")],
+                        "invalid-target-port", "effects takes only the network output of Effects Network")
+        self.refuse([node("p", "upload"), node("s", "steeringnet")], [link("p", "image", "s", "style")],
+                    "invalid-target-port", "Connect text to this network setting")

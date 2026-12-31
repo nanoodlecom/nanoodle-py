@@ -14,8 +14,9 @@ import re
 
 from .price_tables import (_dict, _first_of, _guess, _js_keys, _key, _num, _truthy, pick_by_res, pick_obj_by_res,
                            video_lora_on)
-from .unset import js_number, js_parse_float, js_string
+from .unset import _JS_SPACE, js_number, js_parse_float, js_string
 
+_BILLING_SPACE_RE = re.compile("[%s]" % re.escape(_JS_SPACE))
 _OUTPUT_ONLY_RE = re.compile(r"(?:[0-9]+ reference seconds plus )?generated output seconds", re.I)
 _CAP_RE = re.compile(r"([0-9]+) ?s(?:econds)? (?:combined|total)|capped at ([0-9]+)", re.I)
 
@@ -34,7 +35,10 @@ def video_source_job(p, opts):
     opts = _dict(opts)
     mode = opts.get("mode")
     if not _truthy(mode) or mode == "auto":
-        mode = _text(opts.get("task"))
+        task = opts.get("task")
+        mode = task if _truthy(task) else ""
+    if not isinstance(mode, str):
+        return None
     if mode in ("extend", "video-extend"):
         key = "video_extend"
     elif mode == "motion-control":
@@ -46,13 +50,13 @@ def video_source_job(p, opts):
     rule = _dict(p.get(key)).get("billing")
     expected = ("new+max(ceil(2*new/3),min(30,ceil(source)))" if key == "video_extend"
                 else "max(4,ceil(source))")
-    return key if isinstance(rule, str) and re.sub(r"\s", "", rule) == expected else None
+    return key if isinstance(rule, str) and _BILLING_SPACE_RE.sub("", rule) == expected else None
 
 
 def video_source_usd(p, f, dur):
     """The output length sets only the new segment. Never use it as a substitute for the clip."""
     table = _dict(_dict(p.get(f["sourceJob"])).get("per_second_by_resolution"))
-    rate = _num(table.get(js_string(f.get("resolution") or p.get("default_resolution"))))
+    rate = _num(_key(table, f.get("resolution") or p.get("default_resolution")))
     seconds = _num(f.get("inputVideoSeconds"))
     if not (rate and rate > 0 and seconds and seconds > 0):
         return None

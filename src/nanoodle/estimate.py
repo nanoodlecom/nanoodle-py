@@ -2946,6 +2946,12 @@ def _node_unit_usd(node, m, wiring):
         repair = is_blank(f.get("rounds")) or js_number(f["rounds"]) != 0
         return chat_unit_usd(pricing, build * EST["gameIn"] + repair * EST["gameRepairIn"],
                              build * EST["gameOut"] + repair * EST["gameRepairOut"])
+    if ntype == "skeleton":
+        _guess("one Patchling fit varies with the model, the views and the fitting notes")
+        notes = known_text(node, wiring, "prompt")
+        if notes is None or notes is UNKNOWN:
+            notes = f.get("prompt") or ""
+        return chat_unit_usd(pricing, 1000 + _round(utf16_len(str(notes)) / 4), 150)
     if ntype == "facerig":
         _guess("Face Rig estimates one placement edit with a view of the face.")
         return chat_unit_usd(pricing, EST["craftLookIn"], EST["craftLookOut"])

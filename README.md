@@ -208,9 +208,9 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, lipsync3d, spellforge, livingworlds, endpoint (POST to a URL in the graph; no NanoGPT key) |
-| local media† | resize, particles, animate2d, transitionimage, transitionvideo, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
-| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, animated¶, facerig¶, motiondirector, artdirector¶ |
+| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, collisionnet, effectsnet, steeringnet, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, lipsync3d, spellforge, livingworlds, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local media† | localskeleton, moveset, resize, particles, animate2d, transitionimage, transitionvideo, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
+| NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, animated¶, skeleton, facerig¶, motiondirector, artdirector¶ |
 
 Python also runs **depthshift**, a local step that makes a video out of a picture and
 its depth map with FFmpeg.
@@ -236,6 +236,14 @@ its depth map with FFmpeg.
   have [ports for those](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#what-a-3d-job-returns).
 - § **cleanvoice**, **splitsong** (a song into voice, drums, bass and more) and **videosound** (a clip
   gets the sounds you describe) need a public `http(s)` link to the sound or video.
+- **localskeleton** fits a static standing humanoid GLB in the browser. A bundled model writes
+  a Patchling edit from the measurements and short notes such as `lower wrists 2 points` or
+  `wrists=41`. Check the joint sheet before animating. For a chat or vision model, choose
+  **skeleton** instead. Each run of **skeleton** uses one model request. **moveset** runs
+  locally on its saved rig. Pick a pack or list clips such as `Idle, Walk, Jump, Punch, Flinch`.
+  For a **build3d** input, ask for a standing character with separate feet, hands clear
+  of the waist, no ground and `clips: {}`. Pass the model to **localskeleton**, then **moveset**.
+  Connect the resulting GLB to Game. All three steps use Chromium. See the [catalog](https://github.com/nanoodlecom/nanoodle-py/blob/main/docs/SPEC-engine.md#skeleton-and-moveset).
 - ¶ **game, draw2d, build3d:** a chat model writes a browser game, a drawing or a 3D model as code.
   The step runs it in Chromium and lets the model improve it. [See below](#build-a-game).
 - ¶ **animated** adds a motion clip to a GLB. A chat model edits keyframes with Patchling.
@@ -318,6 +326,21 @@ Few models can do this. Those that did it in our test are in `GAME_BUILDERS` in
 Wire 3D models (GLB files) into `mesh`, `mesh2` and so on for a 3D game. It uses their
 animations. Wire videos into `vid1`, `vid2` and so on: behind the title, as a cutscene, or on a
 screen in the game's world. Videos need FFmpeg.
+
+To add a local network, connect its `network` output to the matching input on Game.
+For example, connect `effectsnet.network` to `game.effects`, choose `bloom` and ask
+Game to show a burst of petals whenever the frog lands.
+
+| Local step | Game input | Choices for `style`, default first |
+| --- | --- | --- |
+| `collisionnet` | `collision` | `rubber`, `stone`, `gel` |
+| `effectsnet` | `effects` | `sparks`, `dust`, `bloom` |
+| `steeringnet` | `steering` | `seek`, `orbit`, `evade` |
+
+All three accept a whole-number `strength` from 0 to 100 (default 70) and a `seed`
+from 0 to 9999 (default 1). Running just these steps makes repeatable JSON recipes
+without a browser or API key. Game still uses paid chat for the build. The saved
+page runs the selected networks locally through `window.kitNetwork`.
 
 The game is code that a model wrote, so it runs in Chromium's own sandbox and reaches no
 network. Where that sandbox cannot start, as in most containers, the step says so. Set

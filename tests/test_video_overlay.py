@@ -19,12 +19,21 @@ class PlanTest(unittest.TestCase):
             x, y, width, height = overlay_plan((640, 360), top, **fields)
             return "%dx%d at %d,%d" % (width, height, x, y)
         self.assertEqual(plan(), "192x108 at 448,252")
+        self.assertEqual(plan(fit_inside=True), "192x108 at 448,252")
+        self.assertEqual(plan((90, 160), scale=100, fit_inside="1", x=50), "203x360 at 219,0")
+        self.assertEqual(plan(scale=200, fit_inside=True), "640x360 at 0,0")
+        self.assertEqual(plan(scale=200, fit_inside="false"), "1280x720 at -640,-360")
         self.assertEqual(plan(place="top left", scale="50"), "320x180 at 0,0")
         self.assertEqual(plan(place="middle", y=0), "192x108 at 224,0")
         self.assertEqual(plan(x="0", y="12.5"), "192x108 at 0,32")
         self.assertEqual(plan((90, 160), scale=100, place="top"), "640x1138 at 0,0")
         self.assertEqual(plan(scale=900, x=500, y=-5), "2560x1440 at -1920,0")
         self.assertEqual(plan((4000, 10), scale=0.1, place="left"), "6x1 at 0,180")
+
+    def test_half_pixel_positions_round_up_even_when_the_upper_clip_is_larger(self):
+        frame = (64, 64)
+        self.assertEqual(overlay_plan(frame, frame, scale=30, x=70, y=70), (32, 32, 19, 19))
+        self.assertEqual(overlay_plan(frame, frame, scale=139, x=14, y=14), (-3, -3, 89, 89))
 
     def test_which_moment_of_the_upper_video_shows(self):
         def at(ending, *times):

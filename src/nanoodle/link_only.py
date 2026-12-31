@@ -22,7 +22,7 @@ _HOLDS = {"upload": "image", "aupload": "audio", "vupload": "video", "mupload": 
 # Steps that always make a new file here. What a model makes can be a link or a file, which shows only when it has run.
 _MAKES_FILE = frozenset((
     "trim", "extractaudio", "mixaudio", "soundtrack", "combine", "transitionvideo", "overlayvideo", "vlettering", "vframes", "resize", "mask", "composite",
-    "lettering", "qr", "draw2d", "build3d", "animated", "facerig", "lipsync3d", "game", "render3d", "slice-3d", "sprite-stack-render", "depthshift",
+    "lettering", "qr", "skeleton", "localskeleton", "moveset", "draw2d", "build3d", "animated", "facerig", "lipsync3d", "game", "render3d", "slice-3d", "sprite-stack-render", "depthshift",
     *MOTION_FILMS, *ART_GENERATORS,
     "videosound"))
 # Some models of the steps that draw a picture answer with a link. The others answer with the picture itself.

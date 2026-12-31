@@ -18,7 +18,7 @@ from .content import absolute_link
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
 from .fitted_sound import Held, check_held, held_too_large
-from .graph import (ART_STEPS, MOTION_STEPS, NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, display_name,
+from .graph import (ART_STEPS, GAME_NETWORKS, MOTION_STEPS, NODE_TYPES, PICTURE_STEPS, Graph, Node, WireIndex, display_name,
                     ensure_wired_frames, field_wires, locked_node, optional_node, picture_number, sources_of,
                     topo_order, wire_problem)
 from .input_wires import can_omit_output, conditional_nodes
@@ -108,7 +108,7 @@ _CHECKED_LATER = {"aupload": {"audio": ("trim", "mixaudio", "vlettering", "lipsy
                               "presenter_audio": ("tvideo", "vedit"), "guest_audio": ("tvideo", "vedit")},
                   "vupload": {"video": ("trimvideo", "transitionvideo", "overlayvideo", "extractaudio", "vframes", "vlettering"),
                               "top": ("overlayvideo",), "vid": ("game",)},
-                  "mupload": {"mesh": ("game", "build3d", "animated", "facerig", "lipsync3d")}}
+                  "mupload": {"mesh": ("skeleton", "localskeleton", "moveset", "game", "build3d", "animated", "facerig", "lipsync3d")}}
 
 
 def _has_to_fit(graph, spec, wires):
@@ -394,7 +394,7 @@ class _Planner(object):
 
     def _brings_early(self, node, fills):
         """Check known numbers, colors, JSON and blank texts before any paid step, plus all fields for these steps."""
-        ahead = node.type in (*ART_STEPS, *MOTION_STEPS, "transitionvideo", "vlettering", "upload", "aupload",
+        ahead = node.type in (*ART_STEPS, *GAME_NETWORKS, *MOTION_STEPS, "transitionvideo", "vlettering", "upload", "aupload",
                               "vupload", "dupload", "split", "compare")
 
         def is_blank_text(port):

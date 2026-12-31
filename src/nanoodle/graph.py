@@ -74,6 +74,10 @@ _REFERENCES = [REF_PORT_RE, REF_VIDEO_PORT_RE, REF_AUDIO_PORT_RE]
 _PEOPLE = ["presenter_image", "presenter_audio", "guest_image", "guest_audio"]
 _STEMS = ("vocals", "drums", "bass", "guitar", "piano", "other")
 
+# Local steps that write recipes for Game. Only Game asks a chat model to use one.
+GAME_NETWORKS = {"collisionnet": "collision", "effectsnet": "effects", "steeringnet": "steering"}
+NETWORK_PORTS = {port: kind for kind, port in GAME_NETWORKS.items()}
+
 # Node type registry. outputs = [(port, kind)] with the PRIMARY port first.
 # extra_source_ports can be wired but don't change how terminal outputs are derived. The picture steps also have
 # picture1 to picture99 (picture_number).
@@ -95,12 +99,21 @@ NODE_TYPES = {
     "compare":    {"title": "Compare",          "outputs": [("yes", "text"), ("no", "text")], "static": ["text"]},
     "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video", "document"],
                    "dynamic": [IMG_PORT_RE], "network": True},
+    "collisionnet": {"title": "Collision Network", "outputs": [("network", "text")]},
+    "effectsnet": {"title": "Effects Network", "outputs": [("network", "text")]},
+    "steeringnet": {"title": "Steering Network", "outputs": [("network", "text")]},
     # 🎮 Steps in which a chat model writes a program and repairs it (makers.py). The first output of a game is
     # one web page. image, image2, …: pictures to use, or for the other two what it should look like.
     "game":       {"title": "Game",             "outputs": [("game", "game"), ("image", "image"), ("map", "image"), ("cast", "image"), ("report", "text")],
-                   "static": ["game", "audio"], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
+                   "static": ["game", "audio", *NETWORK_PORTS], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
     "draw2d":     {"title": "Draw 2D",          "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"), ("report", "text")],
                    "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
+    "skeleton":   {"title": "Skeleton",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
+                   "static": ["mesh"], "network": True},
+    "localskeleton": {"title": "Local Skeleton", "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
+                      "static": ["mesh"]},
+    "moveset":    {"title": "Moveset",          "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
+                   "static": ["mesh"]},
     "build3d":    {"title": "Build 3D",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
                    "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
     "facerig":    {"title": "Face Rig",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("controls", "text"), ("report", "text")],
@@ -210,10 +223,11 @@ NODE_TYPES = {
     "comment":    {"title": "Comment",          "outputs": [], "note": True},
 }
 
-# Chat-assisted makers. The local art generators and Lip Sync 3D use the same runner with no chat model.
-MAKER_TYPES = ("game", "draw2d", "build3d", "animated", "facerig", "artdirector")
+# Makers that need a model and those that only render locally share the same runner.
 ART_GENERATORS = ("spellforge", "livingworlds")
 ART_STEPS = (*ART_GENERATORS, "artdirector")
+CHAT_MAKERS = ("skeleton", "game", "draw2d", "build3d", "animated", "facerig", "artdirector")
+MAKER_TYPES = (*CHAT_MAKERS, "localskeleton", "moveset", "lipsync3d", *ART_GENERATORS)
 IMAGE_TRANSITIONS = ("particlemorph", "inktransition")
 DIRECTOR_TARGETS = ("animate2d", *IMAGE_TRANSITIONS)
 MOTION_FILMS = ("particles", "animate2d", "transitionimage")
@@ -242,6 +256,7 @@ _WIRE_FIELDS = {
     "compare": ("value",),      # a wired "op" that names none of the ways would count as "at least"
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
+    **dict.fromkeys(GAME_NETWORKS, ("style", "strength", "seed")),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "facerig": ("model", "prompt", "reasoningEffort"),
     "lipsync3d": ("take", "strength", "expression", "blink", "dialogue", "cues"),
@@ -249,6 +264,9 @@ _WIRE_FIELDS = {
     "artdirector": ("model", "prompt", "plan"),
     "spellforge": ("spell", "blendWith", "blend", "intensity", "seed", "duration", "frames", "color", "plan"),
     "livingworlds": ("biome", "seed", "relief", "forest", "village", "river", "color", "plan"),
+    "skeleton": ("model", "prompt"),
+    "localskeleton": ("prompt",),
+    "moveset": ("moves", "take", "speed"),
     "particles": _PARTICLE_FIELDS,
     "animate2d": (*_PARTICLE_FIELDS, "path", "size", "travel", "backdrop", "color", "plan", "layout", "clip"),
     "transitionimage": ("effect", "mode", "morphFit", "word", "scatter", "backdrop", "direction", "detail", "fit", "color",
@@ -263,7 +281,7 @@ _WIRE_FIELDS = {
                  "turntable", "duration", "fps"),
     "sprite-stack-render": ("yaw", "pitch", "spacing", "scale", "turntable", "fps", "duration",
                             "yawStart", "yawEnd"),
-    "resize": ("mode", "width", "height"),
+    "resize": ("mode", "width", "height", "focusX", "focusY"),
     "composite": ("layout", "scale", "x", "y", "gap", "background"),
     "mask": ("from", "level", "grow", "invert"),
     "qr": ("text", "look", "codeTexture", "codeColor", "backTexture", "backColor", "place"),
@@ -284,7 +302,7 @@ _WIRE_FIELDS = {
     "mixaudio": ("mode",),
     "trimvideo": ("start", "length", "size"),
     "transitionvideo": ("effect", "duration"),
-    "overlayvideo": ("place", "x", "y", "scale", "start", "ending", "sound"),
+    "overlayvideo": ("place", "x", "y", "scale", "fitInside", "start", "ending", "sound"),
     "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
     "remix": (*_AUDIO_FIELDS, "lyrics", "duration", "music_mode", "strength", "repainting_start", "repainting_end"),
     "tts": (*_AUDIO_FIELDS, "voice", "language", "speed", "instructions"),
@@ -475,7 +493,7 @@ def sources_of(graph, links, port):
 
 def _wrong_motion_wire(source, target, link):
     """Keep a file out of a paid prompt, even in hand-written graphs."""
-    if target.type not in (*MOTION_STEPS, *ART_STEPS, "transitionvideo", "animated", "facerig", "lipsync3d") or is_run_if(link):
+    if target.type not in (*GAME_NETWORKS, *MOTION_STEPS, *ART_STEPS, "skeleton", "localskeleton", "moveset", "transitionvideo", "animated", "facerig", "lipsync3d") or is_run_if(link):
         return None
     port = link.from_port
     kind = dict(outputs_of(source)).get(port)
@@ -486,6 +504,8 @@ def _wrong_motion_wire(source, target, link):
             kind = "text"
         elif re.fullmatch(r"images|layers|picture[1-9][0-9]?|frame[1-9][0-9]*", port):
             kind = "image"
+    if target.type in GAME_NETWORKS:
+        return None if kind == "text" else "Connect text to this network setting."
     if target.type in ART_STEPS:
         if link.to_port == "image":
             return None if kind == "image" else "Connect a picture to Palette image."
@@ -501,6 +521,11 @@ def _wrong_motion_wire(source, target, link):
                     "lipsync3d": "Connect a face rig to Lip Sync 3D."}[target.type]
         if EDIT_IMG_RE.fullmatch(link.to_port):
             return None if kind == "image" else "Connect a picture to this animation input."
+    if target.type in ("skeleton", "localskeleton", "moveset"):
+        if link.to_port == "mesh":
+            model = kind == "model3d" or (source.type == "model3d" and re.fullmatch(r"model[0-9]+", port))
+            return None if model else "Connect a GLB model to this character input."
+        return None if kind == "text" else "Connect text to this character setting."
     if target.type == "transitionvideo":
         video = link.to_port in ("video", "video2")
         if kind != ("video" if video else "text"):
@@ -538,6 +563,11 @@ def wire_problem(graph, link):
         return "invalid-target-port", (f'Node "{dst}" has no input port "{port or "(missing)"}". '
                                        f'Reconnect its wire from node "{src}".')
     if source.type in NODE_TYPES and target.type in NODE_TYPES:
+        if target.type == "game" and port in NETWORK_PORTS:
+            expected = NETWORK_PORTS[port]
+            if source.type != expected or link.from_port != "network":
+                title = NODE_TYPES[expected]["title"]
+                return "invalid-target-port", f"{wire}: {port} takes only the network output of {title}"
         wrong = _wrong_motion_wire(source, target, link)
         if wrong:
             return "invalid-target-port", f"{wire}: {wrong}"
@@ -741,14 +771,14 @@ def materialize(data, warnings=None):
     return graph
 
 
-def topo_order(graph, links=None):
-    """Kahn topological order over non-comment nodes; cycles raise naming the nodes. ``links`` are the valid ones
-    when none are given.
+def topo_order(graph, links=None, *, include_notes=False):
+    """Kahn topological order over runnable nodes, with valid links unless specified.
+    Inspection orders even sticky notes to preserve the order of sinks with broken wires.
 
     Every wire counts, also a second one between the same two nodes: that
     decides which of two equal output names gets the suffix, as in JavaScript.
     """
-    ids = [nid for nid, n in graph.nodes.items() if not n.spec().get("note")]
+    ids = [nid for nid, n in graph.nodes.items() if include_notes or not n.spec().get("note")]
     indeg = {nid: 0 for nid in ids}
     down = {nid: [] for nid in ids}
     for l in graph.valid_links() if links is None else links:

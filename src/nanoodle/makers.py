@@ -24,7 +24,7 @@ from .chromium import browser_folder, on_own_thread
 from .engine import NodeCancelled
 from .errors import NanoodleError
 from .fields import is_blank, number_of, strict_json
-from .graph import ART_GENERATORS, ART_STEPS, NODE_TYPES
+from .graph import ART_GENERATORS, ART_STEPS, NETWORK_PORTS, NODE_TYPES
 from .iodef import SETTING_SPECS
 from .inline_images import fit_picture, model_pictures, tell_fitted
 from .local_media import browser_in_use, video_stills
@@ -45,7 +45,8 @@ _COMPUTE_S, _PLAY_S = 60.0, 120.0
 
 # The rounds without a setting, and at most.
 _ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6), "animated": (2, 6)}
-_METHODS = {"game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing", "survey"),
+_METHODS = {"localskeleton": ("humanoid",), "skeleton": ("humanoid",), "moveset": ("humanoid",),
+            "game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing", "survey"),
             "build3d": ("sculpture", "survey"), "animated": ("survey", "animate"),
             "facerig": ("preview",), "lipsync3d": ("decode", "preview"),
             "artdirector": (), **dict.fromkeys(ART_GENERATORS, ("palette", "preview"))}
@@ -95,9 +96,9 @@ def _messages(text):
 
 def _chat_limit(job):
     """The most requests that a step can come to: the build, and for each round a diff and its repair."""
-    if job["type"] in ("lipsync3d", *ART_GENERATORS):
+    if job["type"] in ("localskeleton", "moveset", "lipsync3d", *ART_GENERATORS):
         return 0
-    if job["type"] in ("facerig", "artdirector"):
+    if job["type"] in ("skeleton", "facerig", "artdirector"):
         return 1
     usual, most = _ROUNDS[job["type"]]
     if job["type"] == "animated":
@@ -139,7 +140,9 @@ class _Host(object):
     def __init__(self, engine, node, inp, on_cost):
         self.engine, self.node, self.on_cost = engine, node, on_cost
         # A port can bring several pictures.
-        self.files = {port: port_media(value) for port, value in inp.items() if value}
+        # Network recipes stay as text, outside the ports a page can ask us to fetch.
+        networks = {port: inp[port] for port in NETWORK_PORTS if node.type == "game" and inp.get(port)}
+        self.files = {port: port_media(value) for port, value in inp.items() if value and port not in networks}
         saved = node.fields.get("game")
         # The game to change is wired in, or kept in the step: as a data URL, or as the text of a saved page.
         if node.type == "game" and "game" not in self.files and not is_blank(saved):
@@ -148,6 +151,8 @@ class _Host(object):
         self.job = {"type": node.type, "model": model, "prompt": js_trim(text_field(node, "prompt")), "rounds": rounds,
                     "effort": node.fields.get("reasoningEffort"), "sees": chat_model_can(engine.catalog, model, "vision"),
                     "ports": list(self.files)}
+        if networks:
+            self.job["networks"] = networks
         if node.type == "lipsync3d":
             self.job.update({f: node.fields.get(f) for f in ("take", "strength", "expression", "blink", "dialogue", "cues")})
         if node.type == "animated":
@@ -156,6 +161,8 @@ class _Host(object):
             # An absent target selects the default. A null target would be an invalid design.
             self.job.update({key: node.fields[key] for key, *_ in SETTING_SPECS[node.type]
                              if key in node.fields and key != "model"})
+        if node.type == "moveset":
+            self.job.update({field: node.fields.get(field) for field in ("moves", "take", "speed")})
         # Messages call the step by its title.
         self.step = "game" if node.type == "game" else NODE_TYPES[node.type]["title"]
 
@@ -486,7 +493,7 @@ class _Step(object):
 
     async def _chat(self, message):
         fault = _chat_fault(message, self.effort)
-        if self.kind in ("animated", "facerig", "artdirector") and message.get("model") != "step":
+        if self.kind in ("skeleton", "animated", "facerig", "artdirector") and message.get("model") != "step":
             fault = "a chat with another model"
         if not fault and self.kind == "artdirector" and (
                 message["stream"] or message.get("effort") != "low"

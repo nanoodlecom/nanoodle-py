@@ -28,7 +28,9 @@ from .drawing_turns import my_turn
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of, yes_no
 from .fitted_sound import with_fitted_sounds
-from .graph import ART_GENERATORS, CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, MOTION_FILMS, VID_PORT_RE, display_name
+from .game_networks import network_recipe
+from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, GAME_NETWORKS, MAKER_TYPES, MOTION_FILMS, VID_PORT_RE,
+                    display_name)
 from .link_only import link_kind
 from .media import (GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, inline_sizes, is_page_type, media_type,
                     request_too_large, sniff_mime)
@@ -40,7 +42,7 @@ from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait, m
 from .result_files import ResultFiles
 from .sound_limit import check_sound_length
 from .split_text import split_text
-from .steps import (WAITING, api_message, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
+from .steps import (WAITING, api_message, as_dict, job_status, model_of, port_media, port_number, sound_ports,
                     text_field)
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, ask_once, default_http,
                         download_to_file, follow_download, link_age, may_pass, send, shown_url, within_origin)
@@ -1436,16 +1438,20 @@ def _run_resize(engine, node, inp, on_cost):
     return {"image": engine._media_ref(resize_crop_image(
         as_url(img), node.fields.get("mode") or "fit",
         node.fields.get("width"), node.fields.get("height"),
+        focus_x=node.fields.get("focusX"), focus_y=node.fields.get("focusY"),
         **engine._local_opts()))}
 
 
 def _run_composite(engine, node, inp, on_cost):
     from .pictures import composite_images
     f = node.fields
-    place = [number_of(f.get(name)) for name in ("scale", "x", "y")]
+    # Keep the original port number when an optional upload is blank or brings a list.
+    entries = [(port_number(port) or 1, url) for port in inp if EDIT_IMG_RE.fullmatch(port)
+               for url in port_media(inp[port]) if url]
+    entries.sort(key=lambda pair: pair[0])
     return {"image": engine._media_ref(composite_images(
-        media_ports(inp, EDIT_IMG_RE), f.get("layout") or "over", number_of(f.get("gap")) or 0,
-        f.get("background"), [50 if value is None else value for value in place], **engine._local_opts()))}
+        [url for _, url in entries], f.get("layout") or "over", number_of(f.get("gap")) or 0,
+        f.get("background"), slots=[slot for slot, _ in entries], fields=f, **engine._local_opts()))}
 
 
 def _run_depthshift(engine, node, inp, on_cost):
@@ -1559,6 +1565,10 @@ def _run_endpoint(engine, node, inp, on_cost):
     return ep.endpoint_parse_response(target["mode"], resp, engine, url)
 
 
+def _run_network(engine, node, inp, on_cost):
+    return {"network": json_text(network_recipe(node))}
+
+
 def _run_maker(engine, node, inp, on_cost):
     from .makers import run_maker       # it needs the optional browser
     return run_maker(engine, node, inp, on_cost)
@@ -1602,8 +1612,8 @@ _EXECUTORS = {
     "llm": chat_nodes.run_llm,
     "vision": chat_nodes.run_vision,
     "decide": chat_nodes.run_decide,
-    **dict.fromkeys((*MAKER_TYPES, *ART_GENERATORS), _run_maker),
-    "lipsync3d": _run_maker,
+    **dict.fromkeys(MAKER_TYPES, _run_maker),
+    **dict.fromkeys(GAME_NETWORKS, _run_network),
     **dict.fromkeys(MOTION_FILMS, _run_motion),
     "motiondirector": run_director,
     "image": image_nodes.run_image,
