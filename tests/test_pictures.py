@@ -143,6 +143,17 @@ class CompositeTest(unittest.TestCase):
         image = opened(wf.run().nodes["c"].out["image"].url).convert("RGB")
         self.assertEqual((image.getpixel((50, 25)), image.getpixel((50, 65))), ((255, 0, 0), (0, 0, 255)))
 
+    def test_layer_positions_and_stack_order_follow_the_original_image_number(self):
+        pictures = {port: data_url(Image.new("RGB", (8, 8), colour))
+                    for port, colour in (("image", "red"), ("image7", "lime"), ("image2", "blue"))}
+        fields = {"layout": "layer", "x": 0, "y": 0, "scale2": 25, "z7": 1, "z2": 2}
+        wf = graph(pictures, {"id": "c", "type": "composite", "fields": fields})
+        controls = {s.field: s.default for s in wf.settings}
+        self.assertEqual(controls["x7"], 0)
+        self.assertNotIn("scale3", controls)
+        image = opened(wf.run().nodes["c"].out["image"].url).convert("RGB")
+        self.assertEqual([image.getpixel((i, i)) for i in (1, 2, 4)], [(0, 0, 255), (0, 255, 0), (255, 0, 0)])
+
     def test_a_picture_that_is_too_large_to_lie_on(self):
         wide = data_url(Image.new("RGB", (8200, 1)))
         with self.assertRaises(NanoodleError) as ctx:

@@ -13,7 +13,7 @@ from .graph import (ART_GENERATORS, ART_STEPS, DIRECTOR_TARGETS, EDIT_IMG_RE, IM
                     Node, WireIndex, display_name, frame_count, locked_node, optional_node, outputs_of, own_name,
                     topo_order, wired_frames_floor)
 from .motion_plan import PATH_CHOICES, PLAN_CONTROLS, SCENES
-from .steps import as_dict, keyframe_ports, model_of, sound_ports
+from .steps import as_dict, keyframe_ports, model_of, port_number, sound_ports
 from .unset import folded, js_string, js_trim
 from .video_reference import keyframe_field, shots_for_prompt, video_entry
 
@@ -115,6 +115,10 @@ _QR_TEXTURES = ["plain", "hedge", "grass", "moss", "snow", "ice", "sand", "slate
                 "concrete", "brick", "terracotta", "plaster", "walnut", "oak", "paleWood", "cork", "velvet", "linen",
                 "cotton", "denim", "wool", "leather", "rust"]
 _FILM = [("fps", "Frames per second", "select", "", None), ("num_samples", "Samples", "number", None, None)]
+_EDIT_DIMENSIONS = [("size", "Size", "select", "", None),
+                    ("resolution", "Resolution", "select", "", None),
+                    ("aspect", "Aspect ratio", "select", None, _ASPECTS, _OPEN),
+                    ("duration", "Duration", "select", None, ["5", "10"], _OPEN), *_FILM]
 _EFFORTS = ["default", "low", "medium", "high"]
 _CRAFT = [("model", "Model", "model", None, None),
           ("rounds", "Improvements at most", "number", "2", None),
@@ -251,10 +255,10 @@ SETTING_SPECS = {
                ("duration", "Duration", "select", "5", ["5", "10"], _OPEN), *_FILM],
     "vedit": [("model", "Model", "model", None, None),
               ("prompt", "Edit instruction", "textarea", None, None),
-              ("resolution", "Resolution", "select", "", None), *_FILM],
+              *_EDIT_DIMENSIONS],
     "lipsync": [("model", "Model", "model", None, None),
                 ("prompt", "Guidance prompt", "textarea", None, None),
-                ("resolution", "Resolution", "select", "", None), *_FILM],
+                *_EDIT_DIMENSIONS],
     "music": [("model", "Model", "model", None, None),
               ("lyrics", "Lyrics", "textarea", None, None),
               ("instrumental", "Instrumental", "boolean", None, None),
@@ -333,7 +337,9 @@ SETTING_SPECS = {
                             ("yawEnd", "End yaw", "number", "360", None)],
     "resize": [("mode", "Mode", "select", "fit", ["fit", "fill", "exact"]),
                ("width", "Width", "number", None, None),
-               ("height", "Height", "number", None, None)],
+               ("height", "Height", "number", None, None),
+               ("focusX", "Left to right (%)", "number", "50", None, {"min": 0, "max": 100, "when": ("mode", "fill")}),
+               ("focusY", "Top to bottom (%)", "number", "50", None, {"min": 0, "max": 100, "when": ("mode", "fill")})],
     "composite": [("layout", "Layout", "select", "over", ["layer", "over", "row", "grid"]),
                   # Out of range is moved into it, so there are no limits to refuse by.
                   ("scale", "Size (%)", "number", "50", None, _LAYER),
@@ -411,6 +417,7 @@ SETTING_SPECS = {
                      ("x", "Left to right (%)", "number", None, None, {"only_set": True}),
                      ("y", "Top to bottom (%)", "number", None, None, {"only_set": True}),
                      ("scale", "Size (%)", "number", "30", None),
+                     ("fitInside", "Fit inside", "boolean", False, None),
                      ("start", "Start (s)", "number", "0", None),
                      ("ending", "When it ends", "select", "stay", ["stay", "loop", "leave"]),
                      ("sound", "Sound", "select", "below", ["below", "top", "both"])],
@@ -426,6 +433,24 @@ def _mix_settings(port):
     n = port.removeprefix("audio")
     return [("volume" + n, "Volume %s (%%)" % (n or 1), "number", "100", None),
             ("start" + n, "Start %s (s)" % (n or 1), "number", "0", None, {"when": ("mode", "together")})]
+
+
+def _layer_settings(node, wires):
+    """An overlay keeps its image port number even if earlier inputs are blank."""
+    slots = {port_number(link.to_port) or 1 for link in wires.inbound(node.id)
+             if EDIT_IMG_RE.fullmatch(link.to_port)}
+    overlays = sorted(slots)[1:]
+    for slot in overlays:
+        prefix = f"Image {slot} · "
+        for axis, label, kind, default, options, *limits in SETTING_SPECS["composite"]:
+            if not limits or limits[0] != _LAYER:
+                continue
+            field = axis + str(slot)
+            if node.fields.get(field) is None and (len(overlays) == 1 or wires.fed(node.id, axis)):
+                continue
+            yield field, prefix + label, kind, _field_default(node, axis, default), options, _LAYER
+        if len(overlays) > 1:
+            yield "z" + str(slot), prefix + "Stack order", "number", str(slot - 1), None, _LAYER
 
 
 def _keyframe_setting(port):
@@ -489,6 +514,8 @@ def derive_inputs(graph, catalog=None, unlisted=None):
                                      default=_field_default(node, "mask", None), node_name=name))
             continue
         if node.type == "choice":
+            if fed("selected"):
+                continue
             # Options that arrive on a wire are not known yet, so neither is the choice.
             wired = fed("options")
             opts = [] if wired else choice_options(node.fields.get("options"))
@@ -649,7 +676,7 @@ def derive_outputs(graph):
     duplicates suffixed ' 2', ' 3' in topo order; primary port first. A wire into
     "run only if" uses nothing, unless it takes the answer of a step."""
     try:
-        order = topo_order(graph, graph.links)
+        order = topo_order(graph, graph.links, include_notes=True)
     except NanoodleError:   # a cycle: still list the outputs, run() reports it
         order = list(graph.nodes)
     wires = WireIndex(graph.links)
@@ -737,10 +764,14 @@ def derive_settings(graph):
         if node.type in ART_GENERATORS:
             rows = _art_controls(graph, wires.inbound(node.id), rows)
         if node.type == "vedit":
-            rows += map(_keyframe_setting, keyframe_ports({link.to_port for link in wires.inbound(node.id)}))
+            # A saved graph can have several port names for the same keyframe time.
+            ports = keyframe_ports({link.to_port for link in wires.inbound(node.id)})
+            rows += dict.fromkeys(map(_keyframe_setting, ports))
         if node.type == "mixaudio":
             for port in sound_ports({link.to_port for link in wires.inbound(node.id)}):
                 rows += _mix_settings(port)
+        if node.type == "composite":
+            rows += _layer_settings(node, wires)
         for (field, label, kind, default, options, *extra) in rows:
             if wires.fed(node.id, field):
                 continue  # a knob fed by a link is decided upstream

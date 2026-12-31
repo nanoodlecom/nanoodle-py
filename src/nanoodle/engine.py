@@ -40,7 +40,7 @@ from .requirements import IMG_INPUT_ROLES, check_step, lipsync_needs_portrait, m
 from .result_files import ResultFiles
 from .sound_limit import check_sound_length
 from .split_text import split_text
-from .steps import (WAITING, api_message, as_dict, job_status, media_ports, model_of, port_media, port_number, sound_ports,
+from .steps import (WAITING, api_message, as_dict, job_status, model_of, port_media, port_number, sound_ports,
                     text_field)
 from .transport import (DOWNLOAD_IDLE_S, HttpBodyReadError, RequestNotSent, SilentDownload, ask_once, default_http,
                         download_to_file, follow_download, link_age, may_pass, send, shown_url, within_origin)
@@ -1436,16 +1436,20 @@ def _run_resize(engine, node, inp, on_cost):
     return {"image": engine._media_ref(resize_crop_image(
         as_url(img), node.fields.get("mode") or "fit",
         node.fields.get("width"), node.fields.get("height"),
+        focus_x=node.fields.get("focusX"), focus_y=node.fields.get("focusY"),
         **engine._local_opts()))}
 
 
 def _run_composite(engine, node, inp, on_cost):
     from .pictures import composite_images
     f = node.fields
-    place = [number_of(f.get(name)) for name in ("scale", "x", "y")]
+    # Keep the original port number when an optional upload is blank or brings a list.
+    entries = [(port_number(port) or 1, url) for port in inp if EDIT_IMG_RE.fullmatch(port)
+               for url in port_media(inp[port]) if url]
+    entries.sort(key=lambda pair: pair[0])
     return {"image": engine._media_ref(composite_images(
-        media_ports(inp, EDIT_IMG_RE), f.get("layout") or "over", number_of(f.get("gap")) or 0,
-        f.get("background"), [50 if value is None else value for value in place], **engine._local_opts()))}
+        [url for _, url in entries], f.get("layout") or "over", number_of(f.get("gap")) or 0,
+        f.get("background"), slots=[slot for slot, _ in entries], fields=f, **engine._local_opts()))}
 
 
 def _run_depthshift(engine, node, inp, on_cost):
