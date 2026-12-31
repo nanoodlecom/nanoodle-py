@@ -205,7 +205,8 @@ def setting_value(spec, value, stored, *, node_type=None):
     if is_blank(value):
         return value
     # Normalize even a repeated override. Motion films read the stored fields verbatim.
-    same = js_trim(js_string(value)) == js_trim(js_string("" if stored is None else stored))
+    # A saved list or object can stringify to the same text as an invalid override.
+    same = is_scalar(stored) and js_trim(js_string(value)) == js_trim(js_string("" if stored is None else stored))
     if spec.kind == "boolean":
         word = known_word(BOOLEAN_WORDS, value)
         if same or word in ("true", "false"):
