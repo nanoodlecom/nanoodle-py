@@ -49,7 +49,7 @@ from .speech_parts import check_speech_texts, texts_to_speak
 from .split_text import check_names, split_text
 from .steps import as_dict, model_of, port_number
 from .transcript import output_of, transcript_fields, transcript_source
-from .unset import js_string, js_trim
+from .unset import _JS_SPACE, js_string, js_trim
 from .video_jobs import needs_video_list
 from .video_reference import (VIDEO_STEPS, check_quote, check_video_ports, check_video_wires, shots_for_prompt,
                               video_entry)
@@ -351,6 +351,8 @@ def _check_limits(node, wired_fields):
         value = number_of(node.fields.get(field))
         if value is not None and not (low is None or low <= value) or (
                 value is not None and high is not None and value > high):
+            if node.type == "moveset" and field == "speed":
+                raise NanoodleError(f"Choose a Moveset speed from {low} to {high}.", code="invalid-setting")
             raise NanoodleError("%s must be %s — got %s" % (
                 field, "at least %s" % low if high is None else "between %s and %s" % (low, high), value),
                 code="invalid-setting")
@@ -366,12 +368,16 @@ def _check_lyrics(node, wired_fields, extra):
                             "%s needs Lyrics — fill the Lyrics field of this step" % model, code="missing-input")
 
 
+# The editor uses ASCII word boundaries but JavaScript whitespace inside a data URL.
+_FIT_ADDRESS = re.compile(rf"\b(?:data:[^{_JS_SPACE},]*,|blob:)|^[{_JS_SPACE}]*data:", re.I | re.ASCII)
+
+
 def _check_humanoid(node, wired):
     if node.type in ("skeleton", "localskeleton"):
         for key in ("model", "prompt"):
             value = node.fields.get(key)
             if key not in wired and value is not None and (
-                    not isinstance(value, str) or re.search(r"\b(?:data:[^\s,]*,|blob:)|^\s*data:", value, re.I)):
+                    not isinstance(value, str) or _FIT_ADDRESS.search(value)):
                 raise NanoodleError("Use text for Skeleton’s model and fitting notes.", code="invalid-setting")
     if node.type == "moveset":
         saved = node.fields.get("take")
@@ -395,18 +401,19 @@ def _check_humanoid(node, wired):
                         raise NanoodleError("Use a default take from 1 to 8 when choosing individual takes.", code="invalid-setting")
                     if choices.setdefault(name, pin) != pin:
                         raise NanoodleError(f"Choose just one take for {name}.", code="invalid-setting")
+        _check_limits(node, wired)  # Check speed before a missing mesh, like the other Moveset options.
 
 
 def _check_settings(node, wired_fields, catalog):
     """Refuse stored settings that no step can work with, by reading them as the step will."""
-    _check_humanoid(node, wired_fields)
     if node.type == "vlettering":
         from .vlettering import check_film_words, check_finish
         if "text" not in wired_fields:
             check_film_words(node.fields.get("text"))
         if "finish" not in wired_fields:
             check_finish(node.fields.get("finish"))
-    _check_limits(node, wired_fields)
+    if node.type != "moveset":
+        _check_limits(node, wired_fields)
     fields, check = _LOCAL_CHECKS.get(node.type, ((), None))
     if check and not wired_fields & fields:
         check(node.fields)
@@ -639,6 +646,7 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     """
     in_order, ports, wired_fields = list(ports), set(ports), set(wired_fields)
     lists, media = lists or {}, media or {}
+    _check_humanoid(node, wired_fields)
     if node.type in ("facerig", "lipsync3d"):
         _check_face(node, wired_fields)
     if node.type == "animated":
