@@ -12,7 +12,7 @@ the estimate. So a field is only read when the price needs it. ``f`` are the fie
 import math
 import re
 
-from .price_tables import (_dict, _first_of, _guess, _js_keys, _key, _num, _truthy, pick_by_res, pick_obj_by_res,
+from .price_tables import (_dict, _first, _first_of, _guess, _js_keys, _key, _num, _truthy, pick_by_res, pick_obj_by_res,
                            video_lora_on)
 from .unset import _JS_SPACE, js_number, js_parse_float, js_string
 
@@ -31,8 +31,25 @@ def _text(value):
 
 
 def video_source_job(p, opts):
-    """Seedance 2.6 lists a formula per job. Older entries use different terms for the same mode names."""
-    opts = _dict(opts)
+    """Recognize contracts that say exactly how a Video edit bills its source and any new seconds."""
+    billing = p.get("billing")
+    if billing == ("source rate x source-video seconds (rounded up, billed for at least 2 s) + output rate x output seconds,"
+                   " never below the minimum rate x (source + output seconds)"):
+        return "source_output"
+    if billing == ("rate x (source-video seconds + output seconds), rounded up;"
+                   " standard bills the source for at least 2 s"):
+        return "variant"
+    opts, unit = _dict(opts), p.get("unit")
+    # Subtitles share the input unit but bill by the minute with separate surcharges.
+    if unit == "USD/input_video_second" and (_truthy(p.get("per_second_by_resolution"))
+                                             or p.get("minimum_billable_duration") is not None):
+        return "measured"
+    if unit == "USD/driving_video_second":
+        return "driving"
+    if unit == "USD/rounded_source_second" and opts.get("mode") == "video-edit":
+        return "rounded"
+    if unit == "USD/added_second" and opts.get("mode") == "video-extend":
+        return "added"
     mode = opts.get("mode")
     if not _truthy(mode) or mode == "auto":
         task = opts.get("task")
@@ -47,25 +64,111 @@ def video_source_job(p, opts):
         key = "video_edit"
     else:
         return None
+    if p.get("type") == "seedance25-flash":
+        return key
     rule = _dict(p.get(key)).get("billing")
     expected = ("new+max(ceil(2*new/3),min(30,ceil(source)))" if key == "video_extend"
                 else "max(4,ceil(source))")
     return key if isinstance(rule, str) and _BILLING_SPACE_RE.sub("", rule) == expected else None
 
 
-def video_source_usd(p, f, dur):
-    """The output length sets only the new segment. Never use it as a substitute for the clip."""
-    table = _dict(_dict(p.get(f["sourceJob"])).get("per_second_by_resolution"))
-    rate = _num(_key(table, f.get("resolution") or p.get("default_resolution")))
-    seconds = _num(f.get("inputVideoSeconds"))
-    if not (rate and rate > 0 and seconds and seconds > 0):
+def _positive(value):
+    n = _num(value)
+    return n if n is not None and n > 0 else None
+
+
+def _whole_seconds(n, low, high):
+    return float(n).is_integer() and low is not None and high is not None and low <= n <= high
+
+
+def _measured_usd(p, job, seconds, tier):
+    """Source and driving clips bill whole seconds. Some models refuse long clips, others trim them."""
+    low = _positive(p.get("min_seconds" if job == "rounded" else "minimum_billable_duration"))
+    high = _positive(p.get("max_seconds" if job == "rounded" else "maximum_billable_duration"))
+    if not low or not high or high < low:
         return None
-    # Read: the selected job replaces generation, reference and generic edit rates.
+    if seconds > high and (job == "driving" or "are refused" in _text(p.get("billing"))):
+        return None
+    if job == "measured":
+        rate = tier(p.get("per_second_by_resolution"))
+    else:
+        rate = _positive(p.get("price_per_second" if job == "driving" else "per_second"))
+    return rate * max(low, min(high, math.ceil(seconds))) if rate else None
+
+
+def _flash_usd(p, job, seconds, dur, tier):
+    """Seedance 2.5 Flash accepts only whole source seconds. Only extensions add output seconds."""
+    p.get("per_second_by_resolution")
+    p.get("video_reference_per_second_by_resolution")
+    edit = p.get("video_edit_per_second_by_resolution")
+    own = _dict(p.get(job))
+    if job == "video_edit":
+        low, high = _positive(p.get("min_duration")), _positive(p.get("max_duration"))
+        rate = tier(edit)
+    else:
+        low, high = _positive(own.get("min_source_duration")), _positive(own.get("max_source_duration"))
+        rate = tier(own.get("per_second_by_resolution"))
+    if not rate or not _whole_seconds(seconds, low, high):
+        return None
+    if job != "video_extend":
+        return rate * seconds
+    least = _positive(own.get("minimum_billable_source_seconds"))
+    if (not least or own.get("minimum_source_fraction_of_output") != "2/3"
+            or not _whole_seconds(dur, _positive(own.get("min_duration")), _positive(own.get("max_duration")))):
+        return None
+    return rate * (dur + max(seconds, least, math.ceil(2 * dur / 3)))
+
+
+def video_source_usd(p, f, dur, sp=None):
+    """Charge for the source on its own terms, using the output duration only when the job bills it."""
+    seconds = _positive(f.get("inputVideoSeconds"))
+    if seconds is None:
+        return None
+    job = f["sourceJob"]
+    default = p.get("default_resolution")
+    resolution = "source" if default == "source" else f.get("resolution") or default
+
+    def tier(table):
+        return _positive(_dict(table).get(resolution)) if isinstance(resolution, str) else None
+
+    if job == "added":
+        least, rate = _positive(p.get("min_source_seconds")), _positive(p.get("per_second"))
+        if (not rate or not least or seconds < least
+                or not _whole_seconds(dur, _positive(p.get("min_seconds")), _positive(p.get("max_seconds")))):
+            return None
+        return rate * dur
+    if job in ("measured", "driving", "rounded"):
+        return _measured_usd(p, job, seconds, tier)
+    source = math.ceil(seconds)
+    if job in ("source_output", "variant"):
+        if not float(dur).is_integer() or dur <= 0:
+            return None
+        if job == "source_output":
+            rate = _positive(p.get("source_video_per_second"))
+            output = tier(p.get("output_per_second_by_resolution"))
+            floor = tier(p.get("minimum_per_second_by_resolution"))
+            if not (rate and output and floor):
+                return None
+            source = max(2, source)
+            return max(rate * source + output * dur, floor * (source + dur))
+        sp = _dict(sp)
+        variant = _first(_dict(f.get("modelOpts")).get("variant"), _dict(sp.get("defaults")).get("variant"),
+                         _dict(_dict(sp.get("parameters")).get("variant")).get("default"))
+        standard, turbo = p.get("standard_per_second_by_resolution"), p.get("turbo_per_second_by_resolution")
+        if variant not in ("standard", "turbo"):
+            return None
+        rate = tier(standard if variant == "standard" else turbo)
+        return rate * (dur + max(2 if variant == "standard" else 1, source)) if rate else None
+    if p.get("type") == "seedance25-flash":
+        return _flash_usd(p, job, seconds, dur, tier)
+    # Seedance 2.6: the selected job replaces generation, reference and generic edit rates.
+    rate = tier(_dict(p.get(job)).get("per_second_by_resolution"))
+    if not rate:
+        return None
     p.get("per_second_by_resolution")
     p.get("with_video_reference")
     p.get("video_edit")
-    source = math.ceil(seconds)
-    if f["sourceJob"] != "video_extend":
+    if job != "video_extend":
         return rate * max(4, source)
     low, high = _num(p.get("min_duration")), _num(p.get("max_duration"))
     if not float(dur).is_integer() or dur < (low or 1) or (high is not None and dur > high):
