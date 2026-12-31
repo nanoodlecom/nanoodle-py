@@ -313,7 +313,16 @@ class LimitsTest(RunCase):
         self.assertEqual((error.code, self.http.bodies, error.result.cost_exact), ("cancelled", [], True))
 
     def test_stopping_does_not_start_steps_that_wait_for_a_slot(self):
-        error = self.fail_graph([llm("n%d" % i, prompt="hang") for i in range(6)], timeout=0.1, max_concurrency=2)
+        # Hold the clock until both requests arrive. Let it run after 3 s even if a worker never starts.
+        now = time.monotonic
+        start = now()
+
+        def clock():
+            return start if len(self.http.bodies) < 2 and now() - start < 3 else now()
+
+        with mock.patch.object(time, "monotonic", clock):
+            error = self.fail_graph([llm("n%d" % i, prompt="hang") for i in range(6)],
+                                    timeout=0.1, max_concurrency=2)
         self.assertEqual({n.code for n in error.result.nodes.values()}, {"timeout"})
         self.assertEqual(len(self.http.bodies), 2)
         ends = [e["node_id"] for e in self.events if e["type"] == "node-error"]
