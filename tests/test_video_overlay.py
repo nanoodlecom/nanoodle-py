@@ -30,6 +30,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(plan(scale=900, x=500, y=-5), "2560x1440 at -1920,0")
         self.assertEqual(plan((4000, 10), scale=0.1, place="left"), "6x1 at 0,180")
 
+    def test_half_pixel_positions_round_up_even_when_the_upper_clip_is_larger(self):
+        frame = (64, 64)
+        self.assertEqual(overlay_plan(frame, frame, scale=30, x=70, y=70), (32, 32, 19, 19))
+        self.assertEqual(overlay_plan(frame, frame, scale=139, x=14, y=14), (-3, -3, 89, 89))
+
     def test_which_moment_of_the_upper_video_shows(self):
         def at(ending, *times):
             return [overlay_moment(time, 1, ending, 2) for time in times]

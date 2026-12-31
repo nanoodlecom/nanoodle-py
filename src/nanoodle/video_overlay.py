@@ -53,17 +53,21 @@ def overlay_plan(below, top, place=None, x=None, y=None, scale=None, fit_inside=
     of nine spots. ``x`` and ``y`` take its place: 0 is the left or top edge, 50 the middle, 100 the other edge."""
     spot = js_string(place) if js_truthy(place) else "bottom right"
 
-    def share(value, low, high):
+    def offset(room, value, low, high):
         value = number_of(value)
-        return min(100, max(0, (0 if low in spot else 100 if high in spot else 50) if value is None else value)) / 100
+        if value is None:
+            value = 0 if low in spot else 100 if high in spot else 50
+        # Multiply first so a half pixel stays exact, e.g. 45 * 70 / 100 = 31.5.
+        return round_half_up(room * min(100, max(0, value)) / 100)
+
     scale = number_of(scale)
     width = max(1, round_half_up(below[0] * min(400, max(1, 30 if scale is None else scale)) / 100))
     height = max(1, round_half_up(width * top[1] / top[0]))
     if js_string(fit_inside).lower() in ("true", "1") and (width > below[0] or height > below[1]):
         ratio = min(below[0] / top[0], below[1] / top[1])
         width, height = (max(1, round_half_up(side * ratio)) for side in top)
-    return (round_half_up((below[0] - width) * share(x, "left", "right")),
-            round_half_up((below[1] - height) * share(y, "top", "bottom")), width, height)
+    return (offset(below[0] - width, x, "left", "right"),
+            offset(below[1] - height, y, "top", "bottom"), width, height)
 
 
 def overlay_moment(time, start, ending, seconds):
