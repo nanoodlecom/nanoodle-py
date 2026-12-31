@@ -28,7 +28,9 @@ from .drawing_turns import my_turn
 from .errors import NanoodleError
 from .fields import chosen_option, choice_options, json_text, number_of, yes_no
 from .fitted_sound import with_fitted_sounds
-from .graph import CLIP_PORT_RE, EDIT_IMG_RE, MAKER_TYPES, MOTION_FILMS, VID_PORT_RE, display_name
+from .game_networks import network_recipe
+from .graph import (CLIP_PORT_RE, EDIT_IMG_RE, GAME_NETWORKS, MAKER_TYPES, MOTION_FILMS, VID_PORT_RE,
+                    display_name)
 from .link_only import link_kind
 from .media import (GENERIC_MIMES, MEDIA_INLINE_MAX, MediaRef, as_url, inline_sizes, is_page_type, media_type,
                     request_too_large, sniff_mime)
@@ -1563,6 +1565,10 @@ def _run_endpoint(engine, node, inp, on_cost):
     return ep.endpoint_parse_response(target["mode"], resp, engine, url)
 
 
+def _run_network(engine, node, inp, on_cost):
+    return {"network": json_text(network_recipe(node))}
+
+
 def _run_maker(engine, node, inp, on_cost):
     from .makers import run_maker       # it needs the optional browser
     return run_maker(engine, node, inp, on_cost)
@@ -1607,6 +1613,7 @@ _EXECUTORS = {
     "vision": chat_nodes.run_vision,
     "decide": chat_nodes.run_decide,
     **dict.fromkeys(MAKER_TYPES, _run_maker),
+    **dict.fromkeys(GAME_NETWORKS, _run_network),
     **dict.fromkeys(MOTION_FILMS, _run_motion),
     "motiondirector": run_director,
     "image": image_nodes.run_image,

@@ -208,7 +208,7 @@ Do not pass a stranger's text to `Workflow.load`: it also opens files.
 
 | runs | node types |
 |---|---|
-| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, lipsync3d, spellforge, livingworlds, endpoint (POST to a URL in the graph; no NanoGPT key) |
+| local | text, upload (image/audio/video), mupload (3D asset), dupload (PDF or text file), choice, join, split, compare, comment, collisionnet, effectsnet, steeringnet, composite, mask, qr, lettering, vlettering†, slice-3d, sprite-stack-render, render3d, lipsync3d, spellforge, livingworlds, endpoint (POST to a URL in the graph; no NanoGPT key) |
 | local media† | localskeleton, moveset, resize, particles, animate2d, transitionimage, transitionvideo, vframes, combine, soundtrack, trim, trimvideo, overlayvideo, extractaudio, mixaudio |
 | NanoGPT | llm (incl. picture, sound, video and document input), image, edit, inpaint* (all three also make several pictures at once), vision, decide, tvideo, ivideo (both also from a list of shots), model3d‡, vedit (also new lips for a clip and films from a 3D layout), lipsync, music (also from a picture or a video by public link), remix, tts (also in the voice of a recording), transcribe, cleanvoice§, splitsong§, videosound§, game¶, draw2d¶, build3d¶, animated¶, skeleton, facerig¶, motiondirector, artdirector¶ |
 
@@ -326,6 +326,21 @@ Few models can do this. Those that did it in our test are in `GAME_BUILDERS` in
 Wire 3D models (GLB files) into `mesh`, `mesh2` and so on for a 3D game. It uses their
 animations. Wire videos into `vid1`, `vid2` and so on: behind the title, as a cutscene, or on a
 screen in the game's world. Videos need FFmpeg.
+
+To add a local network, connect its `network` output to the matching input on Game.
+For example, connect `effectsnet.network` to `game.effects`, choose `bloom` and ask
+Game to show a burst of petals whenever the frog lands.
+
+| Local step | Game input | Choices for `style`, default first |
+| --- | --- | --- |
+| `collisionnet` | `collision` | `rubber`, `stone`, `gel` |
+| `effectsnet` | `effects` | `sparks`, `dust`, `bloom` |
+| `steeringnet` | `steering` | `seek`, `orbit`, `evade` |
+
+All three accept a whole-number `strength` from 0 to 100 (default 70) and a `seed`
+from 0 to 9999 (default 1). Running just these steps makes repeatable JSON recipes
+without a browser or API key. Game still uses paid chat for the build. The saved
+page runs the selected networks locally through `window.kitNetwork`.
 
 The game is code that a model wrote, so it runs in Chromium's own sandbox and reaches no
 network. Where that sandbox cannot start, as in most containers, the step says so. Set

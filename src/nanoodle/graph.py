@@ -74,6 +74,10 @@ _REFERENCES = [REF_PORT_RE, REF_VIDEO_PORT_RE, REF_AUDIO_PORT_RE]
 _PEOPLE = ["presenter_image", "presenter_audio", "guest_image", "guest_audio"]
 _STEMS = ("vocals", "drums", "bass", "guitar", "piano", "other")
 
+# Local steps that write recipes for Game. Only Game asks a chat model to use one.
+GAME_NETWORKS = {"collisionnet": "collision", "effectsnet": "effects", "steeringnet": "steering"}
+NETWORK_PORTS = {port: kind for kind, port in GAME_NETWORKS.items()}
+
 # Node type registry. outputs = [(port, kind)] with the PRIMARY port first.
 # extra_source_ports can be wired but don't change how terminal outputs are derived. The picture steps also have
 # picture1 to picture99 (picture_number).
@@ -95,10 +99,13 @@ NODE_TYPES = {
     "compare":    {"title": "Compare",          "outputs": [("yes", "text"), ("no", "text")], "static": ["text"]},
     "llm":        {"title": "LLM",              "outputs": [("text", "text")], "static": ["audio", "video", "document"],
                    "dynamic": [IMG_PORT_RE], "network": True},
+    "collisionnet": {"title": "Collision Network", "outputs": [("network", "text")]},
+    "effectsnet": {"title": "Effects Network", "outputs": [("network", "text")]},
+    "steeringnet": {"title": "Steering Network", "outputs": [("network", "text")]},
     # 🎮 Steps in which a chat model writes a program and repairs it (makers.py). The first output of a game is
     # one web page. image, image2, …: pictures to use, or for the other two what it should look like.
     "game":       {"title": "Game",             "outputs": [("game", "game"), ("image", "image"), ("map", "image"), ("cast", "image"), ("report", "text")],
-                   "static": ["game", "audio"], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
+                   "static": ["game", "audio", *NETWORK_PORTS], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
     "draw2d":     {"title": "Draw 2D",          "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"), ("report", "text")],
                    "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
     "skeleton":   {"title": "Skeleton",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
@@ -249,6 +256,7 @@ _WIRE_FIELDS = {
     "compare": ("value",),      # a wired "op" that names none of the ways would count as "at least"
     "llm": ("model", "prompt", "system", "temperature", "maxTokens", "format",
             "reasoningEffort", "showThinking"),
+    **dict.fromkeys(GAME_NETWORKS, ("style", "strength", "seed")),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "facerig": ("model", "prompt", "reasoningEffort"),
     "lipsync3d": ("take", "strength", "expression", "blink", "dialogue", "cues"),
@@ -485,7 +493,7 @@ def sources_of(graph, links, port):
 
 def _wrong_motion_wire(source, target, link):
     """Keep a file out of a paid prompt, even in hand-written graphs."""
-    if target.type not in (*MOTION_STEPS, *ART_STEPS, "skeleton", "localskeleton", "moveset", "transitionvideo", "animated", "facerig", "lipsync3d") or is_run_if(link):
+    if target.type not in (*GAME_NETWORKS, *MOTION_STEPS, *ART_STEPS, "skeleton", "localskeleton", "moveset", "transitionvideo", "animated", "facerig", "lipsync3d") or is_run_if(link):
         return None
     port = link.from_port
     kind = dict(outputs_of(source)).get(port)
@@ -496,6 +504,8 @@ def _wrong_motion_wire(source, target, link):
             kind = "text"
         elif re.fullmatch(r"images|layers|picture[1-9][0-9]?|frame[1-9][0-9]*", port):
             kind = "image"
+    if target.type in GAME_NETWORKS:
+        return None if kind == "text" else "Connect text to this network setting."
     if target.type in ART_STEPS:
         if link.to_port == "image":
             return None if kind == "image" else "Connect a picture to Palette image."
@@ -553,6 +563,11 @@ def wire_problem(graph, link):
         return "invalid-target-port", (f'Node "{dst}" has no input port "{port or "(missing)"}". '
                                        f'Reconnect its wire from node "{src}".')
     if source.type in NODE_TYPES and target.type in NODE_TYPES:
+        if target.type == "game" and port in NETWORK_PORTS:
+            expected = NETWORK_PORTS[port]
+            if source.type != expected or link.from_port != "network":
+                title = NODE_TYPES[expected]["title"]
+                return "invalid-target-port", f"{wire}: {port} takes only the network output of {title}"
         wrong = _wrong_motion_wire(source, target, link)
         if wrong:
             return "invalid-target-port", f"{wire}: {wrong}"

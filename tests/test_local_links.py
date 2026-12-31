@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from nanoodle import NanoodleError, Workflow
 from nanoodle.engine import Engine
+from nanoodle.graph import NETWORK_PORTS
 from nanoodle.media import make_data_url, parse_data_url, sound_format
 from nanoodle.transport import HttpResponse
 from nanoodle.web_address import web_address
@@ -241,7 +242,7 @@ class EndpointTest(unittest.TestCase):
         files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
         block = Path(__file__).parents[1] / "conformance/cases/media/fixtures/jaw.glb"
         model = make_data_url(block.read_bytes(), "model/gltf-binary")
-        texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list")
+        texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list", *NETWORK_PORTS)
         fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
         catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}],
                    "audio": [{"id": "m", "supported_parameters": {"image_url": {}, "video_url": {}}}]}

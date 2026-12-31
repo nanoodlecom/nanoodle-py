@@ -131,6 +131,10 @@ class WorkflowReference(unittest.TestCase):
                     if kind in ("skeleton", "localskeleton", "moveset"):
                         self.assertIn("Connect a GLB", wire_issue(graph, Link("l0", *source, "step", port)))
                         source = ("body", "model")
+                    if kind == "game" and port in ("collision", "effects", "steering"):
+                        self.assertIn("takes only the network output", wire_issue(graph, Link("l0", *source, "step", port)))
+                        graph.nodes[port] = Node(port, port + "net", {})
+                        source = (port, "network")
                     if kind == "transitionvideo":
                         self.assertIn("Connect a video", wire_issue(graph, Link("l0", *source, "step", port)))
                         source = ("clip", "video")

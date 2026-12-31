@@ -14,7 +14,7 @@ from .documents import check_document, store_document
 from .errors import NanoodleError
 from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
                      safe_json, text_of, timeout_ms, wired_text)
-from .graph import ART_GENERATORS, MOTION_FILMS, NODE_TYPES
+from .graph import ART_GENERATORS, GAME_NETWORKS, MOTION_FILMS, NETWORK_PORTS, NODE_TYPES
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import (MEDIA_INLINE_MAX, MediaRef, as_url, is_data_url, kind_of_file, make_data_url, media_from_file,
                     request_too_large)
@@ -36,7 +36,7 @@ def _field_kinds():
              ("inpaint", "image"): "image", ("inpaint", "mask"): "image", ("model3d", "image"): "image"}
     for specs in (INPUT_SPECS, SETTING_SPECS):
         for ntype, rows in specs.items():
-            if ntype in (*MOTION_FILMS, "transitionvideo"):   # these steps validate raw settings
+            if ntype in (*MOTION_FILMS, *GAME_NETWORKS, "transitionvideo"):   # these steps validate raw settings
                 continue
             kinds.update({(ntype, row[0]): row[2] for row in rows})
     return kinds
@@ -49,7 +49,7 @@ def _option_words(options):
 def _field_words():
     """(node type, field) -> the words of every yes/no field and closed list of choices, for known_word."""
     words = {(ntype, field): BOOLEAN_WORDS if kind == "boolean" else _option_words(options)
-             for ntype, rows in SETTING_SPECS.items() if ntype not in (*MOTION_FILMS, "transitionvideo")
+             for ntype, rows in SETTING_SPECS.items() if ntype not in (*MOTION_FILMS, *GAME_NETWORKS, "transitionvideo")
              for field, _label, kind, _default, options, *more in rows
              if kind == "boolean" or (kind == "select" and options and not (more and more[0].get("open")))}
     del words["decide", "gate"]     # it stops everything below it, so only true and "true" switch it on
@@ -63,7 +63,7 @@ _TEXT_KINDS = ("text", "textarea", "model")
 _READERS = {"number": (number_of, "a number"), "color": (color_of, "a color such as #efe6d2")}
 # Text arrives here, at every port called "text" and where a video step takes a list as JSON; every
 # other input port takes media. A document is always the file itself.
-_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode"), "llm": ("document",)}
+_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode"), "llm": ("document",), "game": NETWORK_PORTS}
 
 
 def _json_of(kind):

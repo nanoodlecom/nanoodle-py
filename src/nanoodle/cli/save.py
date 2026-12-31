@@ -10,7 +10,7 @@ import threading
 
 from .. import MediaRef, NanoodleError
 from ..fields import wired_text
-from ..graph import outputs_of
+from ..graph import GAME_NETWORKS, outputs_of
 from ..media import is_data_url
 from ..requirements import UPLOAD_FIELDS
 from ..result import main_port
@@ -127,7 +127,7 @@ def _suffix(port):
 
 def _text_ending(node, port, position):
     """json for what a port holds as data, else txt."""
-    if node.type == "artdirector" and port == "plan":
+    if node.type == "artdirector" and port == "plan" or node.type in GAME_NETWORKS and port == "network":
         return "json"
     return "json" if position and node.type != "split" and port not in ("text", "report") else "txt"
 
