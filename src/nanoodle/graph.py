@@ -273,7 +273,7 @@ _WIRE_FIELDS = {
                  "turntable", "duration", "fps"),
     "sprite-stack-render": ("yaw", "pitch", "spacing", "scale", "turntable", "fps", "duration",
                             "yawStart", "yawEnd"),
-    "resize": ("mode", "width", "height"),
+    "resize": ("mode", "width", "height", "focusX", "focusY"),
     "composite": ("layout", "scale", "x", "y", "gap", "background"),
     "mask": ("from", "level", "grow", "invert"),
     "qr": ("text", "look", "codeTexture", "codeColor", "backTexture", "backColor", "place"),
@@ -294,7 +294,7 @@ _WIRE_FIELDS = {
     "mixaudio": ("mode",),
     "trimvideo": ("start", "length", "size"),
     "transitionvideo": ("effect", "duration"),
-    "overlayvideo": ("place", "x", "y", "scale", "start", "ending", "sound"),
+    "overlayvideo": ("place", "x", "y", "scale", "fitInside", "start", "ending", "sound"),
     "music": (*_AUDIO_FIELDS, "lyrics", "instrumental", "duration", "num_samples", "negative_prompt", "seed"),
     "remix": (*_AUDIO_FIELDS, "lyrics", "duration", "music_mode", "strength", "repainting_start", "repainting_end"),
     "tts": (*_AUDIO_FIELDS, "voice", "language", "speed", "instructions"),
@@ -756,14 +756,14 @@ def materialize(data, warnings=None):
     return graph
 
 
-def topo_order(graph, links=None):
-    """Kahn topological order over non-comment nodes; cycles raise naming the nodes. ``links`` are the valid ones
-    when none are given.
+def topo_order(graph, links=None, *, include_notes=False):
+    """Kahn topological order over runnable nodes, with valid links unless specified.
+    Inspection orders even sticky notes to preserve the order of sinks with broken wires.
 
     Every wire counts, also a second one between the same two nodes: that
     decides which of two equal output names gets the suffix, as in JavaScript.
     """
-    ids = [nid for nid, n in graph.nodes.items() if not n.spec().get("note")]
+    ids = [nid for nid, n in graph.nodes.items() if include_notes or not n.spec().get("note")]
     indeg = {nid: 0 for nid in ids}
     down = {nid: [] for nid in ids}
     for l in graph.valid_links() if links is None else links:
