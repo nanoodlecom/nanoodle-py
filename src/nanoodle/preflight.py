@@ -555,7 +555,7 @@ def check_steps(planner, steps):
             check_step(step.node, step.ports, step.later, planner.catalog, step.media, step.blank, step.lists, picture,
                        "text" in step.taken, step.spoken, planner.link_to(node), planner.meshes_to(node),
                        sources=partial(sources_of, graph, wires.inbound(node.id)),
-                       sure_motion_port=partial(planner.sure_motion_port, node.id))
+                       sure_motion_port=partial(planner.sure_motion_port, node.id), taken=step.taken)
             planner.check_words(node)
             check_still_render(wires.inbound(node.id), planner.still_of, lambda link: True)
             _check_locked_inputs(step.node, {*step.ports, *step.blank, *step.later})

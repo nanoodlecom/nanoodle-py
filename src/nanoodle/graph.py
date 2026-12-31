@@ -75,7 +75,7 @@ _PEOPLE = ["presenter_image", "presenter_audio", "guest_image", "guest_audio"]
 _STEMS = ("vocals", "drums", "bass", "guitar", "piano", "other")
 
 # Local steps that write recipes for Game. Only Game asks a chat model to use one.
-GAME_NETWORKS = {"collisionnet": "collision", "effectsnet": "effects", "steeringnet": "steering"}
+GAME_NETWORKS = {"collisionnet": "collision", "effectsnet": "effects", "steeringnet": "steering", "voicenet": "voice"}
 NETWORK_PORTS = {port: kind for kind, port in GAME_NETWORKS.items()}
 
 # Node type registry. outputs = [(port, kind)] with the PRIMARY port first.
@@ -104,6 +104,7 @@ NODE_TYPES = {
     "steeringnet": {"title": "Steering Network", "outputs": [("network", "text")]},
     # 🎮 Steps in which a chat model writes a program and repairs it (makers.py). The first output of a game is
     # one web page. image, image2, …: pictures to use, or for the other two what it should look like.
+    "voicenet": {"title": "Voice Network", "outputs": [("network", "text")]},
     "game":       {"title": "Game",             "outputs": [("game", "game"), ("image", "image"), ("map", "image"), ("cast", "image"), ("report", "text")],
                    "static": ["game", "audio", *NETWORK_PORTS], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
     "draw2d":     {"title": "Draw 2D",          "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"), ("report", "text")],
@@ -259,7 +260,8 @@ _WIRE_FIELDS = {
     **dict.fromkeys(GAME_NETWORKS, ("style", "strength", "seed")),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "facerig": ("model", "prompt", "reasoningEffort"),
-    "lipsync3d": ("take", "strength", "expression", "blink", "dialogue", "cues"),
+    "voicenet": ("speaker", "delivery", "pace", "pronunciations"),
+    "lipsync3d": ("mode", "take", "strength", "expression", "blink", "dialogue", "cues"),
     "animated": (*_MAKER_FIELDS, "clip", "duration", "loop"),
     "artdirector": ("model", "prompt", "plan"),
     "spellforge": ("spell", "blendWith", "blend", "intensity", "seed", "duration", "frames", "color", "plan"),
@@ -568,6 +570,9 @@ def wire_problem(graph, link):
             if source.type != expected or link.from_port != "network":
                 title = NODE_TYPES[expected]["title"]
                 return "invalid-target-port", f"{wire}: {port} takes only the network output of {title}"
+        if (target.type == "game" and link.from_port == "network" and source.type in GAME_NETWORKS
+                and (port in ("audio", "game") or re.fullmatch(r"(?:image|mesh|vid)[0-9]*", port))):
+            return "invalid-target-port", f"{wire}: connect this network to Network on Game."
         wrong = _wrong_motion_wire(source, target, link)
         if wrong:
             return "invalid-target-port", f"{wire}: {wrong}"
@@ -683,6 +688,7 @@ def materialize(data, warnings=None):
 
     nodes = {}
     legacy_morphs = set()
+    preview_voices = set()
     for position, raw in enumerate(raw_nodes, 1):
         def invalid(issue):
             return NanoodleError(f"node at position {position} {issue}", code="invalid-node-record")
@@ -701,6 +707,9 @@ def materialize(data, warnings=None):
             raise invalid("has a missing or invalid type (expected a non-empty string)")
         if ntype in IMAGE_TRANSITIONS:
             ntype = "transitionimage"
+        if ntype == "voicenetwork":
+            preview_voices.add(nid)
+            ntype = "voicenet"
         if ntype == "audio":  # legacy alias
             ntype = "tts"
         if ntype == "decide-branch":
@@ -750,6 +759,8 @@ def materialize(data, warnings=None):
         (fn, fp), (tn, tp) = _endpoint(raw.get("from")), _endpoint(raw.get("to"))
         # migration: legacy music/tts inbound "text" port is now "prompt"
         target = graph.node(tn)
+        if fn in preview_voices and fp == "voice" and target and target.type == "game" and tp == "voice":
+            fp = "network"
         if tp == "fit" and tn in legacy_morphs:
             tp = "morphFit"
         if tp == "text" and target is not None and target.type in ("music", "tts"):

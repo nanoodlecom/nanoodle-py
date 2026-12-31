@@ -10,7 +10,7 @@ import unittest
 
 import nanoodle
 from nanoodle import Workflow
-from nanoodle.graph import Graph, Link, NODE_TYPES, Node, wire_issue
+from nanoodle.graph import Graph, Link, NETWORK_PORTS, NODE_TYPES, Node, wire_issue
 from tests.harness import MockNanoGPT, chat_response, image_response
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -131,9 +131,9 @@ class WorkflowReference(unittest.TestCase):
                     if kind in ("skeleton", "localskeleton", "moveset"):
                         self.assertIn("Connect a GLB", wire_issue(graph, Link("l0", *source, "step", port)))
                         source = ("body", "model")
-                    if kind == "game" and port in ("collision", "effects", "steering"):
+                    if kind == "game" and port in NETWORK_PORTS:
                         self.assertIn("takes only the network output", wire_issue(graph, Link("l0", *source, "step", port)))
-                        graph.nodes[port] = Node(port, port + "net", {})
+                        graph.nodes[port] = Node(port, NETWORK_PORTS[port], {})
                         source = (port, "network")
                     if kind == "transitionvideo":
                         self.assertIn("Connect a video", wire_issue(graph, Link("l0", *source, "step", port)))
