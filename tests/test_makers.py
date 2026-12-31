@@ -417,6 +417,21 @@ def streamed(text, thought="", size=50, tail=b"data: [DONE]\n\n"):
     return HttpResponse(200, {"content-type": "text/event-stream"}, b": hold on\n\n" + b"".join(body) + tail)
 
 
+class MovesetTest(unittest.TestCase):
+    def test_an_invalid_take_stops_before_the_skeleton_request(self):
+        mesh = Path(__file__).parents[1] / "conformance" / "cases" / "media" / "fixtures" / "standing.glb"
+        for take in ("-1", 9, 1.5, "bad", False, []):
+            with self.subTest(take=take):
+                data = graph("skeleton", {"mesh": make_data_url(mesh.read_bytes(), "model/gltf-binary")})
+                data["nodes"].append({"id": "moves", "type": "moveset", "fields": {"take": take}})
+                data["links"].append({"from": {"node": "x", "port": "model"}, "to": {"node": "moves", "port": "mesh"}})
+                asked = []
+                wf = Workflow.from_dict(data, api_key="test-key", http=lambda *a, **_k: asked.append(a))
+                with self.assertRaises(NanoodleError) as caught:
+                    wf.run()
+                self.assertEqual((caught.exception.code, asked), ("invalid-setting", []))
+
+
 class EstimateTest(unittest.TestCase):
     """What docs/ESTIMATE.md says, at 1 USD a million tokens in and 10 out."""
 

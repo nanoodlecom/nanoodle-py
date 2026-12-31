@@ -82,6 +82,8 @@ INPUT_SPECS = {
     "game":    [("prompt", "Game idea",         "textarea", False, None),
                 ("game",   "Game to change",    "textarea", True, None)],
     "draw2d":  [("prompt", "Drawing",           "textarea", False, None)],
+    "localskeleton": [("prompt", "Fitting notes", "textarea", True, None)],
+    "skeleton": [("prompt", "Fitting notes",   "textarea", True, None)],
     "build3d": [("prompt", "3D model",          "textarea", False, None)],
     "facerig": [("prompt", "Face notes", "textarea", True, None)],
     "animated": [("prompt", "How should it move?", "textarea", False, None)],
@@ -120,6 +122,10 @@ _EDIT_DIMENSIONS = [("size", "Size", "select", "", None),
                     ("aspect", "Aspect ratio", "select", None, _ASPECTS, _OPEN),
                     ("duration", "Duration", "select", None, ["5", "10"], _OPEN), *_FILM]
 _EFFORTS = ["default", "low", "medium", "high"]
+MOTION_PACKS = ["All", "Starter", "Travel", "Combat", "Reactions", "Gestures"]
+MOTION_NAMES = MOTION_PACKS + ["Idle", "Walk", "Run", "Jump", "Punch", "Kick",
+                "Slash", "Block", "Dodge", "Flinch", "Jab", "Duck", "Sneak", "Limp", "Backpedal", "Sidestep", "Look", "Wave",
+                "Recoil", "Stagger", "Throw", "Taunt", "Laugh", "Bow"]
 _CRAFT = [("model", "Model", "model", None, None),
           ("rounds", "Improvements at most", "number", "2", None),
           ("reasoningEffort", "Reasoning effort", "select", "low", _EFFORTS, _OPEN)]
@@ -159,6 +165,10 @@ SETTING_SPECS = {
              ("rounds", "Repairs at most", "number", "3", None),
              ("reasoningEffort", "Reasoning effort", "select", "default", _EFFORTS, _OPEN)],
     "draw2d": _CRAFT,
+    "skeleton": [_CRAFT[0]],
+    "moveset": [("moves", "Clips", "select", "All", MOTION_NAMES, _OPEN),
+                ("take", "Take", "select", "1", list("123456780")),
+                ("speed", "Playback speed", "number", "1", None, {"min": 0.25, "max": 3})],
     "build3d": _CRAFT,
     "facerig": [_CRAFT[0], _CRAFT[2]],
     "lipsync3d": [("take", "Gesture take", "number", "1", None, {"min": 1, "max": 8}),

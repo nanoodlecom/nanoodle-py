@@ -15,7 +15,7 @@ from PIL import Image
 
 from nanoodle import NanoodleError
 from nanoodle.engine import Engine, NodeCancelled
-from nanoodle.graph import MAKER_TYPES, Node
+from nanoodle.graph import CHAT_MAKERS, Node
 from nanoodle.inline_images import model_image
 from nanoodle.media import MEDIA_INLINE_MAX, make_data_url, parse_data_url
 from nanoodle.picture_size import header_size, picture_limit, size_limit
@@ -62,7 +62,8 @@ class SizeTest(unittest.TestCase):
 
     def test_the_limit_of_a_chat_model_counts_in_every_step_that_shows_it_pictures(self):
         catalog = {"chat": [{"id": "m", "supported_parameters": {"input_image_constraints": {"provider": {"max_width": 100}}}}]}
-        for kind in ("llm", "vision", *MAKER_TYPES):
+        self.assertIsNone(picture_limit(catalog, Node("x", "moveset", {"model": "m"})))
+        for kind in ("llm", "vision", *CHAT_MAKERS):
             with self.subTest(kind):
                 self.assertEqual(picture_limit(catalog, Node("x", kind, {"model": "m"}))((400, 200)), (100, 50))
 
