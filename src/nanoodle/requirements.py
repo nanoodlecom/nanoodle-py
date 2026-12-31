@@ -19,7 +19,7 @@ from .decide import check_decide_images, decide_mode, decide_question_for
 from .documents import check_document, check_known_request
 from .endpoint import endpoint_resolve_target, endpoint_url
 from .errors import NanoodleError
-from .fields import choice_options, is_blank, number_of, strict_json
+from .fields import choice_options, is_blank, is_scalar, number_of, strict_json
 from .game_networks import network_recipe
 from .graph import (ART_STEPS, CLIP_PORT_RE, EDIT_IMG_RE, GAME_NETWORKS, IMG_PORT_RE, CHAT_MAKERS, MOTION_FILMS,
                     NODE_TYPES, SOUND_PORT_RE, VID_PORT_RE, optional_node)
@@ -549,7 +549,11 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
 def _check_face(node, wired, ports, taken, sources):
     def text(key):
         value = node.fields.get(key)
-        return "" if key in wired or value is None else js_trim(js_string(value))
+        if key in wired or value is None:
+            return ""
+        if node.type == "lipsync3d" and not is_scalar(value):
+            bad(f"Check Lip Sync 3D's {key} setting.")
+        return js_trim(js_string(value))
 
     def bad(message):
         raise NanoodleError(message, code="invalid-setting")
