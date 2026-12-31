@@ -161,6 +161,29 @@ class EstimateSettingsTest(unittest.TestCase):
         edit["billing"] = "max(4,\x85ceil(source))"
         self.unpriced(self.edit(row), "U+0085 is not whitespace in a JavaScript formula")
 
+    def test_input_plus_output_bills_measured_seconds_and_keeps_fractional_quotes_uncertain(self):
+        pricing = {"video_edit_billing": "input plus output seconds", "video_edit_per_second_by_resolution": {"720p": 0.22},
+                   "per_second_by_resolution": {"720p": 0.36, "1080p": 0.90}}
+        row = {"id": "m", "pricing": pricing, "supported_parameters": {"parameters": {
+            "duration": _select("5", "5", "10"), "resolution": _select("720p", "720p", "1080p")}}}
+
+        def price(seconds, strict=False, resolution="720p", **opts):
+            step = ("vedit", {"duration": "5", "resolution": resolution, "modelOpts": opts})
+            return line(step, "video", row, strict, ("vupload", {"duration": seconds}), "video")
+
+        self.near(price(10, strict=True), 3.30)
+        self.near(price(5.1), 2.222)
+        self.assertEqual(price(5.1)["basis"], "guess")
+        self.unpriced(price(5.1, strict=True))
+        self.unpriced(price(10, resolution="1080p"))
+        self.unpriced(price("5 seconds"))
+        for task in (False, 0, ["edit"]):
+            self.unpriced(price(10, task=task), task)
+        row["supported_parameters"]["parameters"]["duration"] = {"type": "number"}
+        self.unpriced(line(("vedit", {"duration": "5 seconds"}), "video", row, False, ("vupload", {"duration": 10}), "video"))
+        del pricing["video_edit_per_second_by_resolution"]
+        self.unpriced(price(10))
+
     def test_a_measured_input_needs_a_known_source_for_strict_pricing(self):
         row = {"id": "m", "supported_parameters": {"parameters": {}}, "pricing": {
             "unit": "USD/input_video_second", "default_resolution": "source",

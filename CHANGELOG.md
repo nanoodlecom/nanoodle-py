@@ -5,6 +5,7 @@
 ### Fixed
 - Seedance 2.6 estimates use the source clip’s length for extensions, edits and motion control. Extensions also bill the new segment. A missing source length or rate leaves the step unpriced.
 - Seedance 2.0 Turbo and Mini edits now bill source and output separately. Seedance 2.5 Flash enforces whole source seconds and each job’s duration limits.
+- Seedance 2.5 Standard and Turbo edits now bill the sum of source and requested seconds. Fractional source lengths give an approximate price because the catalog provides no rounding rule.
 - Estimates use the source length for 3D to Video, Background Remover Pro, Depth Pro 2, Kandinsky Video SR, DreamActor V2 and MAGI 2.5 edits. MAGI extensions bill only the added seconds after checking the source minimum.
 - MP4 durations account for reordered video frames, avoiding an undercount when a clip crosses a billing boundary.
 

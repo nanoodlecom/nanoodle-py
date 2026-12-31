@@ -39,6 +39,9 @@ def video_source_job(p, opts):
     if billing == ("rate x (source-video seconds + output seconds), rounded up;"
                    " standard bills the source for at least 2 s"):
         return "variant"
+    # Older nested video_edit prices have a different contract.
+    if p.get("video_edit_billing") == "input plus output seconds" and p.get("video_edit") is None:
+        return "input_output"
     opts, unit = _dict(opts), p.get("unit")
     # Subtitles share the input unit but bill by the minute with separate surcharges.
     if unit == "USD/input_video_second" and (_truthy(p.get("per_second_by_resolution"))
@@ -131,6 +134,27 @@ def video_source_usd(p, f, dur, sp=None):
     def tier(table):
         return _positive(_dict(table).get(resolution)) if isinstance(resolution, str) else None
 
+    if job == "input_output":
+        opts = _dict(f.get("modelOpts"))
+        mode = opts.get("mode")
+        selected = _first(opts.get("task"), "") if mode in (None, "", "auto") else mode
+        if selected not in ("", "auto", "edit", "video-edit"):
+            return None
+        rate = tier(p.get("video_edit_per_second_by_resolution"))
+        output = _positive(_first(f.get("duration"), p.get("default_duration")))
+        low = _positive(_first(p.get("min_duration"), 1))
+        high = _positive(_first(p.get("max_duration"), 2 ** 53 - 1))
+        if not rate or not output or not _whole_seconds(output, low, high):
+            return None
+        # The edit rate replaces generation and all reference-video charges.
+        p.get("per_second_by_resolution")
+        p.get("video_reference_per_second_by_resolution")
+        p.get("video_reference_input_per_second")
+        p.get("video_reference_output_per_second_by_resolution")
+        p.get("video_reference_minimum_per_output_second_by_resolution")
+        if not seconds.is_integer():
+            _guess("the catalog does not say how fractional source seconds are rounded")
+        return rate * (seconds + output)
     if job == "added":
         least, rate = _positive(p.get("min_source_seconds")), _positive(p.get("per_second"))
         if (not rate or not least or seconds < least
