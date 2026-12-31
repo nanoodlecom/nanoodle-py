@@ -54,6 +54,10 @@ def video_source_job(p, opts):
     if unit == "USD/added_second" and opts.get("mode") == "video-extend":
         return "added"
     mode = opts.get("mode")
+    if mode == "reference-to-video":
+        rule = _dict(p.get("with_video_reference")).get("billing")
+        formula = "output+max(ceil(2*output/3),ceil(sum(max(2,clip))))"
+        return "with_video_reference" if isinstance(rule, str) and _BILLING_SPACE_RE.sub("", rule) == formula else None
     if not _truthy(mode) or mode == "auto":
         task = opts.get("task")
         mode = task if _truthy(task) else ""
@@ -186,12 +190,20 @@ def video_source_usd(p, f, dur, sp=None):
     if p.get("type") == "seedance25-flash":
         return _flash_usd(p, job, seconds, dur, tier)
     # Seedance 2.6: the selected job replaces generation, reference and generic edit rates.
-    rate = tier(_dict(p.get(job)).get("per_second_by_resolution"))
+    own = _dict(p.get(job))
+    rate = tier(own.get("per_second_by_resolution"))
     if not rate:
         return None
     p.get("per_second_by_resolution")
     p.get("with_video_reference")
     p.get("video_edit")
+    if job == "with_video_reference":
+        limit = _positive(own.get("max_reference_seconds"))
+        output = _positive(_first(f.get("duration"), p.get("default_duration")))
+        if (not limit or seconds > limit or not output or f.get("ref_videos")
+                or not _whole_seconds(output, _positive(p.get("min_duration")), _positive(p.get("max_duration")))):
+            return None
+        return rate * (output + max(math.ceil(2 * output / 3), 2, source))
     if job != "video_extend":
         return rate * max(4, source)
     low, high = _num(p.get("min_duration")), _num(p.get("max_duration"))

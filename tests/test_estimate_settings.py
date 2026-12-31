@@ -161,6 +161,27 @@ class EstimateSettingsTest(unittest.TestCase):
         edit["billing"] = "max(4,\x85ceil(source))"
         self.unpriced(self.edit(row), "U+0085 is not whitespace in a JavaScript formula")
 
+    def test_a_reference_job_needs_one_unambiguous_video(self):
+        rule = {"billing": "output+max(ceil(2*output/3), ceil(sum(max(2, clip))))",
+                "max_reference_seconds": 30, "per_second_by_resolution": {"720p": 0.23}}
+        row = {"id": "m", "pricing": {"with_video_reference": rule, "min_duration": 4, "max_duration": 30},
+               "supported_parameters": {"parameters": {"duration": _select("5", "5"),
+                                                       "resolution": _select("720p", "720p", "1080p")}}}
+
+        def price(extra=None, wired=None, resolution="720p"):
+            opts = {"mode": "reference-to-video", **(extra or {})}
+            return self.edit(row, strict=False, wired=wired, modelOpts=opts, resolution=resolution)
+
+        for port in ("refvideo", "refvideo2", "video"):
+            self.unpriced(price(wired=port), port)
+        for key in ("reference_videos", "reference_video_urls", "referenceVideos"):
+            for value in (["x"], {"toString": "[]"}, 0, False, "more"):
+                self.unpriced(price({key: value}), (key, value))
+            for value in (None, [], " ", "[ ]"):
+                self.near(price({key: value}), 2.30, (key, value))
+        self.unpriced(price(resolution="1080p"))
+        self.near(price({"videoUrl": "https://example.invalid/stale.mp4"}), 2.30)
+
     def test_input_plus_output_bills_measured_seconds_and_keeps_fractional_quotes_uncertain(self):
         pricing = {"video_edit_billing": "input plus output seconds", "video_edit_per_second_by_resolution": {"720p": 0.22},
                    "per_second_by_resolution": {"720p": 0.36, "1080p": 0.90}}

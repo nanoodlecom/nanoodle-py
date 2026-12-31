@@ -53,7 +53,7 @@ from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_i
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .fields import is_blank, is_filled, json_text, round_half_up
-from .graph import EDIT_IMG_RE, IMG_PORT_RE, Graph, Link, Node, feeds_input
+from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_VIDEO_PORT_RE, Graph, Link, Node, feeds_input
 from .image_options import image_model_opts, option_cost, row_options
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
 from .lora import takes_lora
@@ -2287,6 +2287,19 @@ def _scored_clip(node, row, wiring):
 _NO_REFS_TEXT_RE = re.compile(r"{0}*(?:\[{0}*\])?{0}*".format(_WS))
 
 
+def _single_reference_clip(node, wiring, opts):
+    """Only the primary video has a measured duration. Extra wires or saved reference lists make the sum unknown."""
+    if wiring.ports(node, REF_VIDEO_PORT_RE) or sum(_to(link)[1] == "video" for link in wiring.into(node)) != 1:
+        return False
+    for key in REF_KEYS["refvideo"]:
+        value = opts.get(key)
+        if value is None or value == []:
+            continue
+        if not isinstance(value, str) or not _NO_REFS_TEXT_RE.fullmatch(value):
+            return False
+    return True
+
+
 def _has_authored_video_refs(options):
     o = _dict(options)
     for key in REF_KEYS["ref"]:
@@ -2719,6 +2732,8 @@ def _node_unit_usd(node, m, wiring):
         quote = dict(_input_video_price_fields(pg, _video_request_fields(m, f, ntype, sent), source, None),
                      modelOpts=run.job_opts, clip=ntype == "vedit", sourceJob=source_job, **run.counts)
         if source_job:
+            if source_job == "with_video_reference" and not _single_reference_clip(node, wiring, run.job_opts):
+                return None
             seconds, certain = length_of(wiring.before(node, "video"), wiring, _num)
             if not _gt(seconds, 0) or not math.isfinite(seconds):
                 return None
