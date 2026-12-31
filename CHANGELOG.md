@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.1 (2026-12-31)
+
+### Fixed
+- Lip Sync 3D now rejects saved arrays and objects for speech mode, expression and blink before starting paid work. A wire can still replace a stale setting.
+
 ## 0.24.0 (2026-12-31)
 
 ### Added

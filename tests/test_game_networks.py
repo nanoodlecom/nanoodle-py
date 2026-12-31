@@ -64,9 +64,9 @@ class GameNetworks(unittest.TestCase):
             return {"game": "data:text/html;base64,PGI+"}
 
         http = Mock(side_effect=AssertionError("unexpected provider request"))
-        game = node("g", "game", model="m", prompt="Build a pond.", networks="untrusted")
-        ports = ("collision", "effects", "steering")
-        for active in ((), ports[:1], ports):
+        ports = ("collision", "effects", "steering", "voice")
+        for active, fields in (((), {}), (ports[:1], {"voice": None}), (ports[:3], {"voice": "  "}), (ports, {"voice": ""})):
+            game = node("g", "game", model="m", prompt="Build a pond.", networks="untrusted", **fields)
             wf = Workflow.from_dict({
                 "nodes": [game, *(node(p, p + "net") for p in active)],
                 "links": [link(p, "network", "g", p) for p in active],
@@ -107,3 +107,27 @@ class GameNetworks(unittest.TestCase):
                         "invalid-target-port", "effects takes only the network output of Effects Network")
         self.refuse([node("p", "upload"), node("s", "steeringnet")], [link("p", "image", "s", "style")],
                     "invalid-target-port", "Connect text to this network setting")
+
+    def test_game_voice_requires_a_network_wire(self):
+        for voice in ([], [None], [""], {}, {"toString": "3"}, False, 0, "warm"):
+            with self.subTest(voice=voice):
+                game = node("g", "game", model="m", prompt="Build a pond.", voice=voice)
+                self.refuse([game], [], "invalid-setting", "Connect Voice Network")
+        self.refuse([node("t", "text", text='{"kind":"voice"}'), node("g", "game")],
+                    [link("t", "text", "g", "voice")], "invalid-target-port", "network output of Voice Network")
+
+    def test_voice_controls_and_lip_sync_choices_need_single_values(self):
+        for kind, fields in (("voicenet", {"speaker": "warm", "delivery": "gentle", "pace": 100,
+                                           "pronunciations": "Nyx = nicks"}),
+                             ("lipsync3d", {"mode": "game", "expression": "neutral", "blink": True})):
+            for key, valid in fields.items():
+                for value in ([valid], [], [None], {"toString": valid}):
+                    with self.subTest(kind=kind, key=key, value=value):
+                        self.refuse([node("n", kind, **{key: value})], [], "invalid-setting", key)
+
+    def test_valid_or_wired_lip_sync_mode_still_needs_a_face(self):
+        for mode in (None, "  ", "recording", " game "):
+            self.refuse([node("n", "lipsync3d", mode=mode, expression="happy", blink=False)],
+                        [], "missing-input", "Connect a face rig")
+        self.refuse([node("n", "lipsync3d", mode=["stale"]), node("t", "text", text="game")],
+                    [link("t", "text", "n", "mode")], "missing-input", "Connect a face rig")
