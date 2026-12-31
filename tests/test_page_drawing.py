@@ -30,6 +30,7 @@ from nanoodle.media import make_data_url
 from nanoodle.page_drawing import ASSETS, NO_WORDS, TOO_MANY_LETTERS, check_words, draw_texture
 from nanoodle.pictures import resize_crop_image
 from nanoodle.texture_recipe import texture_recipe
+from tests.test_vlettering import alive, started_by
 
 needs_browser = unittest.skipUnless(os.environ.get("NANOODLE_TEST_RENDER3D"), "requires Chromium")
 FIRST = {"v": 1, "a": 50, "b": -1, "mix": 0, "seed": 1, "size": 256}
@@ -368,16 +369,8 @@ class BrowserTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "reads /proc")
     def test_chromium_ends_by_itself_when_the_command_is_killed(self):
-        def started_by(pid):
-            found = [int(kid) for task in Path("/proc/%d/task" % pid).glob("*/children") for kid in task.read_text().split()]
-            return [*found, *(one for kid in found for one in started_by(kid))]
-
-        def runs(pid):
-            with contextlib.suppress(OSError):
-                return Path("/proc/%d/stat" % pid).read_text().rpartition(")")[2].split()[0] != "Z"
-
         def program(pid):
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
                 return Path("/proc/%d/cmdline" % pid).read_text()
             return ""
         with tempfile.TemporaryDirectory() as folder:
@@ -387,18 +380,25 @@ class BrowserTest(unittest.TestCase):
                 [sys.executable, "-m", "nanoodle", "run", str(graph), "--json"], stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, env={**os.environ, "TMPDIR": folder,
                                                 "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
-            while not any("--remote-debugging-pipe" in program(pid) for pid in started_by(command.pid)):
-                self.assertIsNone(command.poll())
-                time.sleep(0.02)
-            programs = started_by(command.pid)
-            command.kill()
-            command.wait()
+            try:
+                until = time.monotonic() + 60
+                while True:
+                    programs = started_by(command.pid)
+                    if any("--remote-debugging-pipe" in program(pid) for pid in programs):
+                        break  # Keep the snapshot that actually contains Chromium.
+                    self.assertIsNone(command.poll())
+                    self.assertLess(time.monotonic(), until, "Chromium did not start within 60 seconds")
+                    time.sleep(0.02)
+            finally:
+                command.kill()
+                command.wait(timeout=20)
             until = time.monotonic() + 20
-            while any(map(runs, programs)) and time.monotonic() < until:
+            while any(map(alive, programs)) and time.monotonic() < until:
                 time.sleep(0.02)
-            left = [pid for pid in programs if runs(pid)]
+            left = [pid for pid in programs if alive(pid)]
             for pid in left:
-                os.kill(pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
         self.assertEqual(left, [])
 
     def test_draws_inside_an_asyncio_loop(self):

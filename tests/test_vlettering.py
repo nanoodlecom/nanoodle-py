@@ -280,18 +280,37 @@ def listens(pid):
 def alive(pid):
     try:
         return Path("/proc/%d/stat" % pid).read_text().rpartition(")")[2].split()[0] != "Z"
-    except OSError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
 def started_by(pid):
     """The programs that ``pid`` started, and those that they started."""
+    try:
+        threads = list(Path("/proc/%d/task" % pid).iterdir())
+    except (FileNotFoundError, ProcessLookupError):
+        return []  # The process itself exited.
     found = []
-    with contextlib.suppress(OSError):
-        for path in Path("/proc/%d/task" % pid).glob("*/children"):
-            for child in map(int, path.read_text().split()):
-                found += [child, *started_by(child)]
+    for thread in threads:
+        try:
+            children = (thread / "children").read_text().split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # Only this thread exited. Check its siblings too.
+        for child in map(int, children):
+            found += [child, *started_by(child)]
     return found
+
+
+class ProcessTreeTest(unittest.TestCase):
+    def test_a_vanished_thread_does_not_hide_a_sibling_or_its_children(self):
+        threads = [Path("exiting"), Path("live")]
+        with (patch.object(Path, "iterdir", side_effect=[threads, threads, FileNotFoundError, []]),
+              patch.object(Path, "read_text", side_effect=[FileNotFoundError, "2 3", ProcessLookupError, "4"])):
+            self.assertEqual(started_by(1), [2, 4, 3])
+
+    def test_inaccessible_processes_are_not_mistaken_for_exited_ones(self):
+        with patch.object(Path, "iterdir", side_effect=PermissionError), self.assertRaises(PermissionError):
+            started_by(1)
 
 
 @needs_browser
