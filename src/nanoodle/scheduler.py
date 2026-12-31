@@ -17,7 +17,7 @@ from .atelier import check_design_sources
 from .branches import answers_yes_no, is_run_if, plan_branches
 from .decide import DecideGateClosed
 from .engine import NodeCancelled, disclose as _disclose
-from .errors import NanoodleError, RunError
+from .errors import MediaProgramStopped, NanoodleError, RunError
 from .fields import is_blank, wired_text
 from .graph import (CHAT_MAKERS, NODE_TYPES, Node, display_name, ensure_wired_frames, is_field_wire, picture_number,
                     sources_of)
@@ -520,6 +520,9 @@ class GraphRun(object):
             self._settle(nid, "gated", {"type": "node-gated", "message": str(gate), "yes": yes,
                                         "cost_usd": run.cost_usd})
         except Exception as error:   # noqa: BLE001 - collected per node
+            # A group signal can end ffmpeg and reach the worker before Python runs the handler on this thread.
+            if isinstance(error, MediaProgramStopped) and self.cancel is not None and self.cancel.is_set():
+                error = self.stopped or NodeCancelled("run cancelled")
             self._fail(nid, error)
         else:
             self._settle(nid, "done", {"type": "node-done", "ms": self._worked(nid), "cost_usd": run.cost_usd})

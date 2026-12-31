@@ -37,6 +37,12 @@ class NanoodleError(Exception):
             self.node_id, self.node_name = node_id, node_name
 
 
+class MediaProgramStopped(NanoodleError):
+    """A signal may have stopped a media program. A failure unless the run was stopped too."""
+
+    code = "media-failed"
+
+
 class UnsupportedNodeError(NanoodleError):
     """Raised at run start when the graph contains a node this library cannot execute.
 

@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -22,7 +23,7 @@ import time
 from typing import NamedTuple
 
 from . import mp4cat, wav
-from .errors import NanoodleError
+from .errors import MediaProgramStopped, NanoodleError
 from .fields import is_blank, number_of, round_half_up
 from .graph import MAX_FRAMES
 from .media import as_url, ext_for_mime, make_data_url, media_bytes, sniff_mime
@@ -168,8 +169,13 @@ def _end(p):
 
 
 def _exit_error(bin_name, p, said):
-    return NanoodleError("%s failed (exit %s): %s" % (
-        bin_name, p.returncode, _TEMP_PATH.sub("", said)[-400:] or "no message"), code="media-failed")
+    message = "%s failed (exit %s): %s" % (
+        bin_name, p.returncode, _TEMP_PATH.sub("", said)[-400:] or "no message")
+    # Popen reports a negative signal number. ffmpeg handles Ctrl-C and SIGTERM itself and exits with 255.
+    if p.returncode == 255 or any(-p.returncode == getattr(signal, name, None)
+                                  for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")):
+        return MediaProgramStopped(message)
+    return NanoodleError(message, code="media-failed")
 
 
 def _run(bin_name, args, timeout=_PROGRAM_TIMEOUT_S, cancel_check=None, deadline=None,
