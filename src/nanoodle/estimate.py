@@ -2225,10 +2225,11 @@ def avatar_clamp_secs(model, secs, pricing):
 
 
 def _lipsync_audio_seconds(node, wiring, port="audio"):
-    """Seconds the wired audio of an Avatar step will run, from the static graph."""
+    """Whole voice seconds and their certainty. A held file or cut takes precedence over saved duration."""
     src = wiring.source(node, port)
     if src is None:
-        return None
+        return Length(None, False)
+    seconds, known = length_of(_as_step(src), wiring)
     ts = wiring.source(src, "prompt")
     txt = ""
     if ts is not None:
@@ -2237,7 +2238,7 @@ def _lipsync_audio_seconds(node, wiring, port="audio"):
             txt = out["text"]
         elif _ntype(ts) == "text":
             txt = _fields(ts).get("text") or ""
-    return avatar_audio_est_seconds(src, txt, None)
+    return Length(avatar_audio_est_seconds(src, txt, seconds), known)
 
 
 def _source_seconds(node, wiring, *ports):
@@ -2756,20 +2757,19 @@ def _node_unit_usd(node, m, wiring):
         known = False
         if voiced:
             follows = "voice"
-            input_seconds, known = _source_seconds(node, wiring, "audio")
-            secs = _lipsync_audio_seconds(node, wiring)
+            secs, known = _lipsync_audio_seconds(node, wiring)
             if dubs:
                 follows, (clip_seconds, clip_known) = "clip or its sound", _source_seconds(node, wiring, "video")
                 if _gt(clip_seconds, 0) and _gt(secs, clip_seconds):
                     secs = math.ceil(clip_seconds)
-                input_seconds, known = secs, known and clip_known
+                known = known and clip_known
             if secs is None and (dubs or talk_key(run.entry)):
                 secs = EST["clipSeconds"]
             if "right_audio" in wire_keys:
                 # Two people: the longer voice when they speak together, both when they take turns. The catalog says so
                 # in words only.
                 _guess("the catalog bills two voices by the order they speak in, which it does not give as a price")
-                other = _lipsync_audio_seconds(node, wiring, "audio2")
+                other = _lipsync_audio_seconds(node, wiring, "audio2").seconds
                 if secs is not None and other is not None:
                     in_turn = js_string(run.job_opts.get("order") or "").startswith(("left_", "right_"))
                     secs = secs + other if in_turn else max(secs, other)
@@ -2782,8 +2782,8 @@ def _node_unit_usd(node, m, wiring):
             input_seconds, known = _source_seconds(node, wiring, "video")
             if run.hears and not by_source:
                 # A clip and a sound for its lips: nothing says which of the two the new video follows.
-                follows, voice = "clip or its sound", _lipsync_audio_seconds(node, wiring)
-                known = known and _ceil(input_seconds) == voice and _source_seconds(node, wiring, "audio")[1]
+                follows, (voice, voice_known) = "clip or its sound", _lipsync_audio_seconds(node, wiring)
+                known = known and _ceil(input_seconds) == voice and voice_known
                 input_seconds = _jmax(input_seconds or 0, voice or 0) or None
             if input_seconds is not None and not by_source:
                 quote = dict(quote, duration=input_seconds)

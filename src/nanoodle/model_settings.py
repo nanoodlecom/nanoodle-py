@@ -23,7 +23,8 @@ from .catalog import supported
 from .fields import (is_filled, is_scalar, is_true, is_word, json_text, number_of, round_half_up, tidy_number,
                      yes_no)
 from .models import (AIR_MODEL_RE, ASPECT_RATIO_MODELS, AUDIO_FORMAT_MODELS, AUDIO_LANGUAGE_RE, CUSTOM_AIR_MODEL,
-                     EXTRA_IMAGE_SIZES, FILLED_IN_LANGUAGES, SAMPLE_COUNT_MODELS, SOUND_EFFECT_RE)
+                     EXTRA_IMAGE_SIZES, FILLED_IN_LANGUAGES, SAMPLE_COUNT_MODELS, SOUND_EFFECT_RE,
+                     TEMPERATURE_LOCKED_RE)
 from .own_mask import OWN_MASK, lost_to_mask
 from .source_shape import shape_of, sides_of, source_shape
 from .steps import as_dict, model_of
@@ -173,7 +174,27 @@ def _overruled(copies, send):
 
 # ---- chat -----------------------------------------------------------------------
 
-def chat_settings(node, row):
+def temperature_limits(node, row):
+    """The range shared by automatic routes, if the final Text model declares one."""
+    if node.type != "llm" or TEMPERATURE_LOCKED_RE.search(model_of(node)):
+        return None
+    sampling = as_dict(as_dict(row).get("sampling_parameters"))
+    names = sampling.get("supported_parameters")
+    if (sampling.get("status") != "declared" or sampling.get("scope") != "automatic_routes"
+            or not isinstance(names, list) or not all(isinstance(name, str) for name in names)
+            or "temperature" not in names):
+        return None
+    limits = as_dict(as_dict(sampling.get("constraints")).get("temperature"))
+    if "minimum" not in limits and "maximum" not in limits:
+        return None
+    low, high = limits.get("minimum", 0), limits.get("maximum", 2)
+    # Saved fields accept numeric text. The catalog must give actual JSON numbers on both ends it supplies.
+    if type(low) in (int, float) and type(high) in (int, float) and 0 <= low <= high <= 2:
+        return tidy_number(low), tidy_number(high)
+    return None
+
+
+def chat_effort(node, row):
     """For an llm step. A blank effort is left to the provider, and thinking is never switched off for want of the
     chosen effort."""
     saved, row = node.fields.get("reasoningEffort"), as_dict(row)
@@ -188,6 +209,19 @@ def chat_settings(node, row):
     used = next((effort for effort in efforts if _is_same(value, effort)), instead)
     return ({} if used is None else {"reasoning_effort": used},
             [] if used == value else [{"field": "reasoningEffort", "value": value, "used": used}])
+
+
+def chat_settings(node, row):
+    """Fit the saved temperature or default after any setting wire has supplied its own fitted value."""
+    send, not_sent = chat_effort(node, row)
+    limits = temperature_limits(node, row)
+    if limits:
+        saved = number_of(node.fields.get("temperature"))
+        used = _clamp(0.8 if saved is None else saved, *limits)
+        send["temperature"] = used
+        if saved is not None and saved != used:
+            not_sent.append({"field": "temperature", "value": saved, "used": used})
+    return send, not_sent
 
 
 # ---- pictures -------------------------------------------------------------------
