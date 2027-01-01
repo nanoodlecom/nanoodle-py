@@ -72,10 +72,11 @@ class MetadataTest(unittest.TestCase):
         assert_unmarked_mp4(self, clean)
         with self.assertRaisesRegex(AssertionError, "SEI"):
             assert_unmarked_mp4(self, clip(frame=picture + mp4cat.packets_of(data, video.samples)[0]))
-        for tagged in (mp4cat.packets_of(data, sound.samples)[0], b"\xdc\x00Lavc61.3.100\x00"):
+        for tagged in (mp4cat.packets_of(data, sound.samples)[0], b"\xdc\x00Lavc61.3.100\x00", b"\xcc\x00Lavc\x00"):
             with self.assertRaisesRegex(AssertionError, "AAC encoder"):
                 assert_unmarked_mp4(self, clip(audio=tagged))
         assert_unmarked_mp4(self, clip(audio=b"\xc0\x00" + collision))  # empty fill before the data
+        assert_unmarked_mp4(self, clip(audio=b"\xca\x00Lavc"))  # the tag crosses the five-byte fill boundary
         with self.assertRaisesRegex(AssertionError, "encoder tag"):
             assert_unmarked_mp4(self, clean + b"\x00\x00\x00\x0cudtaLavf")
         for kind in (b"mvhd", b"tkhd", b"mdhd"):
