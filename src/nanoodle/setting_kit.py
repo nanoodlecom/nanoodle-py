@@ -11,7 +11,7 @@ from .fields import number_of
 from .graph import Node
 from .image_options import row_options
 from .model_settings import (catalog_format, choices_of, image_lists, image_settings, range_of, range_values,
-                             sample_rule, track_modes, video_settings, word_list)
+                             sample_rule, temperature_limits, track_modes, video_settings, word_list)
 from .models import SOUND_EFFECT_RE, TEMPERATURE_LOCKED_RE
 from .price_tables import video_lora_on
 from .source_shape import source_shape
@@ -178,10 +178,13 @@ def _sound_settings(node, row, catalog):
     return out
 
 
-def _chat_settings(model, row):
+def _chat_settings(node, row):
     """A chat model has these with or without a list that knows it."""
     can = as_dict(row).get("capabilities")
-    out = [] if TEMPERATURE_LOCKED_RE.search(model) else [Setting("temperature", "temperature", low=0, high=2)]
+    out = []
+    if not TEMPERATURE_LOCKED_RE.search(model_of(node)):
+        low, high = temperature_limits(node, row) or (0, 2)
+        out.append(Setting("temperature", "temperature", low=low, high=high))
     if not js_truthy(can) or js_truthy(as_dict(can).get("reasoning")):
         out.append(Setting("showThinking", "show thinking", onoff=True))
     return out
@@ -218,7 +221,7 @@ class SettingKit(object):
         if not self._kind:
             return _LOCAL.get(self._node.type, _PIECE)
         if self._kind == "chat":
-            return _chat_settings(model_of(self._node), self._row)
+            return _chat_settings(self._node, self._row)
         if self._kind == "audio":
             return _sound_settings(self._with(fields), self._row, self._catalog)
         read = _clip_settings if self._kind == "video" else _picture_settings
