@@ -115,7 +115,10 @@ class TestMotionDiff(unittest.TestCase):
     def test_a_last_hunk_that_is_cut_off(self):
         size = '@@ -5,4 +5,5 @@\n-  "size": 42,\n+  "size": 30,'
         self.refused(_HEADERS + size)
+        self.refused("```diff\n" + _HEADERS + size)
         self.assertIn('"size": 30', apply_motion_diff(_BEFORE, _HEADERS + size + "\n" + _CHANGE))
+        # The fence shows that the answer is whole, and that only the numbers are wrong.
+        self.assertIn('"size": 30', apply_motion_diff(_BEFORE, "```diff\n" + _HEADERS + size + "\n```"))
 
     def test_mixed_line_endings(self):
         size = '@@ -5 +5 @@\r\n-  "size": 42,\r\n+  "size": 30,\r\n'

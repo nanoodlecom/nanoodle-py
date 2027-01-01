@@ -57,9 +57,11 @@ def _opens(line):
 
 
 def _extract(answer):
+    """The diff, and whether the answer itself closes the last fence. An open one may have been cut off."""
     if not isinstance(answer, str) or len(answer) > 16384 or utf16_len(answer) > 16384:
         _refuse("Motion director needs a text reply of at most 16,384 characters. Try a smaller change.")
-    if answer.lstrip(_JS_SPACE).startswith(("--- ", "diff --git ")) and _FENCE not in answer:
+    fenced = _FENCE in answer
+    if answer.lstrip(_JS_SPACE).startswith(("--- ", "diff --git ")) and not fenced:
         answer = _FENCE + "diff\n" + js_trim(answer) + "\n" + _FENCE
     parts, indent = [], None
     for line in _lines(_without_thinking(js_trim(answer))):
@@ -74,7 +76,7 @@ def _extract(answer):
     diff = "\n".join("".join(rows) for rows in parts)
     if not js_trim(diff):
         _refuse("Motion director returned no diff. Ask for a specific change.")
-    return diff
+    return diff, fenced and indent is None
 
 
 def _check_file(diff):
@@ -132,7 +134,7 @@ def _header(header):
     return None, None
 
 
-def _hunk(header, body, indexed, last):
+def _hunk(header, body, indexed, open_end):
     hint, counts = _header(header)
     while body and not body[-1]:
         body.pop()
@@ -152,7 +154,7 @@ def _hunk(header, body, indexed, last):
     hunk = _Hunk(hint, rows, old_end, new_end)
     if counts:
         old, new = counts[0] - len(hunk.old), counts[1] - len(hunk.new)
-        cut = last and rows[-1][0] != " " and min(old, new) >= 0 and old != new
+        cut = open_end and rows[-1][0] != " " and min(old, new) >= 0 and old != new
         if cut or (indexed and (old or new)):
             _refuse()
     return hunk
@@ -169,7 +171,7 @@ def _keeps_returns(diff):
     return False
 
 
-def _parse(diff):
+def _parse(diff, closed):
     if "\0" in diff:
         _refuse()
     lines = diff.split("\n")
@@ -181,7 +183,7 @@ def _parse(diff):
     if not git and any(line.endswith(_GIT) for line in headers):
         _refuse()  # spaces in front make it text outside the edit
     indexed = git and any(line.startswith("index ") and line.islower() for line in headers)
-    return [_hunk(lines[a].removesuffix("\r"), lines[a + 1:b], indexed, b == len(lines)) for a, b in zip(starts, starts[1:])]
+    return [_hunk(lines[a].removesuffix("\r"), lines[a + 1:b], indexed, b == len(lines) and not closed) for a, b in zip(starts, starts[1:])]
 
 
 # As it stands
@@ -625,9 +627,9 @@ def _drifted(lines, hunks):
 
 def apply_motion_diff(before: str, answer: str) -> str:
     """Read one model answer and apply all its edits to the original motion.json."""
-    diff = _extract(answer)
+    diff, closed = _extract(answer)
     _check_file(diff)
-    hunks = _parse(diff)
+    hunks = _parse(diff, closed)
     lines = before.split("\n")
     result = _exact(lines, hunks)
     if result is None:
