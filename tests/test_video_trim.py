@@ -2,15 +2,15 @@
 
 import hashlib
 import os
-import re
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from tests.harness.mp4 import assert_unmarked_mp4
 from tests.test_local_programs import HAS_FFMPEG, SRC, media
 
-from nanoodle import MediaRef, NanoodleError, media_from_file
+from nanoodle import MediaRef, NanoodleError, media_from_file, mp4cat
 from nanoodle.inputs import input_value
 from nanoodle.iodef import InputSpec
 from nanoodle.media import MEDIA_INLINE_MAX
@@ -53,6 +53,39 @@ class PlanTest(unittest.TestCase):
                 input_value(spec, "data:%s;base64,%s" % (mime, "A" * int(MEDIA_INLINE_MAX)), True)
 
 
+class MetadataTest(unittest.TestCase):
+    def test_only_metadata_counts_even_when_a_picture_or_sound_contains_the_same_letters(self):
+        data = MediaRef(media("clipA.mp4")).bytes()
+        video, sound = (mp4cat.first_track(data, kind) for kind in (b"vide", b"soun"))
+        collision = b"lAVc x264 openh264 Lavf mvhd tkhd mdhd arbitrary bytes"
+        picture = (1 + len(collision)).to_bytes(4, "big") + b"\x65" + collision
+
+        def clip(frame=picture, audio=b"\x01" + collision):
+            return mp4cat.write([(track, 0, [[0, len(packet), 512, 0, True]], [packet])
+                                 for track, packet in ((video, frame), (sound, audio))], tables_first=True)
+
+        # The fixture includes all three kinds of encoder marks. Test each in isolation.
+        with self.assertRaisesRegex(AssertionError, "compressor name"):
+            assert_unmarked_mp4(self, clip())
+        video.entry = video.entry[:66] + bytes(32) + video.entry[98:]
+        clean = clip()
+        assert_unmarked_mp4(self, clean)
+        with self.assertRaisesRegex(AssertionError, "SEI"):
+            assert_unmarked_mp4(self, clip(frame=picture + mp4cat.packets_of(data, video.samples)[0]))
+        for tagged in (mp4cat.packets_of(data, sound.samples)[0], b"\xdc\x00Lavc61.3.100\x00", b"\xcc\x00Lavc\x00"):
+            with self.assertRaisesRegex(AssertionError, "AAC encoder"):
+                assert_unmarked_mp4(self, clip(audio=tagged))
+        assert_unmarked_mp4(self, clip(audio=b"\xc0\x00" + collision))  # empty fill before the data
+        assert_unmarked_mp4(self, clip(audio=b"\xca\x00Lavc"))  # the tag crosses the five-byte fill boundary
+        with self.assertRaisesRegex(AssertionError, "encoder tag"):
+            assert_unmarked_mp4(self, clean + b"\x00\x00\x00\x0cudtaLavf")
+        for kind in (b"mvhd", b"tkhd", b"mdhd"):
+            dated = bytearray(clean)
+            dated[clean.index(kind) + 15] = 1  # last byte of the modification time, before the media
+            with self.subTest(kind), self.assertRaisesRegex(AssertionError, "dates"):
+                assert_unmarked_mp4(self, dated)
+
+
 @unittest.skipUnless(HAS_FFMPEG, "ffmpeg and ffprobe are not on PATH")
 class TrimTest(unittest.TestCase):
     def setUp(self):
@@ -79,10 +112,7 @@ class TrimTest(unittest.TestCase):
                 [sys.executable, "-c", SCRIPT, clip, size], env={**os.environ, "PYTHONPATH": SRC}, check=True,
                 capture_output=True, timeout=120).stdout.decode()).bytes() for _ in range(3)]
             self.assertEqual(len({hashlib.sha256(file).digest() for file in files}), 1, "size " + size)
-            self.assertIsNone(re.search(rb"x264|openh264|Lavc|Lavf", files[0], re.I))
-            for box in (b"mvhd", b"tkhd", b"mdhd"):
-                for found in re.finditer(box, files[0]):
-                    self.assertEqual(files[0][found.end() + 4:found.end() + 12], bytes(8), "%s has no date" % box)
+            assert_unmarked_mp4(self, files[0])
 
     def test_sound_that_cannot_be_decoded_fails_the_step(self):
         path = self.make("clip.mp4", "-f", "lavfi", "-i", "color=red:s=32x32:r=5:d=1", "-f", "lavfi", "-i", "sine=440:d=1",
