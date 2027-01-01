@@ -216,6 +216,40 @@ class TiersTest(unittest.TestCase):
         # Veo 3.1 text-to-video bills its own rate, not the image-to-video one.
         self.near(one("tvideo", "veo3-1-video", {"resolution": "1080p"}).usd, 0.65 * 8)
 
+    def test_summarizer_caps_billable_prompt_tokens(self):
+        for tokens, price in ((9999, 0.29997), (10000, 0.30), (10001, 0.30), (20000, 0.30)):
+            fields = {"prompt": "a" * (4 * (tokens - 200))}
+            quote = one("llm", "universal-summarizer", fields)
+            self.near(quote.usd, price, tokens)
+            self.assertEqual(quote.item["basis"], "guess")  # muriel_request remains unpriced
+        self.assertIsNone(one("llm", "universal-summarizer", fields, strict=True).item["usd"])
+
+    def test_chat_uses_the_full_context_for_both_rates_before_capping_input(self):
+        pricing = {"prompt": 10, "completion": 20, "request": 0.05, "max_billable_prompt_tokens": 100,
+                   "firstContextThresholdTokens": 500, "inputPer1kTokensAboveFirstThreshold": 0.02,
+                   "outputPer1kTokensAboveFirstThreshold": 0.03, "highContextThresholdTokens": 1000,
+                   "inputPer1kTokensAbove200k": 0.04, "outputPer1kTokensAbove200k": 0.05}
+        cats = {"chat": [{"id": "tiered", "pricing": pricing}]}
+        for tokens, pin, pout in ((500, 10, 20), (501, 20, 30), (1000, 20, 30), (1001, 40, 50)):
+            fields = {"prompt": "a" * (4 * (tokens - 200)), "maxTokens": 600}
+            quote = one("llm", "tiered", fields, cats=cats)
+            self.near(quote.usd, 0.05 + (pin * 100 + pout * 600) / 1e6, tokens)
+            self.assertEqual(quote.item["basis"], "catalog")
+
+    def test_only_nonnegative_whole_token_limits_cap_chat_input(self):
+        def price(limit):
+            pricing = {"promptUsd1M": 10, "completionUsd1M": 20, "max_billable_prompt_tokens": limit}
+            cats = {"chat": [{"id": "m", "pricing": pricing}]}
+            return one("llm", "m", {"prompt": "a" * 3200, "maxTokens": 500}, cats=cats).usd
+
+        for limit in (0, "0"):
+            self.near(price(limit), 0.01, limit)
+        for limit in (100.0, " 00100 "):
+            self.near(price(limit), 0.011, limit)
+        for limit in (None, "", " ", -1, 1.5, float("nan"), float("inf"), False, True, [], [1], {},
+                      "0x10", "1e2", "1.0", "１", "invalid"):
+            self.near(price(limit), 0.02, limit)
+
     def test_negative_figure_never_lowers_the_total(self):
         r = estimate_graph_cost({"nodes": [
             {"id": "a", "type": "image", "fields": {"model": "flux-realism", "prompt": "x"}},

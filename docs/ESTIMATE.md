@@ -51,9 +51,11 @@ Give the run the same lists with `catalog` or `--catalog`. A run can [look up mi
 
 An upload step that is still empty counts as filled, also when it is optional: the run can fill it. References over the limit of a video model are not sent and cost nothing.
 
+For chat models, the full estimated input selects the context tier. A catalog value of `pricing.max_billable_prompt_tokens` limits only the input tokens charged at that tier. The prompt sent to the model, output tokens and per-request fees are unchanged.
+
 | Topic | What is priced | A guess when |
 | --- | --- | --- |
-| Text steps | 1000 tokens in, 500 or `maxTokens` out | a sound, a clip or a document is wired in: it is billed by its length. Never exact. `maxTokens` below 1 has no price |
+| Text steps | 200 tokens plus the combined length of the system text and prompt in UTF-16 units divided by four, rounded to the nearest token. Output uses `maxTokens`, or 500 tokens if it is blank or zero | a sound, a clip or a document is wired in. Its length determines its price. Never exact. A nonzero output limit below one token has no price |
 | Game | what a finished game took in our tests: 2000 tokens in and 35,000 out for the build, and 25,000 in and 10,000 out for repairs. Only one of the two when a game is given, or when `rounds` is 0 | always |
 | Draw 2D, Build 3D | 1500 tokens in and 7000 out for the build, and 12,000 in and 2500 out for a look at it. Six times the tokens out at another effort than `low` | always |
 | Motion director, Art Director | 950 tokens for the instructions and plan, plus a token per four UTF-16 units of the prompt and starting plan rounded to the nearest token, and 500 tokens out. Texts that only the run can supply count as `<wired prompt>` or `<wired plan>` | never exact |

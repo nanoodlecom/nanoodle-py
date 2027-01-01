@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.1 (2027-01-01)
+
+### Fixed
+- Chat estimates honor the catalog’s `max_billable_prompt_tokens` limit on input charges. The full input still selects the context tier, and output charges and request fees are unchanged.
+
 ## 0.25.0 (2027-01-01)
 
 ### Added
