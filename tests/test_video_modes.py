@@ -38,6 +38,13 @@ SOURCES = {"image": ("upload", "image", {}), "audio": ("aupload", "audio", {"dur
            "video": ("vupload", "video", {"duration": "6.5"}), "look": ("upload", "image", {})}
 
 
+def wav(seconds):
+    size = round(8000 * seconds)
+    data = (b"RIFF" + struct.pack("<I", 36 + size) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 8000, 1, 8)
+            + b"data" + struct.pack("<I", size) + bytes(size))
+    return make_data_url(data, "audio/wav")
+
+
 def priced(ntype, fields, ports, strict=False, **sources):
     wires = {port: sources.get(port) or SOURCES[port] for port in ports}
     graph = {"nodes": [*({"id": port, "type": kind, "fields": own} for port, (kind, _out, own) in wires.items()),
@@ -56,6 +63,27 @@ class VideoModesTest(unittest.TestCase):
                                         ["image", "audio"], strict), (4, []))
                 self.assertEqual(priced("lipsync", {"model": "p-video"}, ["image", "audio"], strict), (0.32, []))
 
+    def test_a_talking_portrait_bills_the_held_voice_even_with_a_stale_duration(self):
+        def portrait(strict, **fields):
+            return priced("lipsync", {"model": "seedance", "resolution": "1080p"}, ["image", "audio"], strict,
+                          audio=("aupload", "audio", fields))
+
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                self.assertEqual(portrait(strict, audio=wav(8.15)), (4.5, []))
+                self.assertEqual(portrait(strict, audio=wav(8.15), duration="3"), (4.5, []))
+                self.assertEqual(portrait(strict, audio=wav(0.25), duration="9"), (2, []))
+                self.assertEqual(portrait(strict, audio="https://m.example/voice.wav", duration="8.15"), (4.5, []))
+                self.assertEqual(portrait(strict, audio="https://m.example/voice.wav"), (
+                    None if strict else 2.5, ["the price follows the length of the voice, which is not known"]))
+
+    def test_dubbing_bills_the_shorter_of_the_clip_and_the_held_voice(self):
+        dub = {"model": "p-video", "modelOpts": {"generation_mode": "lipsync"}}
+        for seconds, price in ((3.25, 0.1), (8.15, 0.175)):
+            with self.subTest(seconds=seconds):
+                audio = ("aupload", "audio", {"audio": wav(seconds), "duration": "3"})
+                self.assertEqual(priced("vedit", dub, ["video", "audio"], audio=audio), (price, []))
+
     def test_a_guess_says_what_is_not_known(self):
         dub = {"model": "p-video", "modelOpts": {"generation_mode": "lipsync"}}
         self.assertEqual(priced("vedit", dub, ["video", "audio"], video=("vupload", "video", {})), (
@@ -68,11 +96,8 @@ class VideoModesTest(unittest.TestCase):
 
     def test_a_file_that_is_too_long_for_the_job_is_refused(self):
         def check(ntype, model, seconds, **opts):
-            size = 8000 * seconds       # a header that promises this length
-            wav = (b"RIFF" + struct.pack("<I", 36 + size) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 8000, 1, 8)
-                   + b"data" + struct.pack("<I", size) + bytes(size))
             check_held_length(Node("n", ntype, {"model": model, "modelOpts": opts}),
-                              {"image": "https://m.example/a.png", "audio": make_data_url(wav, "audio/wav")}, {"video": VIDEO})
+                              {"image": "https://m.example/a.png", "audio": wav(seconds)}, {"video": VIDEO})
         for model, longest in (("seedance", 120), ("wan", 45), ("p-video", 180)):
             with self.subTest(model):
                 check("lipsync", model, longest)
