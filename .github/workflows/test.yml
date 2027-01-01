@@ -123,8 +123,9 @@ jobs:
   conformance:
     name: Run the shared conformance kit (${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
+      fail-fast: false
       matrix:
         part: ["media", "all others"]
     steps:
@@ -194,7 +195,8 @@ jobs:
           python -m venv "$RUNNER_TEMP/installed"
           "$RUNNER_TEMP/installed/bin/python" -m pip install "$(ls dist/*.whl)[render3d]"
       - name: Run the kit
-        timeout-minutes: 20
+        # The media cases can take over 20 minutes. Keep all individual case deadlines.
+        timeout-minutes: 30
         env:
           PART: ${{ matrix.part }}
         run: |
