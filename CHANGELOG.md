@@ -3,6 +3,7 @@
 ## 0.26.1 (2027-01-01)
 
 ### Fixed
+- Avatar and lip-sync estimates use the measured length of an uploaded recording even when a saved duration is missing or stale. An 8.15-second voice now counts as nine seconds before the model’s billing limits apply.
 - Text steps keep the temperature within the limits the selected model declares for automatic routing. This includes the default value and settings supplied by a wire. When a saved number or `--set` override needs adjusting, the run reports the value it used and leaves the workflow unchanged.
 
 ## 0.26.0 (2027-01-01)
