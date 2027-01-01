@@ -51,8 +51,9 @@ def _voice_recipe(node, wired=()):
 
     speaker, delivery = setting("speaker", "bright"), setting("delivery", "natural")
     pace = number_of(setting("pace", "100"))
-    if speaker not in ("bright", "warm"):
-        raise NanoodleError("Choose Bright or Warm in Voice Network.", code="invalid-setting")
+    profiles = ("bright", "warm", "clear", "deep")
+    if speaker not in profiles:
+        raise NanoodleError("Choose Bright, Warm, Clear or Deep in Voice Network.", code="invalid-setting")
     if delivery not in ("natural", "upbeat", "gentle"):
         raise NanoodleError("Choose Natural, Upbeat or Gentle in Voice Network.", code="invalid-setting")
     if pace not in range(75, 126):
@@ -73,4 +74,18 @@ def _voice_recipe(node, wired=()):
         readings[word.lower()] = " ".join(words)
     if readings:
         voice["pronunciations"] = "\n".join(f"{name} = {words}" for name, words in readings.items())
+    cast = {}
+    for row in re.split(r"[\r\n]", setting("cast", "")):
+        if not js_trim(row):
+            continue
+        left, _, right = row.partition("=")
+        name, profile = js_trim(left), js_trim(right).lower()
+        if not re.fullmatch("[A-Za-z][A-Za-z0-9_-]{0,23}", name) or profile not in profiles:
+            raise NanoodleError("Write one character per line, like Pip = bright. "
+                                "Choose Bright, Warm, Clear or Deep.", code="invalid-setting")
+        if name.lower() in cast or len(cast) == 4:
+            raise NanoodleError("Use up to four different names in Cast.", code="invalid-setting")
+        cast[name.lower()] = profile
+    if cast:
+        voice["cast"] = "\n".join(f"{name} = {profile}" for name, profile in cast.items())
     return voice
