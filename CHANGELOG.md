@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.1 (2027-01-01)
+## 0.26.2 (2027-01-01)
 
 ### Changed
 - Motion director places edits by the rules of Patchling 0.4.0. It accepts more diffs: mixed line endings, a blank line between two hunks, a hunk that starts with `@@ @@`. It now refuses an edit with a wrong end-of-file mark, a last hunk with too few lines when nothing closes the fence of the diff, and a few edits whose place is in doubt. The rules are in [SPEC-motion-diff](docs/SPEC-motion-diff.md).
@@ -11,6 +11,12 @@
 - When a part of an answer is in the page already, its lines now count for the line numbers of the parts below it. One of those could go to a wrong copy of the same line before.
 - Several edit blocks in one fence, each with the name of the file, are now applied.
 - A part that the end of the answer cuts off is no longer applied. The next repair request names it, without a request to the small model. This also goes for a part that belongs to another file, which was dropped without a word before.
+
+## 0.26.1 (2027-01-01)
+
+### Fixed
+- Avatar and lip-sync estimates use the measured length of an uploaded recording even when a saved duration is missing or stale. An 8.15-second voice now counts as nine seconds before the model’s billing limits apply.
+- Text steps keep the temperature within the limits the selected model declares for automatic routing. This includes the default value and settings supplied by a wire. When a saved number or `--set` override needs adjusting, the run reports the value it used and leaves the workflow unchanged.
 
 ## 0.26.0 (2027-01-01)
 

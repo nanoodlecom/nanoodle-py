@@ -7,7 +7,7 @@ everything.
 
 from .catalog import MODEL_KINDS, catalog_item
 from .image_options import fit_options, row_options
-from .model_settings import chat_settings, choices_of, from_list, shape_field
+from .model_settings import chat_effort, choices_of, from_list, shape_field
 from .models import TEMPERATURE_LOCKED_RE
 from .source_shape import is_automatic
 from .steps import as_dict, model_of
@@ -39,7 +39,7 @@ def fit_wired_model(node, saved, catalog, wired):
 
 def _for_chat(node, row):
     """An effort that the model does not list is left to the model."""
-    _send, not_sent = chat_settings(node, row)
+    _send, not_sent = chat_effort(node, row)
     fields = dict(node.fields)
     if not_sent:
         fields.pop("reasoningEffort")
