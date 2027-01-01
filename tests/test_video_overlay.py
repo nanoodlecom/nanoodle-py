@@ -1,12 +1,12 @@
 """Overlay video: the plan, the same bytes in every run, and what the shared cases cannot see."""
 
 import os
-import re
 import subprocess
 import tempfile
 import threading
 import unittest
 
+from tests.harness.mp4 import assert_unmarked_mp4
 from tests.test_local_programs import HAS_FFMPEG
 
 from nanoodle import MediaRef, NanoodleError, Workflow, estimate_graph_cost, media_from_file
@@ -77,7 +77,7 @@ class OverlayTest(unittest.TestCase):
         said = []
         first, second = (overlay_video(below, top, {"ending": "loop", "scale": "60"}, said.append) for _ in range(2))
         self.assertTrue(first == second)
-        self.assertIsNone(re.search(rb"x264|openh264|Lavc|Lavf", MediaRef(first).bytes(), re.I))
+        assert_unmarked_mp4(self, MediaRef(first).bytes())
         self.assertEqual(said[:2], ["reading the videos…", "putting the videos together: 25 pictures of 320×180…"])
 
     def test_a_stop_ends_the_step_also_in_the_middle_of_its_work(self):
