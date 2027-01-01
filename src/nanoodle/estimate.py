@@ -1579,7 +1579,13 @@ def chat_unit_usd(pricing, in_tokens, out_tokens):
             pin = tier[1] * 1000
         if tier[2] is not None:
             pout = tier[2] * 1000
-    return ((pin or 0) * tin + (pout or 0) * tout) / 1e6 + (request or 0)
+    # The full context selects both rates. Only billed input tokens have a ceiling.
+    cap = pricing.get("max_billable_prompt_tokens")
+    if isinstance(cap, str) and not re.fullmatch(r"[0-9]+", js_trim(cap)):
+        cap = None
+    limit = _num(cap)
+    billed = min(tin, limit) if limit is not None and limit >= 0 and limit.is_integer() else tin
+    return ((pin or 0) * billed + (pout or 0) * tout) / 1e6 + (request or 0)
 
 
 def audio_unit_usd(pricing, chars=None, seconds=None, by_length=False):
