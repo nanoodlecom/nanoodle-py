@@ -260,7 +260,7 @@ _WIRE_FIELDS = {
     **dict.fromkeys(GAME_NETWORKS, ("style", "strength", "seed")),
     **dict.fromkeys(MAKER_TYPES, _MAKER_FIELDS),
     "facerig": ("model", "prompt", "reasoningEffort"),
-    "voicenet": ("speaker", "delivery", "pace", "pronunciations"),
+    "voicenet": ("speaker", "delivery", "pace", "pronunciations", "cast"),
     "lipsync3d": ("mode", "take", "strength", "expression", "blink", "dialogue", "cues"),
     "animated": (*_MAKER_FIELDS, "clip", "duration", "loop"),
     "artdirector": ("model", "prompt", "plan"),
