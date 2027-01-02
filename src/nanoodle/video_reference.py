@@ -12,7 +12,7 @@ import math
 import re
 from collections import namedtuple
 
-from . import magixx
+from . import magixx, pixverse
 from .catalog import catalog_item, input_mods, pricing_advertises_refs
 from .errors import NanoodleError
 from .fields import json_text, tidy_number
@@ -431,6 +431,9 @@ def video_job_opts(ntype, entry, opts, wired):
     opts = with_named_switch(entry, opts)
     if entry.id == magixx.MODEL:
         return magixx.options(ntype, opts, wired)
+    if pixverse.uses_fal(entry.id, opts):
+        # A saved starting image can select image-to-video even on Text→Video.
+        return pixverse.fal_options(ntype, opts)
     if entry.params is not None:
         gone = {key for key in MODE_KEYS if is_other_talk(entry, key, opts.get(key))}
         if js_truthy(opts.get("task")) and not video_mode_ok(ntype, entry, "task", opts["task"]):

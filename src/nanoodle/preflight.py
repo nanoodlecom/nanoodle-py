@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from functools import partial
 from typing import NamedTuple
 
-from . import magixx
+from . import magixx, pixverse
 from .atelier import check_design_sources
 from .audio_nodes import extra_json
 from .branches import is_answer, is_run_if, plan_branches
@@ -428,7 +428,10 @@ class _Planner(object):
         def is_blank_text(port):
             text = brought_to(port, fills, self.text_of)
             return isinstance(text, str) and not js_trim(text)
-        early = [link for link in fills if ahead or may_misread(node.type, link.to_port) or is_blank_text(link.to_port)]
+        # PixVerse's fal route can refuse a known prompt by its UTF-8 length.
+        reads_prompt = MODEL_KINDS.get(node.type) == "video" and self._model(node) == pixverse.MODEL
+        early = [link for link in fills if ahead or (reads_prompt and link.to_port == "prompt")
+                 or may_misread(node.type, link.to_port) or is_blank_text(link.to_port)]
         brought = _brought_fields(node, early, self.text_of)
         if node.type == "vframes" and "frames" in brought:
             ensure_wired_frames(brought, self.wires, node.id)

@@ -8,6 +8,7 @@ and again by the engine about the values that actually arrived.
 import re
 from functools import partial
 
+from . import pixverse
 from .atelier import check_design_settings
 from .audio_nodes import check_instructions, extra_json, remix_track
 from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, image_limit, model3d_input_mods, no_entry,
@@ -48,7 +49,7 @@ from .sound_files import least_sound
 from .sound_limit import check_held_length
 from .speech_parts import check_speech_texts, planned_speech, speech_input
 from .split_text import check_names, split_text
-from .steps import as_dict, model_of, port_number
+from .steps import as_dict, model_of, port_number, text_field
 from .transcript import QWEN_ASR, output_of, transcript_fields, transcript_language, transcript_source
 from .unset import _JS_SPACE, js_string, js_trim
 from .video_jobs import needs_video_list
@@ -453,6 +454,11 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
     model = model_of(node)
     entry, row = video_entry(catalog, model), catalog_item(catalog, "video", model)
     has_prompt = "prompt" in wired_fields or not is_blank(node.fields.get("prompt"))
+    if not {"modelOpts", "modelOpts.provider"} & wired_fields:
+        opts = as_dict(node.fields.get("modelOpts"))
+        if pixverse.uses_fal(model, opts):
+            prompt = None if "prompt" in wired_fields else text_field(node, "prompt")
+            pixverse.check_fal(node.type, opts, in_order, prompt)
     if "modelOpts" in wired_fields:
         # A step will write the entire job, but cannot supply a missing port or change the model.
         check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
