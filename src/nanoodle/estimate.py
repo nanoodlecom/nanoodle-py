@@ -2224,12 +2224,12 @@ def avatar_clamp_secs(model, secs, pricing):
     return min(hi, max(lo, secs))
 
 
-def _lipsync_audio_seconds(node, wiring, port="audio"):
+def _lipsync_audio_seconds(node, wiring, port="audio", *, measured=None):
     """Whole voice seconds and their certainty. A held file or cut takes precedence over saved duration."""
     src = wiring.source(node, port)
     if src is None:
         return Length(None, False)
-    seconds, known = length_of(_as_step(src), wiring)
+    seconds, known = measured or length_of(_as_step(src), wiring)
     ts = wiring.source(src, "prompt")
     txt = ""
     if ts is not None:
@@ -2239,6 +2239,29 @@ def _lipsync_audio_seconds(node, wiring, port="audio"):
         elif _ntype(ts) == "text":
             txt = _fields(ts).get("text") or ""
     return Length(avatar_audio_est_seconds(src, txt, seconds), known)
+
+
+def _vibemv_usd(pricing, params, resolution, track):
+    """VibeMV publishes the rates in resolution labels and its time window on audio_url.
+    The reduced catalog keeps only the choices and minimum, so check that shape before
+    applying the reviewed rates. Check the actual track length before rounding the bill."""
+    rates = {"720p": 0.06, "1080p": 0.09}
+    if (not track.known or track.seconds is None or not 10 <= track.seconds <= 360
+            or pricing.get("currency") != "USD" or pricing.get("minimum") != 0.60
+            or pricing.keys() - {"currency", "minimum", "note", "per_second_by_resolution",
+                                 "default_duration", "default_resolution"}
+            or pricing.get("per_second_by_resolution", rates) != rates
+            or pricing.get("default_duration", 10) != 10 or pricing.get("default_resolution", "720p") != "720p"
+            or _dict(params.get("audio_url")).get("required") is not True):
+        return None
+    rate = rates.get(js_string(resolution))
+    options = _dict(params.get("resolution")).get("options")
+    if rate is None or not isinstance(options, list):
+        return None
+    selected = next((o for o in options if _dict(o).get("value") == resolution), None)
+    if not selected or selected.get("label") not in (None, "%s ($%.2f/second)" % (resolution, rate)):
+        return None
+    return math.ceil(track.seconds) * rate
 
 
 def _source_seconds(node, wiring, *ports):
@@ -2808,6 +2831,11 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
                 run.job_opts.get("mode") != "video-edit")
             return magixx.price(pg, ntype, run, sent, length_at)
         free_form = _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys)
+        if ntype == "lipsync" and model_id == "pixverse/music-video/vibemv":
+            free_form(False)
+            resolution = _first(sent.get("resolution"), opts.get("resolution"),
+                                _dict(pp.get("resolution")).get("default"))
+            return _vibemv_usd(pg, pp, resolution, length_of(wiring.before(node, "audio"), wiring))
         mode = _first(run.job_opts.get("mode"), _dict(sp.get("defaults")).get("mode"), _dict(pp.get("mode")).get("default"), "auto")
         if (pg.get("duration_meter") == "requested_whole_seconds"
                 and (_truthy(pg.get("text_to_video_per_duration")) or _truthy(pg.get("image_to_video_per_duration")))
@@ -2872,12 +2900,24 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         by_source = lp.get("unit") == "input_video_second"
         # New lips for a clip last as long as the shorter of the clip and its sound.
         dubs = ntype == "vedit" and is_sound_job(run.job_opts, run.entry)
-        voiced = ntype == "lipsync" or dubs or "input_audio" in js_string(lp.get("unit") or "")
+        selected_output = (model_id == "davinci-magihuman"
+                           and lp.get("billing") == "Selected output duration multiplied by the resolution rate.")
+        voiced = (ntype == "lipsync" and not selected_output) or dubs or "input_audio" in js_string(lp.get("unit") or "")
         follows = own_length = input_seconds = None
         known = False
         if voiced:
             follows = "voice"
-            secs, known = _lipsync_audio_seconds(node, wiring)
+            # LTX 2.5's duration and resolution controls apply to text and image jobs.
+            # The audio job follows the voice at 1080p even when other settings go out.
+            ltx_audio = ntype == "lipsync" and model_id in ("lightricks/ltx-2.5/fast", "lightricks/ltx-2.5/pro")
+            measured = length_of(wiring.before(node, "audio"), wiring) if ltx_audio else None
+            secs, known = _lipsync_audio_seconds(node, wiring, measured=measured)
+            if ltx_audio:
+                if secs is None or not _gt(_num(_dict(pg.get("per_second_by_resolution")).get("1080p")), 0):
+                    return None
+                if known and not float(measured.seconds).is_integer():
+                    _guess("the catalog does not say how fractional input seconds are rounded")
+                quote["resolution"] = "1080p"
             if dubs:
                 follows, (clip_seconds, clip_known) = "clip or its sound", _source_seconds(node, wiring, "video")
                 if _gt(clip_seconds, 0) and _gt(secs, clip_seconds):
@@ -2894,7 +2934,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
                     in_turn = js_string(run.job_opts.get("order") or "").startswith(("left_", "right_"))
                     secs = secs + other if in_turn else max(secs, other)
             if secs is not None:
-                if not quote["lengthHint"]:
+                if not quote["lengthHint"] and not ltx_audio:
                     own_length = quote["duration"]
                 quote = dict(quote, duration=avatar_clamp_secs(model_id, secs, pg), lengthHint=False)
         elif ntype == "vedit" and not source_job and (by_source or is_unset(quote["duration"])):
