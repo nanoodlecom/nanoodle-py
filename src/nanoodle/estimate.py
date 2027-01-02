@@ -1014,6 +1014,8 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
     dur = pick_dur(p, raw, f)
     if f.get("sourceJob"):
         return video_source_usd(p, f, dur, _dict(audio_ctx).get("sp"))
+    if p.get("unit") == "USD/source_video_second":
+        return None   # a generation step has no source to measure
     frame_bill = _frame_limited_billing(p, f, dur)
     # A minimum only the pricing block gives (MiniMax H3 bills at least 5 s
     # without a LoRA) holds on every per-second path below; the LoRA path keeps

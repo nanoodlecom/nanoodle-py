@@ -49,6 +49,8 @@ def video_source_job(p, opts):
         return "measured"
     if unit == "USD/driving_video_second":
         return "driving"
+    if unit == "USD/source_video_second":
+        return "prorated"
     if unit == "USD/rounded_source_second" and opts.get("mode") == "video-edit":
         return "rounded"
     if unit == "USD/added_second" and opts.get("mode") == "video-extend":
@@ -89,11 +91,22 @@ def _whole_seconds(n, low, high):
 
 
 def _measured_usd(p, job, seconds, tier):
-    """Source and driving clips bill whole seconds. Some models refuse long clips, others trim them."""
+    """Source and driving clips. Some models refuse long clips, others trim them."""
     low = _positive(p.get("min_seconds" if job == "rounded" else "minimum_billable_duration"))
     high = _positive(p.get("max_seconds" if job == "rounded" else "maximum_billable_duration"))
     if not low or not high or high < low:
         return None
+    if job == "prorated":
+        # Aleph 2 quotes each of these figures for the same prorated price.
+        rate = _positive(p.get("price_per_second"))
+        if not rate or not low <= seconds <= high:
+            return None
+        for key, length in (("price_per_5_seconds", 5), ("minimum", low), ("maximum", high)):
+            if key in p:
+                listed = _positive(p.get(key))
+                if listed is None or abs(listed - length * rate) > 1e-10:
+                    return None
+        return seconds * rate
     if seconds > high and (job == "driving" or "are refused" in _text(p.get("billing"))):
         return None
     if job == "measured":
@@ -165,7 +178,7 @@ def video_source_usd(p, f, dur, sp=None):
                 or not _whole_seconds(dur, _positive(p.get("min_seconds")), _positive(p.get("max_seconds")))):
             return None
         return rate * dur
-    if job in ("measured", "driving", "rounded"):
+    if job in ("measured", "driving", "rounded", "prorated"):
         return _measured_usd(p, job, seconds, tier)
     source = math.ceil(seconds)
     if job in ("source_output", "variant"):

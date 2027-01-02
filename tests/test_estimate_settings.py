@@ -219,6 +219,35 @@ class EstimateSettingsTest(unittest.TestCase):
         self.near(price("particles", 9.1, strict=False), 0.10)
         self.unpriced(price("particles", 9.1))
 
+    def test_aleph_prorates_exact_source_seconds_within_the_listed_limits(self):
+        pricing = {"unit": "USD/source_video_second", "price_per_second": 0.37, "price_per_5_seconds": 1.85,
+                   "minimum_billable_duration": 2, "maximum_billable_duration": 30, "minimum": 0.74, "maximum": 11.1}
+        row = {"id": "runwayml/aleph-2", "pricing": pricing, "supported_parameters": {"parameters": {
+            "video": {"type": "string", "required": True}}}}
+        step = ("vedit", {"duration": 29, "inputVideoSeconds": 24})
+
+        def price(seconds, strict=True, source="vupload"):
+            return line(step, "video", row, strict, (source, {"duration": seconds}), "video")
+
+        for seconds, cost in ((2, 0.74), ("2.1", 0.777), (5.25, 1.9425), (30, 11.1)):
+            self.near(price(seconds), cost)
+        for seconds in (None, 0, 1.99, 30.01, "5 seconds", True):
+            self.unpriced(price(seconds, strict=False), seconds)
+        self.unpriced(line(step, "video", row, False))
+        self.unpriced(line(("tvideo", {"duration": 8}), "video", row, False))
+        self.near(price(5, False, "particles"), 1.85)
+        self.unpriced(price(5, True, "particles"))
+        for key, bad in (("price_per_second", 0), ("price_per_5_seconds", 1.86), ("minimum", 0.71),
+                         ("maximum", 13), ("minimum_billable_duration", None)):
+            row["pricing"] = {**pricing, key: bad}
+            self.unpriced(price(5, False), key)
+        # Another listing can set its own limits and rate without stating equivalent prices.
+        row["pricing"] = {"unit": "USD/source_video_second", "price_per_second": 0.25,
+                          "minimum_billable_duration": 3, "maximum_billable_duration": 14}
+        self.near(price(12.5), 3.125)
+        self.unpriced(price(2, False))
+        self.unpriced(price(14.01, False))
+
     def test_an_edit_by_variant_uses_the_listed_default_and_only_its_own_rates(self):
         row = {"id": "m", "supported_parameters": {"parameters": {
             "variant": _select("turbo", "standard", "turbo"), "duration": _select("5", "5", "6"),
