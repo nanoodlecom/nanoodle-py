@@ -13,7 +13,7 @@ from tests.test_local_programs import HAS_FFMPEG, media
 
 from nanoodle import MediaRef, NanoodleError, Workflow, estimate_graph_cost, wav
 from nanoodle.audio_mix import loudness, mix_sounds, mix_soundtrack, start_of
-from nanoodle.local_media import mux_soundtrack
+from nanoodle.local_media import _exit_error, mux_soundtrack
 from nanoodle.media import make_data_url
 
 
@@ -36,6 +36,17 @@ def link(source, port, target, to):
 
 
 class SettingsTest(unittest.TestCase):
+    def test_long_ffmpeg_diagnostics_keep_the_audio_failure_without_the_paths(self):
+        for index, stream in enumerate(("0:a:0", "1:A:0")):
+            line = "Stream map '%s' matches no streams." % stream
+            text = "[out#0/wav @ 0x1234] %s\r\nError parsing options for output file /%s/private.wav." % (line, "p" * 500)
+            error = _exit_error("ffmpeg", mock.Mock(returncode=1), text)
+            self.assertEqual(error.code, "media-failed")
+            self.assertEqual(str(error), "ffmpeg failed (exit 1): Stream map '%d:a:0' matches no streams." % index)
+            self.assertNotIn("private.wav", repr(vars(error)))
+        other = _exit_error("ffmpeg", mock.Mock(returncode=1), "x" * 600 + "\n/nanoodle-media-private/out.wav")
+        self.assertEqual(str(other), "ffmpeg failed (exit 1): " + ("x" * 600 + "\nout.wav")[-400:])
+
     def test_what_is_no_number(self):
         self.assertEqual([loudness(value) for value in (None, "", "x", True, "50", -3, "1e9")], [1, 1, 1, 1, .5, 0, 4])
         self.assertEqual([start_of(value) for value in (None, "", "x", -3, " 2.5 ")], [0, 0, 0, 0, 2.5])
@@ -74,6 +85,25 @@ class MixTest(unittest.TestCase):
             self.assertEqual(len(mixed), seconds * 48000 * 2)
             wrong = sum(abs(value - samples[(i >> 1) % length]) > 1 for i, value in enumerate(mixed))
             self.assertEqual(wrong, 0, "%d samples" % length)
+
+    def test_a_long_path_cannot_hide_a_missing_track_or_turn_a_decode_failure_into_silence(self):
+        limits = {"cancel_check": lambda: None, "deadline": None}
+        video = os.path.join(self.temp, "silent-" + "x" * max(0, 202 - len(self.temp)) + ".mp4")
+        shutil.copyfile(fixture("media/clipSilent.mp4"), video)
+        audio = os.path.join(self.temp, "sound.wav")
+        with open(audio, "wb") as f:
+            f.write(MediaRef(steady(1000, .1)).bytes())
+        out = mix_soundtrack(video, audio, .1, False, (1, 1), self.temp, limits)
+        with open(out, "rb") as f:
+            self.assertAlmostEqual(samples_of(f.read())[100], 1000, delta=1)
+        with self.assertRaisesRegex(NanoodleError, "^the audio input has no sound in it$"):
+            mix_soundtrack(video, video, .1, False, (1, 1), self.temp, limits)
+
+        broken = os.path.join(self.temp, "matches no streams.mp4")
+        with open(broken, "wb") as f:
+            f.write(b"broken")
+        with self.assertRaisesRegex(NanoodleError, "read the video’s own sound"):
+            mix_soundtrack(broken, audio, .1, False, (1, 1), self.temp, limits)
 
     def test_files_are_removed_after_a_failure(self):
         with self.assertRaisesRegex(NanoodleError, "read one of the sounds") as ctx:
