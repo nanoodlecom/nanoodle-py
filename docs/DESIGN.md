@@ -171,6 +171,7 @@ Every file in `src/nanoodle/`, by task:
 | `makers.py`, `saved_drawing.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the script inside a picture of Draw 2D, the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
 | `atelier.py` | [Design plans](#design-plans), their connections and Art Director briefs |
 | `game_networks.py` | Validate local collision, effects and steering settings and write recipes that Game reads separately from media |
+| `trained_network.py` | Check saved Train Network records, editable source and the four network slots in a Game before a writer starts |
 | `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
 | `documents.py`, `split_text.py`, `compare.py` | Reading and checking the file of a Document input, what a Split text step takes out of a text, and what a Compare answers |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |
