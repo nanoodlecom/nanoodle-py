@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.1 (2027-01-02)
+## 0.28.1 (2027-01-02)
 
 ### Fixed
 - Speech honors the selected format, speed range and voice instructions, including values from wires and `--set`. Qwen Audio 4 keeps an explicit MP3 choice when the model defaults to WAV.
@@ -8,6 +8,12 @@
 - Transcribe prepares local audio for Qwen Audio 4 ASR, splits long recordings and checks the language, output and minimum duration before upload. It refuses requests for timestamps or speakers on this model.
 - Estimates follow the words sent in each request and the catalog's duration default. Transcription prices respect whole-second reservations and proportional billing, including the ten-second minimum on Scribe v3.
 - A long file path no longer hides a silent video's missing audio stream. Mixing in a soundtrack works, and a damaged file with similar words in its name still fails.
+
+## 0.28.0 (2027-01-02)
+
+### Changed
+- The delivery ParticleGAN takes Natural, Upbeat or Gentle as an input. Compare the same character, line and take with different deliveries. Captions and mouth movements follow each reading.
+- The English spelling ParticleGAN gets 175 more pronunciations exactly right on 12,633 held-out words. Custom name readings still take precedence.
 
 ## 0.27.0 (2027-01-01)
 
