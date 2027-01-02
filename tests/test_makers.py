@@ -479,7 +479,8 @@ class EstimateTest(unittest.TestCase):
         catalogs = {"chat": [{"id": "some/model", "pricing": {"prompt": 1, "completion": 10, "unit": "per_million_tokens"}}]}
         for usd, step in ((0.477, graph()), (0.352, graph(rounds=0)), (0.125, graph(wired={"game": GOOD})),
                           (0.125, graph(game=GOOD)), (0.1085, graph("draw2d")), (0.0715, graph("draw2d", rounds="0")),
-                          (0.037, graph("draw2d", {"drawing": PNG})), (0.5835, graph("build3d", reasoningEffort="high"))):
+                          (0.037, graph("draw2d", {"drawing": PNG})), (0.1085, graph("trainnet")),
+                          (0.5835, graph("build3d", reasoningEffort="high"))):
             found = Workflow(step).estimate(catalogs)
             self.assertAlmostEqual(found.usd, usd)
             self.assertEqual((found.guessed, found.exact), (1, False))

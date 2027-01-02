@@ -32,7 +32,7 @@ class TakesListTest(unittest.TestCase):
         self.assertEqual({ntype: ports for ntype, ports in taking.items() if ports}, {
             "animated": "image2", "build3d": "image2", "composite": "image2", "decide": "img2", "draw2d": "image2", "edit": "image2",
             "endpoint": "audio image text video", "game": "image2", "ivideo": "middle2 ref2 refaudio2 refvideo2",
-            "llm": "img2", "tvideo": "ref2 refaudio2 refvideo2", "vedit": "ref2 refaudio2 refvideo2"})
+            "llm": "img2", "trainnet": "image2", "tvideo": "ref2 refaudio2 refvideo2", "vedit": "ref2 refaudio2 refvideo2"})
 
     def test_a_3d_model_takes_a_list_where_its_pictures_have_no_fixed_sides_and_one_picture_as_the_reference(self):
         # A model that no list has: the step then refuses the list, and pays for no result that lacks a picture.

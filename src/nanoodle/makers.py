@@ -1,4 +1,5 @@
 """Game, Draw 2D and Build 3D play and repair a generated program.
+Train Network does so with a program that makes examples. Then a small network learns from them in the page.
 Animated edits a set of keyframes and checks the new clip in the exported GLB.
 Art Director edits one plan. Spell Forge and Living Worlds render locally without a model call.
 
@@ -24,7 +25,7 @@ from .chromium import browser_folder, on_own_thread
 from .engine import NodeCancelled
 from .errors import NanoodleError
 from .fields import is_blank, number_of, strict_json
-from .graph import ART_GENERATORS, ART_STEPS, NETWORK_PORTS, NODE_TYPES
+from .graph import ART_GENERATORS, ART_STEPS, NETWORK_PORTS, NODE_TYPES, TRAINED_PORT_RE
 from .iodef import SETTING_SPECS
 from .inline_images import fit_picture, model_pictures, tell_fitted
 from .local_media import browser_in_use, video_stills
@@ -44,18 +45,19 @@ _HEAR_EVERY_S = 0.2
 _COMPUTE_S, _PLAY_S = 60.0, 120.0
 
 # The rounds without a setting, and at most.
-_ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6), "animated": (2, 6)}
+_ROUNDS = {"game": (3, 8), "draw2d": (2, 6), "build3d": (2, 6), "trainnet": (2, 6), "animated": (2, 6)}
 _METHODS = {"localskeleton": ("humanoid",), "skeleton": ("humanoid",), "moveset": ("humanoid",),
             "game": ("info", "basics", "view", "play", "replay", "sheet", "survey"), "draw2d": ("drawing", "survey"),
-            "build3d": ("sculpture", "survey"), "animated": ("survey", "animate"),
+            "build3d": ("sculpture", "survey"), "trainnet": ("examples", "dataset", "survey"), "animated": ("survey", "animate"),
             "facerig": ("preview",), "lipsync3d": ("decode", "preview"),
             "artdirector": (), **dict.fromkeys(ART_GENERATORS, ("palette", "preview"))}
 # The type of a port depends on its step. Game.map is an image and Living Worlds.map is text.
 _OUTPUTS = {kind: dict(NODE_TYPES[kind]["outputs"]) for kind in _METHODS}
-_FILE_TYPES = {"game": "text/html", "model": "model/gltf-binary", "audio": "audio/[a-z0-9.+-]+"}
-# What a live remark may hold: texts, numbers, and the two numbers of "usual".
+_FILE_TYPES = {"game": "text/html", "preview": "text/html", "model": "model/gltf-binary", "audio": "audio/[a-z0-9.+-]+"}
+# What a live remark may hold: texts, numbers, yes or no, and the two numbers of "usual".
 _LIVE_TEXTS, _LIVE_NUMBERS = ("stage", "code", "picture", "label"), (
-    "round", "rounds", "passed", "checks", "thinking", "lines")
+    "round", "rounds", "passed", "checks", "thinking", "lines", "step", "steps", "examples", "closeness")
+_LIVE_FLAGS = ("fight", "training")
 
 
 class _LoopError(NanoodleError):
@@ -141,7 +143,8 @@ class _Host(object):
         self.engine, self.node, self.on_cost = engine, node, on_cost
         # A port can bring several pictures.
         # Network recipes stay as text, outside the ports a page can ask us to fetch.
-        networks = {port: inp[port] for port in NETWORK_PORTS if node.type == "game" and inp.get(port)}
+        networks = {port: value for port, value in inp.items() if node.type == "game" and value
+                    and (port in NETWORK_PORTS or TRAINED_PORT_RE.fullmatch(port))}
         self.files = {port: port_media(value) for port, value in inp.items() if value and port not in networks}
         saved = node.fields.get("game")
         # The game to change is wired in, or kept in the step: as a data URL, or as the text of a saved page.
@@ -155,6 +158,8 @@ class _Host(object):
             self.job["networks"] = networks
         if node.type == "lipsync3d":
             self.job.update({f: node.fields.get(f) for f in ("mode", "take", "strength", "expression", "blink", "dialogue", "cues")})
+        if node.type == "trainnet":
+            self.job["training"] = node.fields.get("training")
         if node.type == "animated":
             self.job.update({field: node.fields.get(field) for field in ("clip", "duration", "loop")})
         if node.type in ART_STEPS:
@@ -167,6 +172,8 @@ class _Host(object):
         self.step = "game" if node.type == "game" else NODE_TYPES[node.type]["title"]
 
     def file(self, port):
+        if port == "network":       # its text, which the page reads with a whitelist
+            return self.files[port]
         page = port == "game"
         return [source if page and re.match(r"\s*<", source) else inlined(self.engine, source, page)
                 for source in self.files[port]]
@@ -358,7 +365,7 @@ class _Step(object):
                 return isinstance(value, str) and (key != "picture" or value.startswith("data:image/"))
             if key == "usual":
                 return isinstance(value, list) and len(value) == 2 and all(map(_number, value))
-            return key in _LIVE_NUMBERS and _number(value)
+            return type(value) is bool if key in _LIVE_FLAGS else key in _LIVE_NUMBERS and _number(value)
         self.engine.note_live(self.host.node, {key: value for key, value in info.items() if good(key, value)})
 
     async def _handle(self, message):
