@@ -6,8 +6,10 @@ import re
 from .errors import NanoodleError
 from .fields import is_blank, safe_json, yes_no
 from .graph import REF_AUDIO_PORT_RE, REF_PORT_RE, REF_VIDEO_PORT_RE
+from .media import as_url, holds_file
 from .price_tables import _dict, _first, _guess, _num
 from .sound_length import held_seconds
+from .web_address import is_local_link, web_address
 
 MODEL = "wavespeed-ai/magixx"
 _REFS = (
@@ -36,6 +38,9 @@ def mode(ntype, opts, refs=False):
 def options(ntype, saved, wired):
     """A wired list replaces every alias of the saved list. The provider prepends imageDataUrl in reference mode."""
     opts, refs = dict(saved), False
+    # Neither a saved alias nor an option wire can replace the fitted prompt or the selected model.
+    opts.pop("model", None)
+    opts.pop("prompt", None)
     for port, key, *aliases in _REFS:
         value = _first(*(opts.pop(k, None) for k in (key, *aliases)))
         if any(map(port.fullmatch, wired)):
@@ -105,12 +110,31 @@ def check(ntype, opts, wired):
                             code="unsupported-model-input")
     if ntype == "vedit" and (clips or (sounds and selected == "video-edit")):
         raise NanoodleError("This mode does not take those references.", code="unsupported-model-input")
-    if any(not re.match(r"https://\S+\Z", url, re.I) for url in opts.get("reference_audios", [])):
-        raise NanoodleError(AUDIO_LINK, code="invalid-input")
-    for key in ("reference_images", "reference_videos"):
-        if any(not re.match(r"(?:https://|data:)\S+\Z", url, re.I) for url in opts.get(key, [])):
-            raise NanoodleError(PICTURE_OR_CLIP, code="invalid-input")
+    for _port, key, *_aliases in _REFS:
+        for item in opts.get(key, []):
+            _check_reference(item, key == "reference_audios")
     return images, clips, sounds
+
+
+def _check_reference(url, audio):
+    if isinstance(url, str):
+        if not audio and holds_file(url):
+            return
+        address = web_address(url) if re.fullmatch(r"https://\S+", url, re.I) else None
+        if address and not address.login and not is_local_link(url):
+            return
+    raise NanoodleError(AUDIO_LINK if audio else PICTURE_OR_CLIP, code="invalid-input")
+
+
+def check_references(ports, value_at):
+    """Check known references before a run and the actual media once the wires have values."""
+    for port in ports:
+        audio = REF_AUDIO_PORT_RE.fullmatch(port) is not None
+        if audio or REF_PORT_RE.fullmatch(port) or REF_VIDEO_PORT_RE.fullmatch(port):
+            value = value_at(port)
+            for item in value if isinstance(value, list) else [value]:
+                if item:
+                    _check_reference(as_url(item), audio)
 
 
 def check_links(wired, link):

@@ -2715,7 +2715,8 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         if model_id == magixx.MODEL:
             def length_at(port):
                 return length_of(wiring.before(node, port), wiring, _num)
-            _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys | magixx.MEDIA_KEYS)(
+            step = _as_step(node, modelOpts=run.job_opts)
+            _video_free_form(step, run, wiring, lp, dims0, sent, wire_keys | magixx.MEDIA_KEYS)(
                 run.job_opts.get("mode") != "video-edit")
             return magixx.price(pg, ntype, run, sent, length_at)
         free_form = _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys)

@@ -9,6 +9,7 @@ left out, with a notice when it was wired in.
 import re
 import urllib.parse
 
+from . import magixx
 from .catalog import MODEL3D_IMAGE_DEFAULT, catalog_item, model3d_input_mods, model3d_returns
 from .errors import NanoodleError
 from .fields import is_blank, round_half_up
@@ -98,6 +99,8 @@ def _options(engine, node, inp):
     """(the catalog entry, the saved model options with the job that the wires ask for, those of them that this job has,
     the request keys of the step's own settings). Ask once per step: each setting that is not used is reported."""
     entry = video_entry(engine.catalog, model_of(node))
+    if entry.id == magixx.MODEL:
+        magixx.check_references(inp, inp.get)
     saved = video_job_opts(node.type, entry, as_dict(node.fields.get("modelOpts")), video_filled(inp))
     row = catalog_item(engine.catalog, "video", model_of(node))
     job = video_job_row(node.type, row, saved)

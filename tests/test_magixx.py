@@ -156,6 +156,23 @@ class MagixxTest(unittest.TestCase):
         self.assertNotIn("referenceImages", body)
         self.assertAlmostEqual(quote(data)["usd"], 0.365)
 
+    def test_saved_options_cannot_replace_the_model_or_fitted_prompt(self):
+        data = graph(opts={"model": "stale", "prompt": "stale"}, prompt="p" * 15001)
+        with self.assertWarnsRegex(RuntimeWarning, "prompt trimmed"):
+            body = self.submit(data)
+        self.assertEqual(body["model"], MODEL)
+        self.assertEqual(body["prompt"], "p" * 15000)
+        self.assertEqual(quote(data)["basis"], "catalog")
+
+    def test_saved_and_wired_references_need_usable_public_links(self):
+        for url in ("https:", "https://localhost/clip", "https://name@files.example/media"):
+            for field, key in (("refaudio", "audios"), ("ref", "images"), ("refvideo", "videos")):
+                for data in (graph(opts={key: [url]}), graph(wires={field: url})):
+                    with self.subTest(url=url, field=field), self.assertRaises(NanoodleError) as ctx:
+                        self.submit(data)
+                    self.assertEqual(ctx.exception.code, "invalid-input")
+                    self.assertEqual(self.sent, [])
+
     def test_added_seconds_are_not_the_length_of_a_later_edits_source(self):
         data = graph("vedit", {"video": 12}, {"task": "extend"}, duration="7")
         data["nodes"].append({"id": "later", "type": "vedit", "fields": {"model": MODEL, "prompt": "p"}})
