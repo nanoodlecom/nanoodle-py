@@ -10,6 +10,7 @@ from .fitted_sound import sent_sounds
 from .linked_sound import linked_seconds
 from .local_media import sound_seconds
 from .media import as_url, is_data_url, media_bytes
+from .model_settings import fabric_version
 from .sound_length import held_seconds
 from .steps import as_dict, model_of
 from .unset import js_string, js_truthy
@@ -52,16 +53,36 @@ def _longest_sound(row):
     # One sentence can name a length for a clip and a greater one for the sound.
     about = [line for line in re.sub(r"\.\s+", ".\n", _text(row.get("description"))).split("\n")
              if re.search("audio|voice", line, re.I)]
-    return max((length for line in about for length in _lengths_in(line)), default=None)
+    limit = max((length for line in about for length in _lengths_in(line)), default=None)
+    # LongCat trims longer recordings to its billable clip length. An explicit input cap above still applies.
+    pricing = as_dict(row.get("pricing"))
+    if (row.get("id") == "longcat-avatar-1.6" and limit and limit == pricing.get("maximum_billable_duration")
+            and any("longer audio is trimmed" in _text(text).lower()
+                    for text in (row.get("description"), pricing.get("billing")))):
+        return None
+    return limit
 
 
-def _limited(node, inp, catalog):
+def _limited(node, inp, catalog, pending=()):
     """(the limit for this step, the sounds that it holds for): the voices of an avatar and the sound of a video, but no
     references. New lips for a clip end with the shorter of the two, so their sound can be longer."""
     row = (catalog_item(catalog, "video", model_of(node))
            if node.type in ("tvideo", "ivideo", "vedit", "lipsync") else None)
-    new_lips = node.type == "vedit" and is_sound_job(as_dict(node.fields.get("modelOpts")), described(row))
-    limit = None if new_lips else _longest_sound(row)
+    options = as_dict(node.fields.get("modelOpts"))
+    if node.type == "vedit" and is_sound_job(options, described(row)):
+        return None, []
+    version = fabric_version(node, row, options)
+    if version is not None:
+        # A pending writer can pick any version unless a known version wire wins.
+        # A recording that exceeds every listed limit cannot be saved by that choice.
+        open_version = "modelOpts.version" in pending or ("modelOpts" in pending and "version" not in options)
+        choices = row["pricing"]["versions"].values() if open_version else (version,)
+        limits = [as_dict(choice).get("maximum_duration") for choice in choices]
+        if any(type(value) not in (int, float) or not 0 < value < math.inf for value in limits):
+            return None, []
+        limit = max(limits)
+    else:
+        limit = _longest_sound(row)
     if not limit:
         return None, []
     ports = dict.fromkeys([*(["audio"] if node.type == "lipsync" else []), *sent_sounds(node, inp, catalog)])
@@ -74,9 +95,9 @@ def _check(seconds, limit):
                             % (math.ceil(seconds), js_string(limit)), code="unsupported-model-input")
 
 
-def check_held_length(node, media, catalog):
+def check_held_length(node, media, catalog, pending=()):
     """Before the run: the files that the graph holds, as long as their bytes say."""
-    limit, sounds = _limited(node, {port: url for port, url in media.items() if is_data_url(url)}, catalog)
+    limit, sounds = _limited(node, {port: url for port, url in media.items() if is_data_url(url)}, catalog, pending)
     for url in sounds:
         _check(held_seconds(url), limit)
 

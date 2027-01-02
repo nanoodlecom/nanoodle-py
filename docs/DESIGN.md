@@ -153,6 +153,7 @@ Every file in `src/nanoodle/`, by task:
 | `model_needs.py`, `link_only.py`, `own_links.py`, `open_options.py` | What stops a step before anything is paid: an input that the model needs and the step has no port for, more files than it takes, a file where only a public link will do, a text with a link to the user's own network, and all of this while an earlier step still writes an option of the model |
 | `setting_ports.py`, `setting_kit.py`, `wired_settings.py`, `planned_settings.py`, `saved_settings.py`, `model_lists.py` | Text wires into settings, how to read a text, which saved settings need model lists and what can be known before the run |
 | `engine.py`, `steps.py` | Run one step: the table of runners, what they share, cost, polling, stopping |
+| `magixx.py`, `pixverse.py` | Select the MAGIXX job or PixVerse provider. Check its media, options and prompt before a request |
 | `video_reference.py`, `video_jobs.py`, `shot_list.py`, `model3d_request.py` | What a video or 3D model takes besides its text, and which job it does: how a portrait that talks, new lips and a film from a layout are asked for and priced, and a list of shots in place of the prompt |
 | `chat_nodes.py`, `decide.py`, `image_nodes.py`, `inline_images.py`, `lora.py`, `video_nodes.py`, `audio_nodes.py`, `voice_sample.py`, `music_files.py`, `cleanvoice.py`, `endpoint.py` | What each kind of step sends and reads |
 | `image_options.py`, `own_mask.py` | The settings of picture models that the catalog declares, those that it leaves out (`page_assets/image-settings.json`) and what they cost, and the models that take the mask in a way of their own |
@@ -170,6 +171,7 @@ Every file in `src/nanoodle/`, by task:
 | `makers.py`, `saved_drawing.py`, `sealed_browser.py`, `chat_stream.py` | [Game, Draw 2D and Build 3D](#game-draw-2d-and-build-3d), the script inside a picture of Draw 2D, the Chromium for pages that nobody should trust, and answers that arrive bit by bit |
 | `atelier.py` | [Design plans](#design-plans), their connections and Art Director briefs |
 | `game_networks.py` | Validate local collision, effects and steering settings and write recipes that Game reads separately from media |
+| `trained_network.py` | Check saved Train Network records, editable source and the four network slots in a Game before a writer starts |
 | `qr_code.py` | What the code of a `qr` step holds, and its black and white look |
 | `documents.py`, `split_text.py`, `compare.py` | Reading and checking the file of a Document input, what a Split text step takes out of a text, and what a Compare answers |
 | `__main__.py`, `cli/__init__.py`, `cli/args.py`, `cli/load.py`, `cli/values.py`, `cli/run.py`, `cli/inspect.py`, `cli/save.py`, `cli/report.py` | The command: flags, the key and the graph, values, the two commands, files, the JSON |

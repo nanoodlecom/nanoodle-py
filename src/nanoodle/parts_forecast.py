@@ -81,14 +81,15 @@ def _held_file(source):
     return file if is_data_url(file) else None
 
 
-def length_of(source, wiring, read_duration=js_parse_float):
+def length_of(source, wiring, read_duration=js_parse_float, *, video_info=None):
     """The length of what the step ``source`` hands on. It is as long as its ``duration`` says, a file as its bytes say,
-    and a cut as long as it is set to, if its source is not shorter."""
+    and a cut as long as it is set to, if its source is not shorter. For a direct upload, replace a size hint in
+    ``video_info`` with its display size, or None if ambiguous."""
     cuts = {}
     while source and source.type in ("trim", "extractaudio") and source.id not in cuts:
         cuts[source.id] = source
         source = wiring.before(source, "audio", "video")
-    seconds, known = _own_length(source, wiring, read_duration) if source else (None, False)
+    seconds, known = _own_length(source, wiring, read_duration, None if cuts else video_info) if source else (None, False)
     for cut in reversed(cuts.values()):
         seconds = cut_length(cut.type, cut.fields.get("start"), cut.fields.get("length"),
                              math.inf if seconds is None else seconds)
@@ -97,11 +98,14 @@ def length_of(source, wiring, read_duration=js_parse_float):
     return Length(seconds, known)
 
 
-def _own_length(source, wiring, read_duration):
+def _own_length(source, wiring, read_duration, video_info):
     file = _held_file(source)
-    held = held_seconds(file) if file and not wiring.into(source) else None
-    if held:
-        return held, True
+    if file and not wiring.into(source):
+        if video_info is not None:
+            video_info["size"] = None
+        held = held_seconds(file, video_info=video_info)
+        if held:
+            return held, True
     length = source.fields.get("duration")
     seconds = None if is_unset(length) else read_duration(length)
     return (seconds, wiring.keeps_length(source)) if seconds is not None and seconds > 0 else (None, False)

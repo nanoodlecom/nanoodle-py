@@ -139,6 +139,12 @@ It is a guess when a wire sets the `duration`, `model`, `modelOpts`, one of its 
 | Text that is no number, such as `"auto"` | a guess, unless the model lists that text |
 | A model without a length setting | Text→Video and Image→Video still send one, so it is a guess where the length changes the price |
 
+MAGIXX bills an edit at the listed edit rate for the source length rounded up and limited to 4–30 seconds. An extension bills the added seconds plus three seconds to read the source. Text and image jobs bill the requested length. The first and last frames and the soundtrack add nothing.
+
+In MAGIXX reference mode the first frame counts as a reference picture. Each reference picture incurs the listed fee and reference audio is free. Each reference video counts for at least two seconds. The estimate adds those lengths, rounds up once and caps the total at 30 seconds. A missing clip length leaves the step unpriced unless that cap is already certain.
+
+Runway Aleph 2 charges for the source video down to fractions of a second. At $0.37 per second, a 5.25-second clip costs $1.9425. An unknown length or a clip outside the listed 2–30 second range leaves the step unpriced.
+
 ### Free settings
 
 `modelOpts` and `extraJson` go out with the request and can change the price.

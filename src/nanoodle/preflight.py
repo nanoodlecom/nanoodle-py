@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from functools import partial
 from typing import NamedTuple
 
+from . import magixx, pixverse
 from .atelier import check_design_sources
 from .audio_nodes import extra_json
 from .branches import is_answer, is_run_if, plan_branches
@@ -32,6 +33,7 @@ from .long_recording import limits_matter
 from .media import MEDIA_INLINE_MAX, as_url, is_data_url, is_media_link, is_svg_url
 from .missing_outputs import check_still_render, is_still_render
 from .model3d_request import is_mesh_link, move_views, needs_model3d_entry, wired_meshes
+from .model_settings import FABRIC
 from .models import SVG_MODELS
 from .motion_director import check_motion_targets
 from .own_links import LINKED_SOUND_STEPS, check_written_link
@@ -41,7 +43,7 @@ from .planned_settings import (UNKNOWN, brought_to, known_texts, lacks_list, pla
                                refuse_answers, refuse_unread)
 from .prompt_caps import SHORTEST_SPEECH, utf16_len
 from .qr_code import or_plain, own_sides
-from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
+from .requirements import (PORTRAIT_SHARE, SANDBOX, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
                            portrait_room, sound_too_long)
 from .run_only_if import opens_run_if
 from .saved_settings import needs_entry
@@ -49,11 +51,12 @@ from .setting_ports import is_setting_port
 from .shared_inputs import static_competing_input_issues
 from .speech_parts import planned_speech, speech_input
 from .steps import as_dict, model_of, text_field, until
+from .trained_network import FROM_TRAINER, check_trained, has_saved_networks, trained_port
 from .transcript import QWEN_ASR
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 from .video_jobs import needs_video_list
-from .video_reference import JSON_PORTS
+from .video_reference import JSON_PORTS, VOICE_SELECTORS
 from .web_address import is_local_link
 from .wired_media import no_file
 
@@ -215,6 +218,13 @@ def _check_locked_inputs(node, wired):
             raise NanoodleError("%s is empty" % label, code="missing-input")
 
 
+# The Avatar jobs whose audio limits and prices recognize a recording in a known Text or Choice.
+_INLINE_AVATAR_AUDIO = {
+    FABRIC, "pixverse/music-video/vibemv", "davinci-magihuman", "pruna-ai/p-video-2-pro/text-to-video",
+    "lightricks/ltx-2.5/fast", "lightricks/ltx-2.5/pro", "heygen/avatar-6", "heygen/avatar-6/turbo",
+}
+
+
 def _held_media(graph, wires, source, port=None):
     """What a wire to ``port`` will bring, when that is known now: the clip or picture an upload step
     already holds, or the list a Text step holds for a video step. None when only the run can tell."""
@@ -245,6 +255,7 @@ class PlannedStep(NamedTuple):
     spoken: str         # the text of a Speech step, as far as it is known
     taken: set          # the outputs that lead to another step
     held: Held | None   # what is too large for its request, unless a smaller copy of its sound can go out
+    saved_game: tuple[str, list[str]] | None = None  # the page and trained ports to check together
 
 
 class Plan(NamedTuple):
@@ -427,7 +438,10 @@ class _Planner(object):
         def is_blank_text(port):
             text = brought_to(port, fills, self.text_of)
             return isinstance(text, str) and not js_trim(text)
-        early = [link for link in fills if ahead or may_misread(node.type, link.to_port) or is_blank_text(link.to_port)]
+        # PixVerse's fal route can refuse a known prompt by its UTF-8 length.
+        reads_prompt = MODEL_KINDS.get(node.type) == "video" and self._model(node) == pixverse.MODEL
+        early = [link for link in fills if ahead or (reads_prompt and link.to_port == "prompt")
+                 or may_misread(node.type, link.to_port) or is_blank_text(link.to_port)]
         brought = _brought_fields(node, early, self.text_of)
         if node.type == "vframes" and "frames" in brought:
             ensure_wired_frames(brought, self.wires, node.id)
@@ -447,6 +461,22 @@ class _Planner(object):
             fields, known = planned_settings(planned, model, fills, self._setting_text, self.catalog)
         later = {port for port in self._pending(node) - brought.keys() - known
                  if brought_to(port, fills, self.text_of) is not None}
+        key = VOICE_SELECTORS.get(model) if node.type == "lipsync" else None
+        if model in (pixverse.MODEL, FABRIC):
+            key = "provider" if model == pixverse.MODEL else "version"
+        if MODEL_KINDS.get(node.type) == "video" and key:
+            # A writer replaces the saved options. An individual setting wire wins over that JSON.
+            port = "modelOpts." + key
+            if "modelOpts" in later:
+                brought["modelOpts"] = {}
+            if ("modelOpts" in brought and port in known
+                    and brought_to(port, fills, self._setting_text) not in (UNKNOWN, None)):
+                chosen = as_dict(fields.get("modelOpts"))
+                brought["modelOpts"] = {**as_dict(brought["modelOpts"])}
+                if key in chosen:
+                    brought["modelOpts"][key] = chosen[key]
+                else:
+                    brought["modelOpts"].pop(key, None)
         # The list is asked for next, and then all this is checked again.
         return {**fields, **brought}, later | {"model"} if waits else later
 
@@ -533,11 +563,37 @@ class _Planner(object):
                 lists[link.to_port] = count(self.settled[link.from_node], self.catalog)
         return lists
 
+    def _saved_game(self, node, links, trained):
+        """An unknown page can replace the saved one, so only check a definite page and definite new wires."""
+        ports = [port for port, text in trained.items() if text]
+        if not ports or any(link.to_port == "game" and not self._is_sure(link) for link in links):
+            return None
+        page = brought_to("game", links, self.text_of)
+        if page is UNKNOWN:
+            return None
+        start = as_url(node.fields.get("game")) if is_blank(page) else js_trim(page)
+        return (start, ports) if has_saved_networks(start) else None
+
     def step(self, node):
         """What is known of a step, once the settings of all of them are."""
         graph, wires, (ready, later) = self.graph, self.wires, self.settled[node.id]
         fills = self._fills(node)
         links = [link for link in wires.inbound(node.id) if link not in fills]
+        saved_game = None
+        if node.type in ("game", "trainnet"):
+            trained = {}
+            for link in links:
+                if not trained_port(node.type, link.to_port) or not self._is_sure(link):
+                    continue
+                source = graph.node(link.from_node)
+                if source.type == "trainnet":
+                    trained[link.to_port] = FROM_TRAINER
+                elif source.type == "text" and self.text_of(link) is not UNKNOWN:
+                    # A data input keeps spaces, even from an optional Text step.
+                    trained[link.to_port] = text_field(source, "text")
+            check_trained(node.type, trained)
+            if node.type == "game":
+                saved_game = self._saved_game(ready, links, trained)
         sources = {link.to_port: link for link in links}
         svg, media = {}, {}
         for port, link in sources.items():
@@ -557,10 +613,18 @@ class _Planner(object):
         if node.type == "model3d":      # the ports show the sides of the saved model
             filled = move_views(filled, model_of(node), model_of(ready), self.catalog)
         ports = [port for port, is_filled in filled.items() if is_filled]
+        if (node.type == "lipsync" and "model" not in later and model_of(ready) in _INLINE_AVATAR_AUDIO
+                and "audio" in ports and not media.get("audio")):
+            recording = self._written_to("audio", links)
+            if is_data_url(recording):
+                media["audio"] = recording
+        if node.type in ("tvideo", "ivideo", "vedit") and "model" not in later and model_of(ready) == magixx.MODEL:
+            # A text step can provide a known URL just as an upload can.
+            magixx.check_references(ports, lambda port: media.get(port) or self._written_to(port, links))
         self._check_written_links(node, ports, links)
         return PlannedStep(ready, ports, filled.keys() - ports, later, media, svg, self._lists(ready, links),
                            self._speech_source(node)[0],
-                           {link.from_port for link in wires.outbound(node.id)}, None)
+                           {link.from_port for link in wires.outbound(node.id)}, None, saved_game)
 
 
 def check_steps(planner, steps):
@@ -634,6 +698,15 @@ def _svg_from(graph, wires, source):
 def check_programs(steps, catalog, deadline, cancel):
     """Refuse the run when a step that will run lacks a program. ``deadline`` and ``cancel`` as for check_films."""
     checked, stopped = set(), until(deadline, cancel)[0]
+    games = [step for step in steps if step.saved_game]
+
+    async def check_games(browser):
+        from .makers import game_network_checker
+        check = await game_network_checker(browser)
+        for game in games:
+            with blamed(game.node):
+                await check(*game.saved_game)
+
     for step in steps:
         node = step.node
         shrinks = ("ffmpeg",) if step.held else ()
@@ -643,8 +716,13 @@ def check_programs(steps, catalog, deadline, cancel):
                 continue
             checked.add(tool)
             try:
-                check_tool(tool, display_name(node), stopped)
+                if tool == SANDBOX and games:
+                    check_tool(tool, display_name(node), stopped, probe=check_games)
+                else:
+                    check_tool(tool, display_name(node), stopped)
             except NanoodleError as error:
+                if error.node_id is not None:
+                    raise  # The browser may have checked several games.
                 error = or_plain(error) if node.type == "qr" and not own_sides(node.fields, step.ports) else error
                 raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)), code=error.code,
                                     node_id=node.id, node_name=display_name(node)) from None

@@ -6,7 +6,7 @@ such an input would be refused by the provider, or paid for a result that nobody
 
 import re
 
-from .catalog import input_mods
+from .catalog import input_mods, pricing_advertises_refs
 from .errors import NanoodleError
 from .graph import NODE_TYPES
 from .steps import as_dict, port_number
@@ -85,8 +85,52 @@ def _video_needs(row):
     return needs
 
 
+def _text_only(ntype, row, video):
+    """The model explicitly excludes this step's input. Incomplete or conflicting declarations are inconclusive."""
+    if (ntype not in ("ivideo", "lipsync", "vedit")
+            or (ntype == "lipsync" and video.can.get("audio_input") is not False)
+            or (ntype == "vedit" and video.can.get("video_to_video") is not False)
+            or video.can.get("text_to_video") is not True or video.can.get("image_to_video") is not False
+            or row.get("i2v") is True or video.mods != ["text"]):
+        return False
+    listed = as_dict(row.get("architecture")).get("input_modalities")
+    if isinstance(listed, list) and any(kind != "text" for kind in listed):
+        return False
+
+    def mentions(pattern, names):
+        return any(isinstance(name, str) and re.search(pattern, name, _I) for name in names)
+
+    inputs, jobs = list(video.params), [row.get("id"), *video.tags]
+    for key, setting in video.params.items():
+        param = as_dict(setting)
+        aliases, choices = param.get("aliases"), param.get("options")
+        if isinstance(aliases, list):
+            inputs.extend(aliases)
+        if key in ("mode", "generation_mode", "task") and isinstance(choices, list):
+            jobs.extend(opt.get("value") if isinstance(opt, dict) else opt for opt in choices)
+    if ntype == "vedit" and isinstance(row.get("supported_tasks"), list):
+        jobs.extend(row["supported_tasks"])
+    if mentions("image|photo|reference", inputs + jobs) or pricing_advertises_refs(as_dict(row.get("pricing"))):
+        return False
+    # A control for the generated sound, such as save_audio, is not a sound input.
+    if ntype == "lipsync":
+        audio = r"^(?:(?:input|source|left|right)_?)?(?:audio|voice)(?:_?data)?(?:_?url)?$"
+        return not mentions("avatar|lip[-_]?sync", jobs) and not mentions(audio, inputs)
+    if ntype == "vedit":
+        clip = r"^(?:(?:input|source)_?)?video(?:_?data)?(?:_?url)?$"
+        return not mentions("edit|extend|motion-control", jobs) and not mentions(clip, inputs)
+    return True
+
+
 # What each step has no port for. Video edit has one for the sound of a lip-sync to a clip.
-_NO_PORT = {"tvideo": ("audio", "video", "picture"), "ivideo": ("audio", "video"), "vedit": ("audio",)}
+_NO_PORT = {"tvideo": ("audio", "video", "picture"), "ivideo": ("audio", "video"), "vedit": ("audio",),
+            "lipsync": ("video",)}
+
+
+def incompatible_video_input(ntype, row):
+    """Do not quote a video job that check_needs would refuse before the run."""
+    video = _VideoRow(row)
+    return bool(_video_lack(ntype, _video_needs(video))) or _text_only(ntype, row, video)
 
 
 def _video_lack(ntype, needs):
@@ -145,6 +189,8 @@ def check_needs(ntype, row):
         need = _video_lack(ntype, needs)
         if need and need != "photo":
             step = _step_for(video, needs)
+        if not need and _text_only(ntype, row, video):
+            raise _refusal("This model takes text only. Use it on the %s step." % NODE_TYPES["tvideo"]["title"])
     if need == "photo":
         raise _refusal("This model needs a reference picture, which nanoodle can’t send yet. Pick another model.")
     if need and step:

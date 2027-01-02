@@ -4,6 +4,7 @@ on a file is known before a run, so a run that would stop at such an input stops
 
 import re
 
+from . import magixx
 from .audio_nodes import opens_track, typed_track
 from .catalog import catalog_item
 from .cleanvoice import CLEANVOICE_FILE
@@ -115,6 +116,8 @@ def check_links(node, ports, wired_fields, link, catalog):
 
 def check_video_links(node, entry, opts, wired, link):
     """The same for the extra inputs of a video step with these options. ``wired``: the ports that bring something."""
+    if entry.id == magixx.MODEL:
+        return magixx.check_links(wired, link)
     if node.type == "vedit" and "background" in wired:
         if (opts.get("output_format") or "mp4") != "mp4":
             raise NanoodleError("Choose MP4 to use a background image.", code="invalid-setting")

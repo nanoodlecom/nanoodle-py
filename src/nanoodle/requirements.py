@@ -8,6 +8,7 @@ and again by the engine about the values that actually arrived.
 import re
 from functools import partial
 
+from . import pixverse
 from .atelier import check_design_settings
 from .audio_nodes import check_instructions, extra_json, remix_track
 from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, image_limit, model3d_input_mods, no_entry,
@@ -36,6 +37,7 @@ from .media import MEDIA_INLINE_MAX, as_url, check_inline_clip, is_data_url, is_
 from .model3d_request import (check_json_settings, check_meshes, check_paint_model, place_pictures, plan_pictures,
                               settings_in_use)
 from .model_needs import check_needs, check_port_cap
+from .model_settings import FABRIC, fabric_version, video_settings
 from .models import AUDIO_LYRICS_MODEL_RE, IMG_INPUT_ROLES, MESH_MODE_MODELS, PROMPT_OPTIONAL_RE
 from .motion_director import check_director
 from .music_files import check_music_files
@@ -48,12 +50,12 @@ from .sound_files import least_sound
 from .sound_limit import check_held_length
 from .speech_parts import check_speech_texts, planned_speech, speech_input
 from .split_text import check_names, split_text
-from .steps import as_dict, model_of, port_number
+from .steps import as_dict, model_of, port_number, text_field
 from .transcript import QWEN_ASR, output_of, transcript_fields, transcript_language, transcript_source
 from .unset import _JS_SPACE, js_string, js_trim
 from .video_jobs import needs_video_list
-from .video_reference import (VIDEO_STEPS, check_quote, check_video_ports, check_video_wires, shots_for_prompt,
-                              video_entry)
+from .video_reference import (VIDEO_STEPS, VOICE_SELECTORS, check_magixx_job, check_quote, check_video_ports,
+                              check_video_wires, has_voice_pair, shots_for_prompt, video_entry)
 from .voice_sample import check_voice_sample, needs_converting
 from .wav import about as wav_about
 
@@ -449,13 +451,46 @@ def _check_compare(node, ports, wired_fields, media):
             compare_text(node.fields, media["text"])
 
 
+def _check_fabric(node, row, options, wired_fields):
+    """A Fabric version has its own resolutions within the model's shared menu."""
+    version = fabric_version(node, row, options)
+    if version is None:
+        return
+    if not version:
+        raise NanoodleError("Choose a listed Fabric version.", code="invalid-setting")
+    if "resolution" in wired_fields:
+        return
+    sent, _ = video_settings(node, row, options)
+    resolution = sent.get("resolution", options.get("resolution"))
+    rates = as_dict(version.get("per_second_by_resolution"))
+    if rates and resolution is not None and (not isinstance(resolution, str) or resolution not in rates):
+        raise NanoodleError("Choose a resolution supported by this Fabric version.", code="invalid-setting")
+
+
 def _check_video(node, in_order, wired_fields, media, link, catalog):
     """Refuse a video step whose model lacks something, or cannot take what is wired. ``in_order`` are its ports."""
     model = model_of(node)
     entry, row = video_entry(catalog, model), catalog_item(catalog, "video", model)
+    has_prompt = "prompt" in wired_fields or not is_blank(node.fields.get("prompt"))
+    if "modelOpts.provider" not in wired_fields:
+        opts = as_dict(node.fields.get("modelOpts"))
+        if pixverse.uses_fal(model, opts):
+            prompt = None if "prompt" in wired_fields else text_field(node, "prompt")
+            pixverse.check_fal(node.type, opts, in_order, prompt)
     if "modelOpts" in wired_fields:
-        # A step will write the entire job. Refuse only ports that none of its settings could accept.
-        return check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
+        # A step will write the entire job, but cannot supply a missing port or change the model.
+        options = as_dict(node.fields.get("modelOpts"))
+        if node.type == "lipsync" and has_voice_pair(entry) and VOICE_SELECTORS[entry.id] in options:
+            # A known selector wire still wins over the pending object. It may rule out a right voice.
+            check_video_ports(node.type, entry, options, in_order)
+        else:
+            check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
+        if row:
+            check_needs(node.type, row)
+        check_magixx_job(node.type, entry, None, in_order, has_prompt)
+        if model == FABRIC and "version" in as_dict(node.fields.get("modelOpts")):
+            _check_fabric(node, row, node.fields["modelOpts"], wired_fields)
+        return
 
     def check(options):
         if not row and needs_video_list(node.type, model, options):
@@ -463,9 +498,9 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
         check_video_ports(node.type, entry, options, in_order)
         if row:
             check_needs(node.type, row)
+            _check_fabric(node, row, options, wired_fields)
         check_quote(entry, options)
-        check_video_wires(node.type, entry, options, in_order, media, node.fields,
-                          "prompt" in wired_fields or not is_blank(node.fields.get("prompt")))
+        check_video_wires(node.type, entry, options, in_order, media, node.fields, has_prompt)
         check_video_links(node, entry, options, in_order, link)
     check_each_option(node, wired_fields, catalog, check)
 
@@ -539,7 +574,7 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
         from .video_overlay import check_overlay_start
         check_overlay_start(node.fields.get("start"), held("video"))
     if "model" not in wired_fields:
-        check_held_length(node, media, catalog)
+        check_held_length(node, media, catalog, wired_fields)
         if node.type == "transcribe":
             check_held_recording(sound, model_of(node), catalog_item(catalog, "audio", model_of(node)))
     if node.type == "inpaint":      # other steps make a picture smaller; this one has to fit its mask
@@ -839,7 +874,7 @@ def _own_tools(node, ports, wired_fields, sound, catalog):
     return _TOOLS.get(node.type, ())
 
 
-def check_tool(tool, step, stopped):
+def check_tool(tool, step, stopped, *, probe=None):
     """Raise when a program is not installed, or cannot do what is asked of it. ``step`` is the name of the step that needs
     it. Nothing is said when ``stopped()`` came first."""
     if tool in (CHROMIUM, SANDBOX):
@@ -856,8 +891,8 @@ def check_tool(tool, step, stopped):
             h264_args()
         else:
             from .sealed_browser import check_start
-            check_start(step, stopped)
+            check_start(step, stopped, probe=probe)
     except NanoodleError as error:
-        if error.code == "missing-tool":
+        if error.code == "missing-tool" or (probe is not None and not stopped()):
             raise
         # No answer in time: let the step find out.

@@ -1572,6 +1572,9 @@ def _run_network(engine, node, inp, on_cost):
 
 def _run_maker(engine, node, inp, on_cost):
     from .makers import run_maker       # it needs the optional browser
+    if node.type in ("game", "trainnet"):
+        from .trained_network import check_trained
+        check_trained(node.type, inp)
     return run_maker(engine, node, inp, on_cost)
 
 

@@ -8,6 +8,7 @@ An ``entry`` is an Entry of video_reference.py, or anything else with ``params``
 import re
 from collections import namedtuple
 
+from . import magixx
 from .steps import as_dict
 from .unset import js_string, js_truthy
 
@@ -121,13 +122,15 @@ def is_layout_job(opts):
 # is no list.
 _TALK_MODELS = re.compile(r"bytedance/seedance-2\.6(?:-flash)?|alibaba/happy-wan(?:/prime)?"
                           r"|pruna-ai/p-video-2-pro(?:/text-to-video)?")
-# By default these make a clip from a picture. Their entry says how to name a different job.
-NAMED_JOB_MODELS = ("kling-4.0", "vidu-q4")
+# These have jobs that a request must name explicitly.
+NAMED_JOB_MODELS = ("kling-4.0", "vidu-q4", magixx.MODEL)
 
 
 def needs_video_list(ntype, model, opts):
     """Can only the entry of the model tell how to ask for what this step wants? ``model``: None as long as a wire still
     has to name it."""
+    if model == magixx.MODEL and ntype in ("tvideo", "ivideo", "vedit", "lipsync"):
+        return True
     return ntype in ("tvideo", "ivideo", "vedit", "lipsync") and (is_sound_job(opts) or is_layout_job(opts) or (
         ntype == "lipsync" and (model is None or _TALK_MODELS.fullmatch(model) is not None)))
 
@@ -172,6 +175,13 @@ def video_job_row(ntype, row, opts):
     """The catalog row as this step uses it: with the settings of its job, and with the prices of that job where it has
     its own. The row itself for all other jobs. ``opts`` are the model options, with the job that the wires ask for."""
     pricing, entry = as_dict(as_dict(row).get("pricing")), described(row)
+    if ntype == "vedit" and as_dict(row).get("id") == magixx.MODEL:
+        # The source determines the shape. An edit also keeps its length.
+        params = dict(entry.params)
+        params.pop("aspect_ratio", None)
+        if magixx.mode(ntype, opts) == "video-edit":
+            params.pop("duration", None)
+        return {**row, "supported_parameters": {**as_dict(row.get("supported_parameters")), "parameters": params}}
     talks = talk_key(entry) if ntype == "lipsync" else None
     dubs = ntype == "vedit" and is_sound_job(opts, entry)
     if not talks and ntype != "vedit":

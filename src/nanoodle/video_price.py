@@ -14,8 +14,10 @@ import re
 
 from .price_tables import (_dict, _first, _first_of, _guess, _js_keys, _key, _num, _truthy, pick_by_res, pick_obj_by_res,
                            video_lora_on)
-from .unset import _JS_SPACE, js_number, js_parse_float, js_string
+from .unset import _JS_SPACE, js_number, js_parse_float, js_string, js_trim
 
+FRAME_LIMIT_BILLING = ("rate × ceil(min(measured source seconds, (frame limit − 2) / fps)); "
+                       "60 fps doubles the rate; turbo has no surcharge")
 _BILLING_SPACE_RE = re.compile("[%s]" % re.escape(_JS_SPACE))
 _OUTPUT_ONLY_RE = re.compile(r"(?:[0-9]+ reference seconds plus )?generated output seconds", re.I)
 _CAP_RE = re.compile(r"([0-9]+) ?s(?:econds)? (?:combined|total)|capped at ([0-9]+)", re.I)
@@ -30,8 +32,201 @@ def _text(value):
     return js_string(value) if _truthy(value) else ""
 
 
-def video_source_job(p, opts):
+def _clip_source_job(p):
+    if p.get("unit") == "USD/video_clip" and (_truthy(p.get("up_to_5s_by_resolution"))
+                                             or _truthy(p.get("over_5s_up_to_10s_by_resolution"))):
+        return "clip_tiers"
+    if p.get("duration_basis") == "max_source_output":
+        return "clip_longer"
+    billing = p.get("billing")
+    rule = js_trim(billing).lower() if isinstance(billing, str) else ""
+    if rule == FRAME_LIMIT_BILLING:
+        return "clip_frames"
+    if rule == "per generated second (source length rounded up to whole seconds), multiplied by num_samples":
+        return "clip_sound"
+    if rule == ("output sound seconds per sample. video sound duration clamps to source length verified from media "
+                "bytes. fractional seconds are preserved."):
+        return "clip_sound_limit"
+    return None
+
+
+# A family minimum cannot price jobs that need a live quote or measured
+# frame counts. Only two rows give the full seconds-to-credit conversion.
+_TOPAZ_VIDEO_JOBS = frozenset((
+    "topaz/video/bit-depth", "topaz/video/colorize", "topaz/video/upscale", "topaz/video/upscale-creative",
+    "topaz/video/upscale-generative", "topaz/video/denoise", "topaz/video/deblur", "topaz/video/hdr",
+    "topaz/video/frame-interpolation",
+))
+
+
+def _topaz_video_usd(p, job, seconds, resolution):
+    """Only use a known divisor while the complete catalog billing terms match."""
+    if p.get("currency") != "USD" or p.get("unit") != "job" or not isinstance(resolution, str):
+        return None
+    terms = ("USD 0.10 per started processing credit. Bill ceil(measured input seconds) × 30 processing frames, "
+             "divided by ")
+    high = resolution in ("2k", "4k")
+    divisor = None
+    if job == "topaz/video/bit-depth":
+        if (seconds > 300 or _num(p.get("minimum_price")) != 0.3 or
+                p.get("note") != terms + "13.0208 at 720p/1080p or 5.9589 at 2K/4K, then round credits up once per job. "
+                "Minimum USD 0.30 (1-second job at 720p/1080p); maximum 300 seconds."):
+            return None
+        divisor = 5.9589 if high else 13.0208 if resolution in ("720p", "1080p") else None
+    elif job == "topaz/video/colorize":
+        if (seconds > 15 or _num(p.get("minimum_price")) != 0.1 or
+                p.get("note") != terms + "518 at 1080p or 129 at 2K/4K, then round credits up once per job. "
+                "Maximum 15 seconds."):
+            return None
+        divisor = 129 if high else 518 if resolution == "1080p" else None
+    return math.ceil(math.ceil(seconds) * 30 / divisor) / 10 if divisor else None
+
+
+def video_input_job(p, opts, clip, refs, sp):
+    """Select jobs with their own rules for the main video and/or a list of reference clips."""
+    edit, billing = p.get("video_edit_billing"), p.get("billing")
+    if (clip and edit == "verified source-video seconds, rounded up and clamped to 3-16"
+            and p.get("video_reference_billing") == "generated seconds, clamped to 3-15"):
+        mode = _first(opts.get("source_video_mode"), _dict(sp.get("defaults")).get("source_video_mode"),
+                      _dict(_dict(sp.get("parameters")).get("source_video_mode")).get("default"), "video-edit")
+        if mode == "video-reference":
+            return "clamped_reference"
+        return "clamped_edit" if mode == "video-edit" else "unsupported"
+    mode = opts.get("mode")
+    job = _first(opts.get("task"), "") if mode in (None, "", "auto") else mode
+    if (p.get("formula") == ("(requested duration in seconds + ceil(sum of reference video durations in seconds))"
+                             " * resolution rate") and isinstance(billing, str)
+            and "Reference videos add ceil(total reference video seconds) up to 30s total." in billing):
+        # A direct route has its own rate even when there are no video inputs.
+        provider = opts.get("provider")
+        if not clip and not refs and isinstance(provider, str) and provider.strip(_JS_SPACE).lower() == "fal":
+            return "direct_generation"
+        generated = not clip and not refs and job in ("text-to-video", "image-to-video")
+        if (_first(opts.get("provider"), "auto") == "auto"
+                and (generated or job in ("", "auto", "generate", "reference-to-video"))):
+            return "summed_reference"
+        return "unsupported"
+    if not clip and not refs:
+        return None
+    if clip and edit == ("verified source-video seconds, rounded up and clamped to 3-10,"
+                         " and at least the requested duration"):
+        if job == "reference-to-video":
+            return "reference_output"
+        if job in ("", "auto"):
+            return "auto_edit"
+        return "requested_floor" if job in ("edit", "video-edit") else "unsupported"
+    if billing == ("Selected mode rate * (output seconds + reference-video seconds). Input seconds apply only to"
+                   " reference-to-video with video inputs; durations are rounded up independently."):
+        return "rounded_reference" if job in ("", "auto", "generate", "reference-to-video") else "unsupported"
+    if p.get("note") == ("Video reference/edit: output seconds plus max(output seconds, combined input-video seconds"
+                         " capped at 30 and rounded up to the next whole second). Reference audio is not charged."
+                         " Extension charges only new seconds. Input-video duration is verified before billing."):
+        if not clip:
+            return "counted"
+        if job in ("video-extend", "extend"):
+            return "new_seconds"
+        return "counted" if job in ("", "edit", "video-edit", "reference-to-video") else "unsupported"
+    if isinstance(billing, str) and "input/reference videos bill at " in billing and "Motion control bills " in billing:
+        if clip and job == "motion-control":
+            return "motion_source"
+        if clip and job == "edit":
+            return "matching_output"
+        # Auto detects extension or reference from the media. Both bill the requested output.
+        return "video_inputs" if not clip or job in ("", "auto", "extend", "reference-to-video") else "unsupported"
+    return None
+
+
+def output_seconds_only(job):
+    return job in ("new_seconds", "clamped_reference", "reference_output")
+
+
+def _video_input_usd(p, fields, tier, dur):
+    job, seconds, refs = fields["sourceJob"], fields["inputVideoSeconds"], fields["referenceVideoSeconds"]
+    if job == "unsupported":
+        return None
+    if job == "direct_generation":
+        p.get("per_second")  # Replaced by the direct provider's table.
+        route = _dict(_dict(p.get("providers")).get("fal"))
+        modes, mode, rate = route.get("modes"), fields.get("providerMode"), tier(route.get("per_second"))
+        if not mode or not isinstance(modes, list) or mode not in modes or not rate:
+            return None
+        low, high = _positive(p.get("minimum_billable_duration")), _positive(p.get("maximum_billable_duration"))
+        return rate * dur if _whole_seconds(dur, low, high) else None
+    if job == "summed_reference":
+        rate, automatic = tier(p.get("per_second")), _dict(p.get("providers")).get("auto")
+        inputs = math.ceil(seconds + refs)
+        if not rate or (_truthy(automatic) and tier(_dict(automatic).get("per_second")) != rate) or inputs > 30:
+            return None
+        low, high = _positive(p.get("minimum_billable_duration")), _positive(p.get("maximum_billable_duration"))
+        return rate * (dur + inputs) if _whole_seconds(dur, low, high) else None
+    if job in ("requested_floor", "auto_edit", "reference_output"):
+        rates = _dict(p.get("per_second_by_mode"))
+        edit, reference = _positive(rates.get("video_edit")), _positive(rates.get("reference_to_video_video"))
+        if not float(dur).is_integer() or dur <= 0:
+            return None
+        if job == "reference_output":
+            return reference * dur if reference else None
+        if not edit:
+            return None
+        usd = edit * max(dur, 3, min(10, math.ceil(seconds)))
+        if job != "auto_edit":
+            return usd
+        if not reference:
+            return None
+        if not seconds:
+            _guess("the edit bills verified source-video seconds, so only the requested minimum is known")
+        elif usd != reference * dur:
+            _guess("auto can bill the video as an edit or a reference")
+        return max(usd, reference * dur)
+    if job in ("clamped_edit", "clamped_reference"):
+        # The source rate applies to either upload mode. Only a direct edit follows its length.
+        p.get("generated_per_second")
+        rate, edit = _positive(p.get("source_video_per_second")), job == "clamped_edit"
+        length = math.ceil(seconds) if edit else dur
+        if not rate or not float(length).is_integer() or length <= 0:
+            return None
+        return rate * max(3, min(16 if edit else 15, length))
+    output = tier(p.get("per_second_by_resolution"))
+    if job == "rounded_reference":
+        rate = tier(_dict(p.get("per_second_by_mode_and_resolution")).get("reference-to-video"))
+        inputs = math.ceil(seconds) + math.ceil(refs)
+        total = inputs + math.ceil(dur)
+        maximum = _positive(p.get("maximum_reference_video_seconds"))
+        limit = _positive(p.get("maximum_combined_seconds_with_reference_video"))
+        return rate * total if rate and dur > 0 and maximum and inputs <= maximum and limit and total <= limit else None
+    if job in ("counted", "new_seconds"):
+        counted = tier(p.get("video_input_per_counted_second_by_resolution"))
+        length = dur
+        if fields.get("duration") == "auto":
+            if not fields["clip"] or job != "counted":
+                return None
+            length = math.ceil(seconds)
+        if not _whole_seconds(length, 3, 30):
+            return None
+        if job == "new_seconds":
+            return output * length if output else None
+        inputs = min(30, math.ceil(seconds + refs))
+        return counted * (length + max(length, inputs)) if counted else None
+    # Happy Wan edits match the source. Motion control charges only the driving video.
+    low, high = _positive(p.get("minimum_billable_duration")), _positive(p.get("maximum_billable_duration"))
+    rate = tier(p.get("input_video_per_second_by_resolution"))
+    if not low or not high or high < low or (fields["clip"] and seconds < low) or seconds + refs > high:
+        return None
+    if job == "motion_source":
+        motion = tier(p.get("motion_control_per_second_by_resolution"))
+        return motion * seconds if motion and not refs else None
+    if job != "matching_output" and not _whole_seconds(dur, low, high):
+        return None
+    return rate * (seconds + refs) + output * (seconds if job == "matching_output" else dur) if rate and output else None
+
+
+def video_source_job(p, opts, model=None):
     """Recognize contracts that say exactly how a Video edit bills its source and any new seconds."""
+    if isinstance(model, str) and (model in _CLIP_PRICING or model in _TOPAZ_VIDEO_JOBS or model in LTX_SOURCES):
+        return model
+    clip = _clip_source_job(p)
+    if clip:
+        return clip
     billing = p.get("billing")
     if billing == ("source rate x source-video seconds (rounded up, billed for at least 2 s) + output rate x output seconds,"
                    " never below the minimum rate x (source + output seconds)"):
@@ -43,12 +238,15 @@ def video_source_job(p, opts):
     if p.get("video_edit_billing") == "input plus output seconds" and p.get("video_edit") is None:
         return "input_output"
     opts, unit = _dict(opts), p.get("unit")
-    # Subtitles share the input unit but bill by the minute with separate surcharges.
+    if model in _LANGUAGE_VIDEO_JOBS:
+        return model
     if unit == "USD/input_video_second" and (_truthy(p.get("per_second_by_resolution"))
                                              or p.get("minimum_billable_duration") is not None):
         return "measured"
     if unit == "USD/driving_video_second":
         return "driving"
+    if unit == "USD/source_video_second":
+        return "prorated"
     if unit == "USD/rounded_source_second" and opts.get("mode") == "video-edit":
         return "rounded"
     if unit == "USD/added_second" and opts.get("mode") == "video-extend":
@@ -84,16 +282,276 @@ def _positive(value):
     return n if n is not None and n > 0 else None
 
 
+def frame_limited_billing(p, f, seconds):
+    """The output FPS determines both the source trim and the rate."""
+    rule = p.get("billing")
+    if not isinstance(rule, str) or js_trim(rule).lower() != FRAME_LIMIT_BILLING:
+        return None
+    opts = _dict(f.get("modelOpts"))
+    fps = _positive(_first(f.get("fps"), opts.get("fps"), p.get("default_fps")))
+    res = _first(opts.get("target_resolution"), f.get("resolution"), opts.get("resolution"), p.get("default_resolution"))
+    if not isinstance(res, str) or not fps:
+        return None
+    # An explicit source formula needs the selected tier's own frame limit.
+    limits = p.get("frame_limits_by_resolution")
+    frames = _positive(_dict(limits).get(res)) if f.get("sourceJob") else pick_by_res(limits, res, p.get("default_resolution"))
+    supported = p.get("supported_fps")
+    if not frames or frames <= 2 or (isinstance(supported, list) and not any(_num(x) == fps for x in supported)):
+        return None
+    multiplier = _positive(p.get("high_fps_multiplier")) if fps == 60 else 1
+    if not multiplier:
+        return None
+    billed = min(seconds, (frames - 2) / fps)
+    return {"seconds": math.ceil(billed) if math.isfinite(billed) else billed, "multiplier": multiplier,
+            "resolution": res}
+
+
+def _clip_source_usd(p, f, seconds, tier):
+    """Return the base price. The request's sample count is applied once by _sample_count."""
+    job = f["sourceJob"]
+    if job == "clip_tiers":
+        short, long = p.get("up_to_5s_by_resolution"), p.get("over_5s_up_to_10s_by_resolution")
+        rate = tier(short if seconds <= 5 else long)
+        limit = _positive(p.get("maximum_duration_seconds"))
+        return rate if rate and limit and seconds <= 10 and seconds <= limit else None
+    if job == "clip_frames":
+        bill = frame_limited_billing(p, f, seconds)
+        rate = bill and _positive(_dict(p.get("per_second_by_resolution")).get(bill["resolution"]))
+        return rate * bill["seconds"] * bill["multiplier"] if rate else None
+    if job == "clip_longer":
+        rate = tier(p.get("price_per_second"))
+        low, high = _positive(p.get("minimum_seconds")), _positive(p.get("maximum_seconds"))
+        reserve = _positive(p.get("reservation_seconds"))
+        if (not rate or not low or not high or not reserve or not low <= seconds <= high <= reserve
+                or p.get("rounding") != "ceil_whole_seconds"):
+            return None
+        if math.ceil(seconds) < high:
+            _guess(f"the provider reserves {js_string(reserve)} seconds and bills the longer of source and output. "
+                   "Only the source length is known")
+        return rate * math.ceil(seconds)
+    rate = _positive(p.get("per_second"))
+    if not rate:
+        return None
+    if job == "clip_sound":
+        billed, choices = math.ceil(seconds), p.get("supported_durations")
+        if not _truthy(p.get("num_samples")) or not isinstance(choices, list):
+            return None
+        return rate * billed if any(_num(d) == billed for d in choices) else None
+    output = _positive(_first(f.get("duration"), p.get("default_duration")))
+    low, high = _positive(p.get("min_duration")), _positive(p.get("max_duration"))
+    if (p.get("multiplier_parameter") != "num_samples" or not low or not high or not output
+            or seconds < low or not low <= output <= high):
+        return None
+    return rate * min(seconds, output)
+
+
+LTX_SOURCES = ("lightricks/ltx-2.5/upscale", "lightricks/ltx-2.5/shot-edit")
+_LTX_BANDS = {
+    "shot-edit": (720, 1080), "layout-to-render": (720, 1080, 1920),
+    "hdr": (2073600, 3686400, 8294400), "alpha-gen": (1080, 1440, 2160),
+    "compositing": (720, 1080, 1440, 2176),
+}
+
+
+def ltx_second_rate(p, f, sp):
+    """Compositing's pixel-area table limits frames. Only the short side sets the price."""
+    shot = f.get("sourceJob") == "lightricks/ltx-2.5/shot-edit"
+    default = _dict(_dict(sp.get("parameters")).get("mode")).get("default")
+    mode = "shot-edit" if shot else _first(_dict(f.get("modelOpts")).get("mode"), _dict(sp.get("defaults")).get("mode"), default)
+    # A missing mode leaves the outer table behind. Its default upscale
+    # price cannot cover that job.
+    if p.get("modes") is not None or not isinstance(mode, str):
+        return None
+    if mode in ("upscale", "reframe"):
+        res = f.get("resolution")
+        table = _dict(p.get("per_second_by_output_resolution"))
+        return _positive(table.get(res)) if isinstance(res, str) else None
+    bands = _LTX_BANDS.get(mode)
+    if not bands or (mode == "shot-edit" and not shot):
+        return None
+    output, pixels = mode == "layout-to-render", mode == "hdr"
+    key = ("per_second_by_output_short_side" if output else
+           "per_second_by_input_pixel_count" if pixels else "per_second_by_input_short_side")
+    table = _dict(p.get(key))
+    size = _dict(f.get("inputVideoSize"))
+    w, h = _positive(size.get("width")), _positive(size.get("height"))
+    if output or not (w and h and w.is_integer() and h.is_integer()):
+        rates = [_positive(table.get(f"up_to_{n}")) for n in bands]
+        if not all(rates):
+            return None
+        kind = "rendered" if output else "source"
+        _guess(f"the {kind} video size is unknown, so the highest rate for this mode is used")
+        return max(rates)
+    if shot and max(w, h) > 1920:
+        return None
+    amount = w * h if pixels else min(w, h)
+    bound = next((n for n in bands if amount <= n), None)
+    return _positive(table.get(f"up_to_{bound}")) if bound else None
+
+
 def _whole_seconds(n, low, high):
     return float(n).is_integer() and low is not None and high is not None and low <= n <= high
 
 
+# These edits have no output duration setting. Other models with similarly
+# named rates charge for generated seconds, so opt in by model.
+_CLIP_PRICING = {
+    "grok-imagine-video-edit": "multiplier", "pruna-ai/p-video/edit": "draft",
+    "video-music-remover": "flat", "seedvr2-video-upscaler": "resolution",
+    "pruna-ai/p-video/animate": "resolution", "pixverse/motion-control/mimic": "motion",
+    "openjutsu": "images", "black-forest-labs/flux-3/video-upscale": "upscale",
+}
+
+
+OPENJUTSU_IMAGES = ("image", "imageUrl", "image_url", "imageDataUrl", "images")
+
+
+def _openjutsu_count(opts):
+    """The single-image aliases and the list supply the same input."""
+    keys = [key for key in OPENJUTSU_IMAGES if opts.get(key) not in (None, "", [])]
+    if not keys:
+        return 0
+    if len(keys) != 1:
+        return None
+    pictures = opts[keys[0]] if keys[0] == "images" else [opts[keys[0]]]
+    if not isinstance(pictures, list) or not all(isinstance(s, str) and s.strip() for s in pictures):
+        return None
+    return len(pictures)
+
+
+def _clip_usd(rule, p, fields, seconds, tier, sp):
+    low = _positive(p.get("minimum_billable_duration"))
+    high = _positive(p.get("maximum_billable_duration"))
+    if not low or not high or high < low:
+        return None
+    if (rule == "motion" and seconds < low) or (seconds > high and rule in ("motion", "upscale", "draft")):
+        return None
+    opts = _dict(fields.get("modelOpts"))
+
+    def setting(key):
+        param = _dict(_dict(_dict(sp).get("parameters")).get(key))
+        return _first(opts.get(key), param.get("default"), _dict(_dict(sp).get("defaults")).get(key))
+
+    extra = 0
+    if rule == "multiplier":
+        base, factor = _positive(p.get("base_price_per_second")), tier(p.get("resolution_multipliers"))
+        if not base or not factor:
+            return None
+        rate = base * factor
+    elif rule == "draft":
+        draft = _first(setting("draft"), False)
+        if not isinstance(draft, bool) and draft not in ("true", "false"):
+            return None
+        reduced, full = p.get("draft_per_second"), p.get("full_per_second")
+        rate = _positive(reduced if draft is True or draft == "true" else full)
+    elif rule == "flat":
+        rate = _positive(p.get("per_second"))
+    elif rule == "upscale":
+        mode = setting("creativity")
+        if isinstance(mode, bool) or mode not in (0, 1, "0", "1"):
+            return None
+        key = "creative" if mode in (1, "1") else "precise"
+        table = _dict(_dict(p.get("per_second_by_mode_and_resolution")).get(key))
+        # The provider picks a tier from the scaled clip. A resolution saved
+        # from another model is never sent to this one.
+        rates = [_positive(table.get(t)) for t in ("1080p", "2k", "4k")]
+        if not all(rates):
+            return None
+        _guess("the upscaled output size is unknown, so the highest rate for this mode is used")
+        rate = max(rates)
+    else:
+        rate = tier(p.get("per_second_by_resolution"))
+        if rule == "images":
+            fee = _positive(p.get("per_image"))
+            count = 1 if fields.get("sourceImage") else _openjutsu_count(opts)
+            limits = p.get("object_images" if opts.get("swap_type") == "object" else "character_images")
+            limit = _num(_dict(limits).get("max"))
+            if not fee or count is None or (limit is not None and count > limit):
+                return None
+            extra = count * fee
+    return rate * max(low, min(high, math.ceil(seconds))) + extra if rate else None
+
+
+_LANGUAGE_VIDEO_JOBS = ("veed/dubbing", "veed/dubbing/pro", "veed/reframe", "veed/subtitles",
+                        "ai-video-editor/video-translator", "ai-video-editor/video-captioner")
+
+
+def _above_1080p(size):
+    """Use the source's short side in either orientation, never the edit's output setting."""
+    w, h = _positive(size.get("width")), _positive(size.get("height"))
+    if w and h:
+        return min(w, h) > 1080
+    tier = size.get("resolution")
+    tier = js_trim(tier).lower() if isinstance(tier, str) else ""
+    if re.fullmatch(r"[1-9][0-9]*p", tier):
+        return float(tier[:-1]) > 1080
+    return True if tier in ("2k", "4k", "8k") else None
+
+
+def _language_video_usd(p, f, seconds, sp):
+    job, minimum = f["sourceJob"], _num(_first(p.get("minimum"), 0))
+    if minimum is None or minimum < 0:
+        return None
+    if job != "veed/subtitles":
+        minutes, reframe = job.startswith("ai-video-editor/"), job == "veed/reframe"
+        limit = _positive(p.get("maxMinutes" if minutes else "maxSeconds"))
+        rate = _positive(p.get("pricePerMinute" if minutes or reframe else "pricePerSecond"))
+        if not limit or not rate:
+            return None
+        if seconds > limit * (60 if minutes else 1) and job != "ai-video-editor/video-captioner":
+            return None
+        # Only Captioner truncates long clips. Reframe rounds seconds before counting started minutes.
+        if minutes:
+            units = min(limit, math.ceil(seconds / 60))
+        elif reframe:
+            units = max(1, math.ceil(math.floor(seconds + 0.5) / 60))
+        else:
+            units = math.ceil(seconds)
+        return max(minimum, rate * units)
+
+    low, high = _positive(p.get("minimum_billable_seconds")), _positive(p.get("maximum_billable_seconds"))
+    base, large = _positive(p.get("base_price_per_minute")), _positive(p.get("above_1080p_multiplier"))
+    animated, extra = _positive(p.get("dynamic_preset_multiplier")), _positive(p.get("translation_surcharge_per_minute"))
+    if not (low and high and low <= high and seconds <= high and base and large and large >= 1
+            and animated and animated >= 1 and extra):
+        return None
+    param, opts = _dict(_dict(sp.get("parameters")).get("preset")), _dict(f.get("modelOpts"))
+    defaults = _dict(sp.get("defaults"))
+    preset = _first(opts.get("preset"), defaults.get("preset"), param.get("default"))
+    options = param.get("options")
+    label = None
+    if isinstance(options, list):
+        label = next((_dict(o).get("label") for o in options if _dict(o).get("value") == preset), None)
+    dynamic = bool(re.search(r"\bdynamic\b", label, re.I | re.ASCII)) if isinstance(label, str) and js_trim(label) else None
+    above = _above_1080p(_dict(f.get("inputVideoSize")))
+    translation = _first(opts.get("translation_language"), defaults.get("translation_language"), "")
+    if not isinstance(translation, str):
+        return None
+    if above is None:
+        _guess("the source video size is unknown, so the above-1080p rate is priced")
+    if dynamic is None:
+        _guess("the subtitle preset has no catalog label, so the dynamic rate is priced")
+    rate = base * (1 if above is False else large) * (1 if dynamic is False else animated)
+    return max(minimum, max(low, math.ceil(seconds)) * (rate + (extra if js_trim(translation) else 0)) / 60)
+
+
 def _measured_usd(p, job, seconds, tier):
-    """Source and driving clips bill whole seconds. Some models refuse long clips, others trim them."""
+    """Source and driving clips. Some models refuse long clips, others trim them."""
     low = _positive(p.get("min_seconds" if job == "rounded" else "minimum_billable_duration"))
     high = _positive(p.get("max_seconds" if job == "rounded" else "maximum_billable_duration"))
     if not low or not high or high < low:
         return None
+    if job == "prorated":
+        # Aleph 2 quotes each of these figures for the same prorated price.
+        rate = _positive(p.get("price_per_second"))
+        if not rate or not low <= seconds <= high:
+            return None
+        for key, length in (("price_per_5_seconds", 5), ("minimum", low), ("maximum", high)):
+            if key in p:
+                listed = _positive(p.get(key))
+                if listed is None or abs(listed - length * rate) > 1e-10:
+                    return None
+        return seconds * rate
     if seconds > high and (job == "driving" or "are refused" in _text(p.get("billing"))):
         return None
     if job == "measured":
@@ -129,8 +587,6 @@ def _flash_usd(p, job, seconds, dur, tier):
 def video_source_usd(p, f, dur, sp=None):
     """Charge for the source on its own terms, using the output duration only when the job bills it."""
     seconds = _positive(f.get("inputVideoSeconds"))
-    if seconds is None:
-        return None
     job = f["sourceJob"]
     default = p.get("default_resolution")
     resolution = "source" if default == "source" else f.get("resolution") or default
@@ -138,6 +594,16 @@ def video_source_usd(p, f, dur, sp=None):
     def tier(table):
         return _positive(_dict(table).get(resolution)) if isinstance(resolution, str) else None
 
+    if f.get("inputJob"):
+        return _video_input_usd(p, f, tier, dur)
+    if seconds is None:
+        return None
+    if job in _CLIP_PRICING:
+        return _clip_usd(_CLIP_PRICING[job], p, f, seconds, tier, sp)
+    if job in _TOPAZ_VIDEO_JOBS:
+        return _topaz_video_usd(p, job, seconds, resolution)
+    if job.startswith("clip_"):
+        return _clip_source_usd(p, f, seconds, tier)
     if job == "input_output":
         opts = _dict(f.get("modelOpts"))
         mode = opts.get("mode")
@@ -165,7 +631,9 @@ def video_source_usd(p, f, dur, sp=None):
                 or not _whole_seconds(dur, _positive(p.get("min_seconds")), _positive(p.get("max_seconds")))):
             return None
         return rate * dur
-    if job in ("measured", "driving", "rounded"):
+    if job in _LANGUAGE_VIDEO_JOBS:
+        return _language_video_usd(p, f, seconds, _dict(sp))
+    if job in ("measured", "driving", "rounded", "prorated"):
         return _measured_usd(p, job, seconds, tier)
     source = math.ceil(seconds)
     if job in ("source_output", "variant"):

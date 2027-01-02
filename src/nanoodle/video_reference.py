@@ -12,6 +12,7 @@ import math
 import re
 from collections import namedtuple
 
+from . import magixx, pixverse
 from .catalog import catalog_item, input_mods, pricing_advertises_refs
 from .errors import NanoodleError
 from .fields import json_text, tidy_number
@@ -41,6 +42,9 @@ _PLAIN_PORTS = ("presenter_image", "presenter_audio", "guest_image", "guest_audi
 _OWN_PORTS = {"tvideo": (), "ivideo": ("image",), "vedit": ("video", "image", "background"),
               "lipsync": ("image", "audio")}
 VIDEO_STEPS = frozenset(_OWN_PORTS)
+# A two-person job can use a right voice wire or a pair of saved URLs.
+# LongCat 1.5 Multi has no single-person mode.
+VOICE_SELECTORS = {"longcat-avatar-1.5/multi": None, "longcat-avatar-1.6": "generation_mode", "infinitetalk": "people"}
 
 _I = re.I | re.ASCII        # as JavaScript reads \b, \d and \w
 _WS = "[%s]" % re.escape(_JS_SPACE)
@@ -195,6 +199,8 @@ def video_job(ntype, entry, opts, refs=False):
     """
     if entry.params is None:
         return None
+    if entry.id == magixx.MODEL:
+        return Job("mode", magixx.mode(ntype, opts, refs), "auto")
     key = talk_key(entry) if ntype == "lipsync" else next((k for k in MODE_KEYS if any(
         re.search(r"-to-video\Z|^(?:reference|edit|extend)\Z", v) for v in option_values(entry.params.get(k)))), None)
     if not key:
@@ -309,6 +315,9 @@ def _ports(ntype, entry, opts):
         out["endframe"] = Port(last_key or "last_image")
 
     for word in REF_KEYS if _takes_refs(ntype, entry) else ():
+        if entry.id == magixx.MODEL and edit and (
+                word == "refvideo" or (word == "refaudio" and job.value != "video-extend")):
+            continue
         key = _list_key(entry, word)
         if not key and word == "ref" and (pricing_advertises_refs(entry.pricing) or _has_reference_mode(entry)):
             key = "reference_images"
@@ -322,7 +331,9 @@ def _ports(ntype, entry, opts):
         cap = _list_max(entry, key) or (_ref_max_for(entry.id, entry.pricing) if word == "ref" else 3)
         if word == "ref" and ntype == "ivideo":     # the start picture can be one of them, and so can the end frame
             text = " ".join(_says(entry, k) for k in params if is_alias(entry, k, key))
-            if re.search(r"images and [^.]*(?:start|end)[^.]*\bshare\b", text, _I):
+            if entry.id == magixx.MODEL:
+                cap -= 1    # The first frame becomes @image_1 in reference mode.
+            elif re.search(r"images and [^.]*(?:start|end)[^.]*\bshare\b", text, _I):
                 cap -= 2 if "endframe" in out else 1
             elif re.search(r"\binclud[^.]*\b(?:first|start)|\bstart[^.]*\bcount", _says(entry, key), _I):
                 cap -= 1
@@ -421,6 +432,11 @@ def video_job_opts(ntype, entry, opts, wired):
     which make a new clip, and so is a saved picture where a wire brings the character. Give the sound switch the
     name the model reads."""
     opts = with_named_switch(entry, opts)
+    if entry.id == magixx.MODEL:
+        return magixx.options(ntype, opts, wired)
+    if pixverse.uses_fal(entry.id, opts):
+        # A saved starting image can select image-to-video even on Text→Video.
+        return pixverse.fal_options(ntype, opts)
     if entry.params is not None:
         gone = {key for key in MODE_KEYS if is_other_talk(entry, key, opts.get(key))}
         if js_truthy(opts.get("task")) and not video_mode_ok(ntype, entry, "task", opts["task"]):
@@ -470,6 +486,20 @@ def _is_saved(port, takes, opts):
     return any(is_set(opts.get(name)) for name in names)
 
 
+def has_voice_pair(entry):
+    """Only treat a known portrait model as two-voice when the row describes its inputs."""
+    return (entry.id in VOICE_SELECTORS and entry.params is not None
+            and all(js_truthy(entry.params.get(key)) for key in ("left_audio", "right_audio")))
+
+
+def right_voice_fits(entry, opts, wired, *, pending_options):
+    """A pending options object replaces the saved URLs. They cannot support a quote yet."""
+    takes = _ports("lipsync", entry, opts).get("audio2")
+    if not takes:
+        return not wired
+    return wired or (not pending_options and _is_saved("audio2", takes, opts))
+
+
 def keyframe_field(port):
     """(the field that holds the time of a keyframe of a Video edit step, the number of the keyframe). The first one starts
     at 0, the others need a time."""
@@ -505,11 +535,22 @@ def check_video_ports(ntype, entry, opts, wired):
         check_port_cap(ports, _port_cap(ntype, entry, opts, word), entry.name, port_name, _port_type(word))
 
 
+def check_magixx_job(ntype, entry, opts, wired, has_prompt):
+    """Even pending options cannot add an Avatar job or supply the prompt."""
+    if entry.id != magixx.MODEL or entry.params is None:
+        return
+    if opts is not None or ntype == "lipsync":
+        magixx.check(ntype, video_job_opts(ntype, entry, opts or {}, wired), wired)
+    if not has_prompt:
+        raise NanoodleError("This mode needs a prompt. Describe the result you want.", code="missing-input")
+
+
 def _check_needed(ntype, entry, opts, wired, fields, has_prompt):
     """Raise when the saved mode is not for this step, an input the model cannot do without is missing, a keyframe has no
     time of its own, or two inputs rule each other out."""
     if entry.params is None:
         return
+    check_magixx_job(ntype, entry, opts, wired, has_prompt)
     lost, ports = video_lost_mode(ntype, entry, opts), _ports(ntype, entry, opts)
     if lost:
         raise NanoodleError("This step can’t do “%s”. %s another mode or model." % (

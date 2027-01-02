@@ -70,13 +70,91 @@ class EstimateSettingsTest(unittest.TestCase):
     def edit(self, row, strict=True, wired=None, **fields):
         return line(("vedit", fields), "video", row, strict, ("vupload", {"duration": 5}), "video", wired)
 
+    def test_source_edit_uses_only_the_selected_tier_and_requires_a_clip(self):
+        row = {"id": "pruna-ai/p-video/edit",
+               "supported_parameters": {"parameters": {"draft": {"type": "boolean", "default": False}}},
+               "pricing": {"minimum_billable_duration": 1, "maximum_billable_duration": 15,
+                           "draft_per_second": 0.025, "full_per_second": 0.045}}
+        self.near(self.edit(row, duration=3), 0.225)
+        self.near(self.edit(row, strict=False, duration=3, modelOpts={"draft": True}), 0.125)
+        self.unpriced(line(("vedit", {"duration": 3}), "video", row, strict=False))
+        del row["pricing"]["draft_per_second"]
+        self.unpriced(self.edit(row, strict=False, duration=3, modelOpts={"draft": True}))
+        self.near(self.edit(row, duration=3), 0.225)
+
+    def test_flux_video_upscale_prices_the_highest_tier_in_its_mode_as_a_guess(self):
+        rates = {"precise": {"1080p": 0.084, "2k": 0.15, "4k": 0.33},
+                 "creative": {"1080p": 0.12, "2k": 0.21, "4k": 0.474}}
+        row = {"id": "black-forest-labs/flux-3/video-upscale",
+               "supported_parameters": {"parameters": {"creativity": _select("1", "0", "1")}},
+               "pricing": {"minimum_billable_duration": 1, "maximum_billable_duration": 20,
+                           "per_second_by_mode_and_resolution": rates}}
+        self.unpriced(self.edit(row))
+        self.near(self.edit(row, strict=False, resolution="1080p", duration=3), 2.37)
+        self.near(self.edit(row, strict=False, modelOpts={"creativity": "0"}), 1.65)
+        del rates["creative"]["4k"]
+        self.unpriced(self.edit(row, strict=False))
+
+    def test_openjutsu_cannot_count_an_ambiguous_or_malformed_image_list(self):
+        row = {"id": "openjutsu", "supported_parameters": {"parameters": {"images": {"type": "array"}}},
+               "pricing": {"minimum_billable_duration": 3, "maximum_billable_duration": 15, "per_image": 0.01,
+                           "default_resolution": "768p", "per_second_by_resolution": {"768p": 0.1},
+                           "character_images": {"min": 1, "max": 4}}}
+        image = "https://example.invalid/face.png"
+        for options in ({"images": [image, {}]}, {"images": [image], "imageUrl": image}, {"images": [image] * 5}):
+            self.unpriced(self.edit(row, strict=False, modelOpts=options))
+
+    def test_ltx_uses_the_selected_modes_own_timing_and_size(self):
+        terms = {"unit": "input_video_second"}
+        output = {"1080p": 0.08}
+        modes = {
+            "upscale": dict(terms, per_second_by_output_resolution=output),
+            "reframe": dict(terms, maximum_seconds=60, per_second_by_output_resolution={"1080p": 0.2}),
+            "hdr": dict(terms, per_second_by_input_pixel_count={"up_to_2073600": 0.2, "up_to_3686400": 0.4, "up_to_8294400": 0.8}),
+            "alpha-gen": dict(terms, per_second_by_input_short_side={"up_to_1080": 0.1, "up_to_1440": 0.25, "up_to_2160": 1}),
+            "compositing": dict(terms, minimum_billable_seconds=1, maximum_seconds=20, per_second_by_input_short_side={
+                "up_to_720": 0.2, "up_to_1080": 0.4, "up_to_1440": 0.8, "up_to_2176": 1.6}),
+            "layout-to-render": {"unit": "output_video_second", "minimum_billable_seconds": 1,
+                                 "per_second_by_output_short_side": {"up_to_720": 0.15, "up_to_1080": 0.2, "up_to_1920": 0.3}},
+        }
+        params = {"mode": _select("upscale", *modes), "resolution": _select("1080p", "1080p"), "reference_image_url": {}}
+        row = {"id": "lightricks/ltx-2.5/upscale", "pricing": dict(terms, modes=modes, per_second_by_output_resolution=output),
+               "supported_parameters": {"parameters": params}}
+        shot = {"id": "lightricks/ltx-2.5/shot-edit", "supported_parameters": {"parameters": {"keyframes": {"type": "array"}}},
+                "pricing": dict(terms, minimum_billable_seconds=1, per_second_by_input_short_side={"up_to_720": 0.12, "up_to_1080": 0.17})}
+
+        def quote(mode, width=None, height=None, seconds=3.1, strict=False):
+            model = shot if mode == "shot-edit" else row
+            still = {"time": 0, "image_url": "https://example.invalid/look.png"}
+            options = {"keyframes": [still]} if model is shot else {"mode": mode}
+            fields = {"duration": 999, "resolution": "1080p", "modelOpts": options}
+            source = ("vupload", {"duration": seconds, "width": width, "height": height})
+            return line(("vedit", fields), "video", model, strict, source, "video")
+
+        for mode, usd in (("upscale", 0.248), ("reframe", 0.62), ("hdr", 1.24), ("alpha-gen", 0.775), ("compositing", 3.2)):
+            item = quote(mode, 1440, 2560)
+            self.near(item, usd, mode)
+            self.assertEqual(item["basis"], "catalog")
+        self.near(quote("compositing", 4096, 720), 0.8)
+        shot_item = quote("shot-edit", 720, 1280)
+        self.near(shot_item, 0.48)
+        self.assertEqual(shot_item["basis"], "catalog")
+        for mode, usd in (("shot-edit", 0.68), ("layout-to-render", 1.2), ("compositing", 6.4)):
+            w = 1280 if mode == "layout-to-render" else None
+            item = quote(mode, w, 720)
+            self.near(item, usd)
+            self.assertEqual(item["basis"], "guess")
+            self.unpriced(quote(mode, w, 720, strict=True))
+        for invalid in (quote("bad"), quote("reframe", seconds=60.01), quote("compositing", seconds=20.01),
+                        quote("hdr", 3841, 2160), quote("shot-edit", 1921, 720), quote("alpha-gen", seconds=None)):
+            self.unpriced(invalid)
+
     def test_a_frame_rate_that_doubles_the_rate_doubles_the_price(self):
-        # This catalog bills the length of the source, which only the provider measures: always a guess.
         for fields, usd in (({"fps": "60"}, 0.20), ({"fps": 60}, 0.20), ({"fps": "30"}, 0.10), ({}, 0.10),
                             ({"fps": "50"}, 0.10),                                      # not offered, so 24 goes out
                             ({"fps": "30", "modelOpts": {"fps": "60"}}, 0.10),          # the step wins
                             ({"modelOpts": {"fps": "60"}}, 0.20)):                      # a blank frame rate leaves the copy
-            self.near(self.edit(UPSCALE, strict=False, resolution="1080p", **fields), usd, fields)
+            self.near(self.edit(UPSCALE, strict="modelOpts" not in fields, resolution="1080p", **fields), usd, fields)
 
     def test_every_sample_is_billed(self):
         sample = self.edit(SOUND, duration="5.5", num_samples="1")
@@ -218,6 +296,35 @@ class EstimateSettingsTest(unittest.TestCase):
         self.unpriced(price("vupload", "9.1 seconds", strict=False))
         self.near(price("particles", 9.1, strict=False), 0.10)
         self.unpriced(price("particles", 9.1))
+
+    def test_aleph_prorates_exact_source_seconds_within_the_listed_limits(self):
+        pricing = {"unit": "USD/source_video_second", "price_per_second": 0.37, "price_per_5_seconds": 1.85,
+                   "minimum_billable_duration": 2, "maximum_billable_duration": 30, "minimum": 0.74, "maximum": 11.1}
+        row = {"id": "runwayml/aleph-2", "pricing": pricing, "supported_parameters": {"parameters": {
+            "video": {"type": "string", "required": True}}}}
+        step = ("vedit", {"duration": 29, "inputVideoSeconds": 24})
+
+        def price(seconds, strict=True, source="vupload"):
+            return line(step, "video", row, strict, (source, {"duration": seconds}), "video")
+
+        for seconds, cost in ((2, 0.74), ("2.1", 0.777), (5.25, 1.9425), (30, 11.1)):
+            self.near(price(seconds), cost)
+        for seconds in (None, 0, 1.99, 30.01, "5 seconds", True):
+            self.unpriced(price(seconds, strict=False), seconds)
+        self.unpriced(line(step, "video", row, False))
+        self.unpriced(line(("tvideo", {"duration": 8}), "video", row, False))
+        self.near(price(5, False, "particles"), 1.85)
+        self.unpriced(price(5, True, "particles"))
+        for key, bad in (("price_per_second", 0), ("price_per_5_seconds", 1.86), ("minimum", 0.71),
+                         ("maximum", 13), ("minimum_billable_duration", None)):
+            row["pricing"] = {**pricing, key: bad}
+            self.unpriced(price(5, False), key)
+        # Another listing can set its own limits and rate without stating equivalent prices.
+        row["pricing"] = {"unit": "USD/source_video_second", "price_per_second": 0.25,
+                          "minimum_billable_duration": 3, "maximum_billable_duration": 14}
+        self.near(price(12.5), 3.125)
+        self.unpriced(price(2, False))
+        self.unpriced(price(14.01, False))
 
     def test_an_edit_by_variant_uses_the_listed_default_and_only_its_own_rates(self):
         row = {"id": "m", "supported_parameters": {"parameters": {
