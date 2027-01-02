@@ -453,8 +453,11 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
     model = model_of(node)
     entry, row = video_entry(catalog, model), catalog_item(catalog, "video", model)
     if "modelOpts" in wired_fields:
-        # A step will write the entire job. Refuse only ports that none of its settings could accept.
-        return check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
+        # A step will write the entire job, but cannot supply a missing port or change the model.
+        check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
+        if row:
+            check_needs(node.type, row)
+        return
 
     def check(options):
         if not row and needs_video_list(node.type, model, options):

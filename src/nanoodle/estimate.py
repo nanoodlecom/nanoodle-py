@@ -59,6 +59,7 @@ from .image_options import image_model_opts, option_cost, row_options
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
 from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views, settings_in_use
+from .model_needs import incompatible_video_input
 from .model_settings import audio_settings, image_settings, video_settings
 from .models import LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys, current_model
 from .motion_plan import director_target
@@ -3367,6 +3368,8 @@ def _priced_node(node, model, wiring):
     """Price one node and say why it is a guess, if it is one. Returns (usd, guesses)."""
     read, open_shots = set(), False
     if MODEL_KINDS.get(node.type) == "video":
+        if incompatible_video_input(node.type, model):
+            return None, []
         node, model, open_shots = _video_job_of(node, model, wiring)
     if not takes_lora(node, model):
         node = Node(node.id, node.type, dict(node.fields, loras=[]))

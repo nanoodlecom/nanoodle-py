@@ -3,7 +3,7 @@
 import re
 import unittest
 
-from nanoodle import NanoodleError
+from nanoodle import NanoodleError, estimate_graph_cost
 from nanoodle.graph import NODE_TYPES, Graph, Link, Node, WireIndex
 from nanoodle.link_only import sure_links
 from nanoodle.missing_outputs import is_still_render
@@ -130,6 +130,68 @@ class MeshTest(unittest.TestCase):
 
 
 class ModelNeedsTest(unittest.TestCase):
+    def test_text_alone_requires_positive_evidence_and_no_reference_inputs(self):
+        text = {"id": "m", "architecture": {"modality": "text->video"},
+                "capabilities": {"text_to_video": True, "image_to_video": False}}
+        for arch in (text["architecture"], {"input_modalities": ["text"]}):
+            with self.assertRaisesRegex(NanoodleError, "Use it on the Text→Video step"):
+                check_needs("ivideo", {**text, "architecture": arch})
+        check_needs("tvideo", text)
+        for change in (
+                {"architecture": {}}, {"capabilities": {"text_to_video": True}}, {"i2v": True},
+                {"capabilities": {"text_to_video": 1, "image_to_video": False}},
+                {"architecture": {"modality": "text->video", "input_modalities": ["text", "image"]}},
+                {"tags": ["Image-to-video"]}, {"id": "acme/reference-to-video"},
+                {"supported_parameters": {"photoUrl": {}}},
+                {"supported_parameters": {"parameters": {"first": {"aliases": ["imageUrl"]}}}},
+                {"supported_parameters": {"mode": {"options": ["reference-to-video"]}}},
+                {"supported_parameters": {"generation_mode": {"options": [{"value": "image-to-video"}]}}},
+                {"pricing": {"included_reference_images": 1}}):
+            with self.subTest(change=change):
+                check_needs("ivideo", {**text, **change})
+
+    def test_an_avatar_or_clip_input_overrides_an_otherwise_text_only_declaration(self):
+        flags = {"text_to_video": True, "image_to_video": False}
+        text = {"id": "m", "architecture": {"input_modalities": ["text"]},
+                "supported_parameters": {"save_audio": {}, "enable_audio": {}}}
+        for ntype, flag, alternates in (
+                ("lipsync", "audio_input", ({"tags": ["lip_sync"]}, {"id": "voice-avatar"},
+                                            {"supported_parameters": {"left_audio": {}}},
+                                            {"supported_parameters": {"track": {"aliases": ["sourceVoiceUrl"]}}})),
+                ("vedit", "video_to_video", ({"supported_tasks": ["generate", "extend"]},
+                                             {"supported_parameters": {"mode": {"options": ["motion-control"]}}},
+                                             {"supported_parameters": {"input_video_data_url": {}}},
+                                             {"supported_parameters": {"clip": {"aliases": ["videoUrl"]}}}))):
+            check_needs(ntype, {**text, "capabilities": flags})
+            row = {**text, "capabilities": {**flags, flag: False}}
+            with self.assertRaisesRegex(NanoodleError, "Use it on the Text→Video step"):
+                check_needs(ntype, row)
+            for change in alternates:
+                with self.subTest(step=ntype, change=change):
+                    check_needs(ntype, {**row, **change})
+
+    def test_incompatible_jobs_have_no_price(self):
+        def price(ntype, row):
+            graph = {"nodes": [{"id": "v", "type": ntype, "fields": {"model": "m"}}], "links": []}
+            catalog = {"video": [{"id": "m", "pricing": {"per_video": .05}, **row}]}
+            return estimate_graph_cost(graph, catalog).items[0]["usd"]
+
+        for row in ({"architecture": {"modality": "video+audio->video"}},
+                    {"supported_parameters": {"videoUrl": {"required": True}}},
+                    {"supported_parameters": {"parameters": {"task": {"options": [{"value": "edit"}]}}}}):
+            with self.subTest(row=row):
+                for ntype in ("tvideo", "ivideo", "lipsync"):
+                    self.assertIsNone(price(ntype, row))
+                self.assertEqual(price("vedit", row), .05)
+        text = {"architecture": {"input_modalities": ["text"]},
+                "capabilities": {"text_to_video": True, "image_to_video": False, "video_to_video": False,
+                                 "audio_input": False}}
+        for ntype in ("ivideo", "vedit", "lipsync"):
+            self.assertIsNone(price(ntype, text))
+        self.assertEqual(price("tvideo", text), .05)
+        self.assertEqual(price("ivideo", {**text, "tags": ["reference-to-video"]}), .05)
+        self.assertEqual(price("lipsync", {"architecture": {"modality": "image+audio->video"}}), .05)
+
     def test_wires_count_and_not_the_numbers_of_their_ports(self):
         def over(cap, *wired):
             try:
@@ -155,9 +217,9 @@ class ModelNeedsTest(unittest.TestCase):
              {"tvideo": avatar, "ivideo": avatar, "vedit": avatar}),
             ((), video("image->video", ("image_to_video",)), {"tvideo": "Image→Video"}),
             ((), video("image+video->video", ("image_to_video", "video_to_video")),
-             {"tvideo": "Video edit", "ivideo": "Video edit"}),
+             {"tvideo": "Video edit", "ivideo": "Video edit", "lipsync": "Video edit"}),
             ((), video("text->video", ("text_to_video", "video_to_video"), supported_parameters=lengthen),
-             {"tvideo": "Video edit", "ivideo": "Video edit"}),
+             {"tvideo": "Video edit", "ivideo": "Video edit", "lipsync": "Video edit"}),
             ((), video("text+image->video", ("text_to_video", "image_to_video")), {}))
         for steps, row, expected in rows:
             named = {}
@@ -192,6 +254,27 @@ class WholeRunTest(MockedTest):
             catalog={"video": [{"id": "m", "name": "M", "capabilities": {"text_to_video": True}}]})
         self.assertEqual(code, "unsupported-model-input")
         self.assertIn("nanoodle can’t send “ref audio” to M", message)
+
+    def test_a_writer_cannot_supply_a_missing_port_or_make_the_model_take_the_picture(self):
+        for ntype, row, needs in (
+                ("lipsync", {"architecture": {"modality": "video+audio->video"}}, "needs a video"),
+                ("ivideo", {"architecture": {"modality": "text->video"},
+                            "capabilities": {"text_to_video": True, "image_to_video": False}}, "takes text only")):
+            for wired in (False, True):
+                with self.subTest(step=ntype, options=wired):
+                    links = ["face.text > clip.image"]
+                    if ntype == "lipsync":
+                        links.append("voice.text > clip.audio")
+                    if wired:
+                        links.append("writer.text > clip.modelOpts")
+                    code, message = self.refusal(
+                        [{"id": "writer", "type": "llm", "fields": {"model": "chat", "prompt": "Settings"}},
+                         {"id": "face", "type": "text", "fields": {"text": "https://cdn.example/face.png"}},
+                         {"id": "voice", "type": "text", "fields": {"text": "https://cdn.example/sound.wav"}},
+                         {"id": "clip", "type": ntype, "fields": {"model": "m", "prompt": "Nod"}}],
+                        links, catalog={"video": [{"id": "m", **row}]})
+                    self.assertEqual(code, "unsupported-model-input")
+                    self.assertIn(needs, message)
 
 
 if __name__ == "__main__":
