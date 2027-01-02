@@ -126,6 +126,32 @@ class FabricTest(unittest.TestCase):
         self.assertEqual(self.requests, [url])
         self.assertEqual(self.jobs, [])
 
+    def test_a_writer_cannot_make_a_track_longer_than_every_version_fit(self):
+        for writers in ({"modelOpts.version": "2.0"}, {"modelOpts": '{"version":"2.0"}'}):
+            with self.assertRaisesRegex(NanoodleError, "takes up to 300 s"):
+                self.run_job(seconds=301, writers=writers)
+            self.assertEqual(self.requests, [])
+            self.assertEqual(self.run_job(seconds=300.2, writers=writers)["version"], "2.0")
+        # A writer choosing the model itself can still pick a different service.
+        with self.assertRaisesRegex(NanoodleError, "takes up to 120 s"):
+            self.run_job(seconds=301, writers={"model": MODEL})
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.jobs, [])
+
+    def test_an_incomplete_duration_table_leaves_the_version_decision_open(self):
+        track = {"audio": make_data_url(wav(301, 1000), "audio/wav")}
+        node = Node("job", "lipsync", {"model": MODEL})
+        for missing in ({}, None, {"maximum_duration": False}, {"maximum_duration": "300"},
+                        {"maximum_duration": 0}, {"maximum_duration": float("inf")}):
+            terms = dict(ROW["pricing"], versions={"1.0": V1, "2.0": missing})
+            catalog = {"video": [dict(ROW, pricing=terms)]}
+            for port in ("modelOpts.version", "modelOpts"):
+                check_held_length(node, track, catalog, {port})
+            # A known default still uses its own limit.
+            with self.assertRaisesRegex(NanoodleError, "takes up to 120 s"):
+                check_held_length(node, track, catalog)
+        check_held_length(node, track, {}, {"modelOpts.version"})
+
     def test_rate_minimum_and_measured_ceiling_belong_to_the_selected_version(self):
         for version, terms in (("1.0", V1), ("2.0", V2)):
             for resolution, rate in terms["per_second_by_resolution"].items():

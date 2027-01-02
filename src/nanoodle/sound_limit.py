@@ -66,13 +66,14 @@ def _limited(node, inp, catalog, pending=()):
         return None, []
     version = fabric_version(node, row, options)
     if version is not None:
-        # A pending writer can still pick the longer version. An explicit version wire
-        # that has already been read takes priority over a pending options object.
-        if "modelOpts.version" in pending or ("modelOpts" in pending and "version" not in options):
+        # A pending writer can pick any version unless a known version wire wins.
+        # A recording that exceeds every listed limit cannot be saved by that choice.
+        open_version = "modelOpts.version" in pending or ("modelOpts" in pending and "version" not in options)
+        choices = row["pricing"]["versions"].values() if open_version else (version,)
+        limits = [as_dict(choice).get("maximum_duration") for choice in choices]
+        if any(type(value) not in (int, float) or not 0 < value < math.inf for value in limits):
             return None, []
-        limit = version.get("maximum_duration")
-        if type(limit) not in (int, float) or not 0 < limit < math.inf:
-            return None, []
+        limit = max(limits)
     else:
         limit = _longest_sound(row)
     if not limit:
