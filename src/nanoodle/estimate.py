@@ -438,10 +438,11 @@ class _Wiring(object):
                     and "duration" in sent and not _scored_clip(step, row, self))
         params = _dict(_dict(row.get("supported_parameters")).get("parameters"))
         length, made = _first(sent.get("duration"), sent.get("seconds")), _dict(row.get("pricing")).get("supported_durations")
+        opts = magixx.without_model_override(_model_id, _opts(f))
         return (length is not None and not open_shots
                 and (_truthy(params.get("duration")) or _truthy(params.get("seconds"))
                      or _num(length) in map(_num, made if isinstance(made, list) else ()))
-                and not any(_is_length_key(k) or _snake_key(k) == "model" for k in _opts(f)))
+                and not any(_is_length_key(k) or _snake_key(k) == "model" for k in opts))
 
 
 # ---- guesses and read tracking ---------------------------------------------------
@@ -2752,7 +2753,7 @@ def _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys):
             not (x == "hdr_or_lora_per_megapixel" and re.fullmatch(r"lora_url_[123]", k)) for x in lora_rates)
 
     def free_form(length_matters):
-        _free_form_guesses(f.get("modelOpts"), "modelOpts", {
+        _free_form_guesses(magixx.without_model_override(run.entry.id, _opts(f)), "modelOpts", {
             "model": f.get("model"), "count_param": _multiplier_param(lp), "length_matters": length_matters,
             "size_re": _VIDEO_SIZE_KEY_RE, "handled": handled, "media": lambda k: k not in gone, "lora": lora})
     return free_form

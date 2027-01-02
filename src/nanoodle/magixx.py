@@ -7,9 +7,10 @@ from .errors import NanoodleError
 from .fields import is_blank, safe_json, yes_no
 from .graph import REF_AUDIO_PORT_RE, REF_PORT_RE, REF_VIDEO_PORT_RE
 from .media import as_url, holds_file
-from .models import MAGIXX as MODEL
+from .models import LEGACY_MAGIXX, MAGIXX as MODEL
 from .price_tables import _dict, _first, _guess, _num
 from .sound_length import held_seconds
+from .unset import js_trim
 from .web_address import is_local_link, web_address
 
 _REFS = (
@@ -25,6 +26,15 @@ AUDIO_LINK = "Use a public HTTPS link for each reference sound."
 PICTURE_OR_CLIP = "Use public HTTPS links or uploaded files for reference images and videos."
 
 
+def without_model_override(model, opts):
+    """Only the video step's model selector can switch to or from MAGIXX."""
+    override = opts.get("model")
+    names_magixx = isinstance(override, str) and js_trim(override) in (MODEL, LEGACY_MAGIXX)
+    if "model" in opts and (model == MODEL or names_magixx):
+        return {key: value for key, value in opts.items() if key != "model"}
+    return opts
+
+
 def mode(ntype, opts, refs=False):
     """The source needs an explicit mode. A first frame would otherwise hide references in auto."""
     saved = opts.get("mode")
@@ -38,8 +48,7 @@ def mode(ntype, opts, refs=False):
 def options(ntype, saved, wired):
     """A wired list replaces every alias of the saved list. The provider prepends imageDataUrl in reference mode."""
     opts, refs = dict(saved), False
-    # Neither a saved alias nor an option wire can replace the fitted prompt or the selected model.
-    opts.pop("model", None)
+    # The video step supplies the fitted prompt.
     opts.pop("prompt", None)
     for port, key, *aliases in _REFS:
         value = _first(*(opts.pop(k, None) for k in (key, *aliases)))

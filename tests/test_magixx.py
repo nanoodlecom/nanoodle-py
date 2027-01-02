@@ -177,6 +177,65 @@ class MagixxTest(unittest.TestCase):
             self.assertAlmostEqual(quote(data)["usd"], 0.365)
             self.assertEqual(self.submit(graph(model="other"), settings={"job.model": wired})["model"], MODEL)
 
+    def test_stale_model_options_cannot_switch_back_to_magixx(self):
+        selected = "pixverse-v7"
+        catalog = {"video": [ROW, {"id": selected, "pricing": {"per_video": 0.40}}]}
+        saved = graph(model=LEGACY, opts={"model": LEGACY, "seed": 17})
+        body = self.submit(saved, catalog, settings={"job.model": selected})
+        self.assertEqual(body, {"model": selected, "prompt": "p", "seed": 17})
+        self.assertEqual(saved["nodes"][0]["fields"]["modelOpts"]["model"], LEGACY)
+        for stale in (LEGACY, MODEL, "  magixx\n"):
+            data = graph(model=LEGACY)
+            for port, value in (("model", selected), ("modelOpts", json.dumps({"model": stale, "seed": 17}))):
+                data["nodes"].append({"id": port, "type": "text", "fields": {"text": value}})
+                data["links"].append({"from": {"node": port, "port": "text"}, "to": {"node": "job", "port": port}})
+            self.assertEqual(self.submit(data, catalog), body)
+            item = quote(data, catalog=catalog)
+            self.assertEqual((item["model"], item["usd"], item["basis"]), (selected, 0.40, "guess"))
+            self.assertFalse(any("modelOpts names" in reason for reason in item["guesses"]))
+            self.assertIsNone(quote(data, True, catalog)["usd"])
+
+    def test_only_the_magixx_model_copy_is_ignored_on_other_video_jobs(self):
+        selected = "v/steady"
+        catalog = {"video": [{"id": selected, "pricing": {"per_video": 0.6}, "capabilities": {"image_to_video": True}}]}
+        for kind, wires in (("tvideo", {}), ("ivideo", {"image": None}), ("vedit", {"video": 6}),
+                            ("lipsync", {"image": None, "audio": 4})):
+            data = graph(kind, wires, model=selected, opts={"model": LEGACY})
+            self.assertEqual(self.submit(data, catalog)["model"], selected)
+            self.assertEqual(self.calls, ["video"])
+            item = quote(data, catalog=catalog)
+            self.assertEqual((item["model"], item["usd"], item["basis"]), (selected, 0.6, "catalog"))
+            self.assertIsNone(quote(data, True, catalog)["usd"])
+        data = graph(model=selected, opts={"model": MODEL, "num_videos": 2})
+        self.assertEqual(self.submit(data, catalog)["num_videos"], 2)
+        self.assertEqual(quote(data, catalog=catalog)["basis"], "guess")
+        for other in ("other/magixx", "MAGIXX", "magixx-v2", [LEGACY]):
+            data = graph(model=selected, opts={"model": other})
+            self.assertEqual(self.submit(data, catalog)["model"], other)
+            self.assertEqual(quote(data, catalog=catalog)["basis"], "guess")
+
+    def test_an_ignored_model_cannot_change_the_length_a_later_edit_uses(self):
+        steady = {"id": "v/steady", "pricing": {"per_video": 0.6},
+                  "supported_parameters": {"parameters": {"duration": PARAMS["duration"]}}}
+        catalog = {"video": [ROW, steady]}
+
+        def edit_price(source, opts, wired=False):
+            data = graph(model=source, duration="7", opts=opts)
+            if wired:
+                data["nodes"].append({"id": "opts", "type": "text", "fields": {"text": json.dumps(opts)}})
+                data["links"].append({"from": {"node": "opts", "port": "text"},
+                                      "to": {"node": "job", "port": "modelOpts"}})
+            data["nodes"].append({"id": "edit", "type": "vedit", "fields": {"model": MODEL, "prompt": "p"}})
+            data["links"].append({"from": {"node": "job", "port": "video"}, "to": {"node": "edit", "port": "video"}})
+            items = estimate_graph_cost(data, catalog, strict=True).items
+            return next(item["usd"] for item in items if item["node_id"] == "edit")
+
+        self.assertAlmostEqual(edit_price("v/steady", {"model": LEGACY}), 7 * 0.14)
+        self.assertAlmostEqual(edit_price(LEGACY, {"model": "v/steady"}), 7 * 0.14)
+        self.assertIsNone(edit_price("v/steady", {"model": "other/magixx"}))
+        self.assertIsNone(edit_price("v/steady", {"model": MODEL, "seconds": 3}))
+        self.assertIsNone(edit_price("v/steady", {"model": MODEL}, wired=True))
+
     def test_alias_is_exact_and_only_for_video(self):
         for name in ("other/magixx", "wavespeed-ai/magixx-v2", "MAGIXX"):
             self.assertEqual(current_model("tvideo", name), name)

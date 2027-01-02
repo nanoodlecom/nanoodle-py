@@ -316,6 +316,11 @@ class EstimateFollowsSentTest(unittest.TestCase):
         m3 = {"id": "m", "type": "model3d", "fields": {"model": "m/cheap", "prompt": "a chair", "modelOpts": {"model": "m/dear"}}}
         self.assertEqual(sent_body(m3, mesh)["model"], "m/dear")
         self.assertIsNone(priced(m3, mesh)["strict"]["usd"])
+        # 3D shares the video endpoint, but its model options are independent of video model renames.
+        for name in ("wavespeed-ai/magixx", "magixx"):
+            override = node_with(m3, modelOpts={"model": name})
+            self.assertEqual(sent_body(override, mesh)["model"], name)
+            self.assertIsNone(priced(override, mesh)["strict"]["usd"])
         # The same id is the same request, and an image step's modelOpts never carries a model (_image_model_opts).
         self.loose_only(priced(node_with(tv, modelOpts={"model": "v/cheap"}), video), 0.1)
         images = {"image": [{"id": "i/cheap", "supported_parameters": {"max_output_images": 1},
