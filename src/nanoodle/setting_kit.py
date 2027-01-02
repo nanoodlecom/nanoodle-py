@@ -11,7 +11,7 @@ from .fields import number_of
 from .graph import Node
 from .image_options import row_options
 from .model_settings import (catalog_format, choices_of, image_lists, image_settings, range_of, range_values,
-                             sample_rule, temperature_limits, track_modes, video_settings, word_list)
+                             sample_rule, speech_speed, temperature_limits, track_modes, video_settings, word_list)
 from .models import SOUND_EFFECT_RE, TEMPERATURE_LOCKED_RE
 from .price_tables import video_lora_on
 from .source_shape import source_shape
@@ -143,7 +143,7 @@ def _sound_settings(node, row, catalog):
         return out
     length = {"min": params.get("min_duration"), "max": params.get("max_duration")}
     has_length = None not in length.values()
-    file_type = catalog_format(params)
+    file_type = catalog_format(params, speech=node.type == "tts")
     types = _list(file_type["values"] if file_type else _SOUND_TYPES)
     if node.type == "music":
         if has_length:
@@ -162,7 +162,8 @@ def _sound_settings(node, row, catalog):
         spoken = as_dict(params.get("language"))
         if word_list(spoken.get("values")):
             add("language", "Language", _languages(spoken))
-        add("speed", "Speed", low=0.25, high=2)
+        low, high, _ = speech_speed(params) or (0.25, 2, 1)
+        add("speed", "Speed", low=low, high=high)
         add("response_format", "Format", types)
     elif node.type == "remix":
         if has_length and js_number(as_dict(row.get("pricing")).get("per_second")) > 0:

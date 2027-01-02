@@ -94,6 +94,16 @@ class QwenTest(unittest.TestCase):
                 self.assertEqual(result["Words"], "hi")
                 self.assertEqual(self.files, [sound])
 
+    def test_known_output_wire_is_checked_before_an_unrelated_paid_step(self):
+        for rows in (None, catalog()):
+            data = graph(recording(1), wires={"output": "times"})
+            data["nodes"].insert(0, {"id": "prior", "type": "llm", "fields": {"model": "c1", "prompt": "hi"}})
+            error = self.refused("invalid-setting", data, rows)
+            self.assertEqual(error.node_id, "n")
+            self.assertNotIsInstance(error, RunError)
+            result = self.start(graph(recording(1), output="times", wires={"output": "text"}), rows)
+            self.assertEqual(result["Words"], "hi")
+
     def test_public_links_are_downloaded_once_then_uploaded_without_a_link(self):
         for data in (graph(url=LINK), graph(LINK)):
             self.start(data)

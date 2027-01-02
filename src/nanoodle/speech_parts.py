@@ -7,10 +7,12 @@ import re
 from .catalog import catalog_item
 from .errors import NanoodleError
 from .media import is_data_url, make_data_url, parse_data_url
+from .models import audio_dropped_keys
 from .paid_parts import MOST_PARTS
-from .prompt_caps import _node_fields, _to_units, prompt_cap, speaks_in_parts, utf16_len
+from .prompt_caps import _node_fields, _to_units, prompt_cap, speaks_in_parts, utf8_speech_cap, utf16_len, weights_han
 from .sound_files import join_sounds
-from .unset import _JS_SPACE, js_trim
+from .steps import model_of
+from .unset import _JS_SPACE, js_trim, well_formed
 
 # Where a text can be cut, best first: after a sentence or a line, after a comma or a dash, and between words.
 _ENDS = [re.compile(source.replace("SPACE", "[%s]" % _JS_SPACE)) for source in (
@@ -20,6 +22,7 @@ _SPACES = re.compile("[%s]*" % _JS_SPACE)
 _LEAST = 0.4
 
 HAN_TOO_WIDE = "A Han character needs two units, but this model allows only one. Choose another model."
+UTF8_TOO_WIDE = "A character needs more UTF-8 bytes than this model allows. Choose another model."
 
 # Unicode 17 Script=Han, as used by the JavaScript executor. Python's re has no script properties.
 _HAN = re.compile(
@@ -29,19 +32,34 @@ _HAN = re.compile(
     r"\U0002ebf0-\U0002ee5d\U0002f800-\U0002fa1d\U00030000-\U0003134a\U00031350-\U00033479]")
 
 
-def weights_han(row):
-    params = (row or {}).get("supported_parameters")
-    return isinstance(params, dict) and params.get("character_weighting") == (
-        "Han characters count twice. Other Unicode code points count once.")
+def _byte_length(text):
+    return len(text.encode("utf-8"))
 
 
 def weighted_length(text):
+    if len(text) == 1:
+        return 2 if _HAN.fullmatch(text) else 1
     return len(text) + sum(1 for _ in _HAN.finditer(text))
+
+
+def speech_counter(row):
+    """The function counting units of the exact input of one request."""
+    if utf8_speech_cap(row):
+        return _byte_length
+    return weighted_length if weights_han(row) else utf16_len
+
+
+def character_too_wide(row):
+    return UTF8_TOO_WIDE if utf8_speech_cap(row) else HAN_TOO_WIDE
+
+
+def takes_speech_input(node):
+    return speaks_in_parts(node) and not audio_dropped_keys(model_of(node))
 
 
 def speech_input(node, settings):
     """The exact input override of a Speech request, if it can be spoken in parts."""
-    if "input" not in settings or not speaks_in_parts(node):
+    if "input" not in settings or not takes_speech_input(node):
         return None
     text = settings["input"]
     if not isinstance(text, str) or not js_trim(text):
@@ -49,11 +67,11 @@ def speech_input(node, settings):
     return text
 
 
-def _weighted_window(text, start, cap):
+def _weighted_window(text, start, cap, length):
     """First and last acceptable cut positions in code points, with both limits measured in billed units."""
     used, first, least = 0, 1, cap * _LEAST
     for index in range(start, len(text)):
-        used += 2 if _HAN.fullmatch(text[index]) else 1
+        used += length(text[index])
         if used > cap:
             return first, index - start
         if used < least:
@@ -61,12 +79,13 @@ def _weighted_window(text, start, cap):
     return first, len(text) - start
 
 
-def _speech_texts(text, cap, weighted=False):
+def _speech_texts(text, cap, length):
     """Keep code points whole. The default limit counts UTF-16 units."""
     text = js_trim(text)
+    weighted = length is not utf16_len
     parts, units, start = [], text if weighted else _to_units(text), 0
     while cap and cap > 0 and start < len(units):
-        first, last = _weighted_window(units, start, cap) if weighted else (cap * _LEAST, cap)
+        first, last = _weighted_window(units, start, cap, length) if weighted else (cap * _LEAST, cap)
         if not last:
             return None
         if last >= len(units) - start:
@@ -91,35 +110,42 @@ def texts_to_speak(node, text, catalog=None, learned=None, *, override=None):
     """One text per paid request, or None if a single character cannot fit within the model's cap."""
     if not speaks_in_parts(node):
         return [text]
-    weighted = weights_han(catalog_item(catalog, "audio", _node_fields(node).get("model")))
+    length = speech_counter(catalog_item(catalog, "audio", _node_fields(node).get("model")))
     cap = prompt_cap(node, catalog, learned)
+    text = override if override is not None else text
+    if length is _byte_length:
+        text = well_formed(text)
     if override is not None:
         # A fitting advanced input used to go out verbatim, including the spaces at its ends.
-        if not cap or (weighted_length(override) if weighted else utf16_len(override)) <= cap:
-            return [override]
-        text = override
-    return _speech_texts(text, cap, weighted)
+        if not cap or length(text) <= cap:
+            return [text]
+    return _speech_texts(text, cap, length)
 
 
 def planned_speech(node, text, catalog, learned, override):
     """Check weighted text and explicit inputs against the same learned cap the run will use."""
     row = catalog_item(catalog, "audio", _node_fields(node).get("model"))
-    return texts_to_speak(node, text, catalog, learned if override is not None or weights_han(row) else None,
-                          override=override)
+    use_learned = override is not None or speech_counter(row) is not utf16_len
+    return texts_to_speak(node, text, catalog, learned if use_learned else None, override=override)
 
 
 def _spoken_length(texts, row):
-    return sum(map(weighted_length, texts)) if weights_han(row) else utf16_len(" ".join(texts))
+    length = speech_counter(row)
+    return utf16_len(" ".join(texts)) if length is utf16_len else sum(map(length, texts))
+
+
+def _unit(row):
+    return "UTF-8 bytes" if utf8_speech_cap(row) else "characters"
 
 
 def check_speech_texts(texts, row=None):
     """Refuse a text that cannot fit or would take too many requests."""
     if texts is None:
-        raise NanoodleError(HAN_TOO_WIDE, code="unsupported-model-input")
+        raise NanoodleError(character_too_wide(row), code="unsupported-model-input")
     if len(texts) > MOST_PARTS:
-        raise NanoodleError("This text is too long for this model: %d characters, and at most about %d go in one run. "
+        raise NanoodleError("This text is too long for this model: %d %s, and at most about %d go in one run. "
                             "Shorten it, or choose another model."
-                            % (_spoken_length(texts, row), _spoken_length(texts[:MOST_PARTS], row)),
+                            % (_spoken_length(texts, row), _unit(row), _spoken_length(texts[:MOST_PARTS], row)),
                             code="unsupported-model-input")
 
 
@@ -139,8 +165,8 @@ def speak_in_parts(engine, node, texts, settings, speak, row=None):
         files = [link for link in links if is_data_url(link)]
         if len(files) < len(texts):
             engine.sent_changed(node, "text-cut", (
-                "The parts can’t be joined here, so only the first %d of %d characters are read out."
-                % (_spoken_length(texts[:len(files) or 1], row), _spoken_length(texts, row))))
+                "The parts can’t be joined here, so only the first %d of %d %s are read out."
+                % (_spoken_length(texts[:len(files) or 1], row), _spoken_length(texts, row), _unit(row))))
         if len(files) < 2:
             return files[0] if files else links[0]
         mimes_and_bytes = map(parse_data_url, files)

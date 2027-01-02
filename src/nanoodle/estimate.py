@@ -68,9 +68,9 @@ from .picture_sets import MAX_PICTURES, Settled, pictures_asked, pictures_planne
 from .planned_settings import UNKNOWN, sure_text, with_known_settings
 from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _probed, _quietly, _tier_entry,
                            _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
-from .prompt_caps import utf16_len
+from .prompt_caps import speaks_in_parts, utf8_speech_cap, utf16_len
 from .setting_ports import option_key
-from .speech_parts import weighted_length, weights_han
+from .speech_parts import speech_counter
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
@@ -1579,15 +1579,16 @@ def chat_unit_usd(pricing, in_tokens, out_tokens):
     return ((pin or 0) * billed + (pout or 0) * tout) / 1e6 + (request or 0)
 
 
-def audio_unit_usd(pricing, chars=None, seconds=None, by_length=False):
+def audio_unit_usd(pricing, chars=None, seconds=None, by_length=False, *, utf8=False):
     """USD for one audio request. ``by_length``: a per_minute price bills the
     whole minutes of the length. Without a known length it stays one minute or
     the minimum."""
     p = pricing or {}
     c = EST["ttsChars"] if chars is None else chars
     secs = seconds if (seconds is not None and math.isfinite(seconds)) else EST["audioSeconds"]
-    if p.get("per_thousand_chars") is not None:
-        cost = (_num(p.get("per_thousand_chars")) or 0) * (c / 1000.0)
+    rate = "per_thousand_utf8_bytes" if utf8 else "per_thousand_chars"
+    if p.get(rate) is not None:
+        cost = (_num(p.get(rate)) or 0) * (c / 1000.0)
         if p.get("per_generation") is not None:
             cost += _num(p.get("per_generation")) or 0
         return max(cost, _num(p.get("minimum")) or 0)
@@ -1608,6 +1609,16 @@ def audio_unit_usd(pricing, chars=None, seconds=None, by_length=False):
         return (_num(p.get("per_minute")) or 0) * max(EST["sttMinutes"], (least or 0) / 60.0,
                                                       math.ceil(secs / 60.0) if by_length else 0)
     return None
+
+
+def _audio_duration_default(params, low, high):
+    """A declared duration default, when an omitted length is not automatic."""
+    duration = _dict(params.get("duration"))
+    value = _num(duration.get("default"))
+    if _dict(params.get("duration_seconds")).get("automatic_when_omitted") is True or not _gt(value, 0):
+        return None
+    lo, hi = _first(_num(duration.get("min")), low, 0), _first(_num(duration.get("max")), high, math.inf)
+    return value if lo <= value <= hi else None
 
 
 def _multiplier_param(pricing):
@@ -3053,7 +3064,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             if not known:
                 _guess("the price follows the length of what is wired, which is not known")
             return audio_unit_usd(pricing, None, (song_seconds if is_song else video_sound_seconds)(seconds), True)
-        chars = None
+        utf8 = unknown_text = False
         if ntype == "tts":
             plan = speech_part or speech_plan(_as_step(node), m, wiring)
             if plan.error:
@@ -3063,10 +3074,12 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
                 # Each request already has its final text. Reading the wires again would restore the entire input.
                 each = [_node_unit_usd(node, m, wiring, plan._replace(texts=[text])) for text in plan.texts]
                 return None if None in each else sum(each)
-            if speech_part or plan.overridden or weights_han(m):
-                length = weighted_length if weights_han(m) else utf16_len
-                chars = length(plan.texts[0]) if plan.texts and plan.texts[0] else EST["ttsChars"]
-        if chars is None:
+            row = m if speaks_in_parts(node) else None
+            utf8 = bool(utf8_speech_cap(row))
+            unknown_text = plan.unknown
+            length = speech_counter(row)
+            chars = length(plan.texts[0]) if plan.texts and plan.texts[0] else EST["ttsChars"]
+        else:
             chars = _text_len(f.get("prompt")) or EST["ttsChars"]
         raw = _dict(untracked(pricing))
         # extraJson goes out last, over the step's own settings, and the runner
@@ -3103,13 +3116,14 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             film = length_of(clip, wiring)
         elif ntype == "music" and music_file_key(m, "video") and is_filled(sent.get(music_file_key(m, "video"))):
             film = Length(None, False)
-        for_film = film and _first(spd.get("default_video_duration"), spd.get("default_text_duration"))
-        stated = _first(_num(_first(for_film, raw.get("default_duration"))), _num(spd.get("default_duration")))
-        dflt = stated if _gt(stated, 0) else None
         # A sent length is billed within the catalog's min/max_duration.
         ranged = isinstance(sp, dict) and sp.get("min_duration") is not None and sp.get("max_duration") is not None
         lo = _num(sp.get("min_duration")) if ranged else None
         hi = _num(sp.get("max_duration")) if ranged else None
+        for_film = film and _first(spd.get("default_video_duration"), spd.get("default_text_duration"))
+        stated = _first(_num(_first(for_film, raw.get("default_duration"))), _num(spd.get("default_duration")),
+                        _audio_duration_default(spd, lo, hi))
+        dflt = stated if _gt(stated, 0) else None
 
         def billed(d):
             s = math.nan
@@ -3132,7 +3146,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         far = _jmax(_FAR_SECONDS, longer * 10)
         in_play = [1, longer, None, dflt, own_length] + ([] if out is None else _length_readings(out, far))
         in_play += [d for k, v in sent.items() if _is_length_key(k) for d in _length_readings(v, far)]
-        length_matters = len(_distinct(_quietly(lambda s=s: audio_unit_usd(raw, chars, s, True))
+        length_matters = len(_distinct(_quietly(lambda s=s: audio_unit_usd(raw, chars, s, True, utf8=utf8))
                                        for s in in_play + [billed(s) for s in in_play])) > 1
         # Where the catalog cannot say which length is billed, every length the
         # provider may bill is priced, and the dearest is the guess.
@@ -3155,7 +3169,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             _guess("extraJson sets the length the run sends, in place of the step's own")
             lengths.append(billed(own_length))
         for s in _distinct(lengths):
-            v = audio_unit_usd(pricing, chars, s, True)
+            v = audio_unit_usd(pricing, chars, s, True, utf8=utf8)
             if _finite(v) and (u is None or v > u):
                 u = v
         if dflt is None and None in lengths and u is not None and length_matters:
@@ -3168,11 +3182,13 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         # A model that takes the text as prompt or style never gets the keys the
         # runner deletes before sending, so those cannot change the price.
         dropped = audio_dropped_keys(model_id)
+        text_matters = (_quietly(lambda: audio_unit_usd(raw, chars, utf8=utf8))
+                        != _quietly(lambda: audio_unit_usd(raw, (chars or 0) * 10 + 1000, utf8=utf8)))
+        if unknown_text and text_matters:
+            _guess("the length of the spoken text is not known, so %d units are priced" % EST["ttsChars"])
         _free_form_guesses(sent, "extraJson", {
             "model": model_id, "count_param": _multiplier_param(raw), "handled": {"duration", *dropped},
-            "length_matters": length_matters,
-            "text_matters": (_quietly(lambda: audio_unit_usd(raw, chars, None))
-                             != _quietly(lambda: audio_unit_usd(raw, (chars or 0) * 10 + 1000, None)))})
+            "length_matters": length_matters, "text_matters": text_matters})
         # One track (the song count is dropped at run), but per-sample models bill each sample.
         # With the count dropped, the provider bills its own default, which some catalogs do not name.
         return u * _sample_count(pricing, m, {**own, **sent}) if _finite(u) else None

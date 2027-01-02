@@ -94,6 +94,38 @@ class EstimateFollowsSentTest(unittest.TestCase):
         self.assertTrue(any(FREE_FORM in g for g in p["strict"]["guesses"]),
                         "%s: %s" % (msg, "; ".join(p["strict"]["guesses"])))
 
+    def test_one_speech_request_prices_the_text_on_the_wire(self):
+        node = {"id": "s", "type": "tts", "fields": {"model": "voice", "prompt": "A"}}
+        cats = {"audio": [{"id": "voice", "pricing": {"per_thousand_chars": 0.051}}]}
+        wire = {"from": {"node": "t", "port": "text"}, "to": {"node": "s", "port": "prompt"}}
+        source = {"id": "t", "type": "text", "fields": {"text": "  " + "x" * 1000 + "  "}}
+        item = priced(node, cats, [wire], [source])
+        self.near(item["strict"]["usd"], 0.051)
+        self.near(priced(node_with(node, prompt="  hi  "), cats)["loose"]["usd"], 2 * 0.051 / 1000)
+        future = {"id": "t", "type": "llm", "fields": {"model": "writer", "prompt": "hi"}}
+        self.near(priced(node, cats, [wire], [future])["loose"]["usd"], 600 * 0.051 / 1000)
+
+    def test_an_omitted_audio_length_uses_a_declared_duration_default(self):
+        node = {"id": "s", "type": "tts", "fields": {"model": "mureka-ai/skyaudio", "prompt": "hi", "duration": 80}}
+        params = {"duration": {"min": 1, "max": 300, "default": 5}, "min_duration": 1, "max_duration": 300}
+        row = {"id": node["fields"]["model"], "supported_parameters": params, "pricing": {"per_second": 0.0025}}
+        cats = {"audio": [row]}
+        self.assertNotIn("duration", sent_body(node, cats))
+        self.near(priced(node, cats)["strict"]["usd"], 0.0125)
+        self.near(priced(dict(node, type="music"), cats)["strict"]["usd"], 0.2)
+        self.near(priced(node_with(node, extraJson='{"duration": 12}'), cats)["loose"]["usd"], 0.03)
+        params["default_duration"] = 8
+        self.near(priced(node, cats)["strict"]["usd"], 0.02)
+        del params["default_duration"]
+        params["duration_seconds"] = {"automatic_when_omitted": True}
+        self.assertIsNone(priced(node, cats)["strict"]["usd"])
+        del params["duration_seconds"]
+        params["duration"]["default"] = "5"
+        self.near(priced(node, cats)["strict"]["usd"], 0.0125)
+        for value in (0, "invalid", True, -1, 301, float("inf")):
+            params["duration"]["default"] = value
+            self.assertIsNone(priced(node, cats)["strict"]["usd"])
+
     def test_a_music_or_remix_length_sent_to_a_model_with_no_supported_parameters_is_a_guess(self):
         pricing = {"per_second": 0.01, "default_duration": 45}
         for sp in (_ABSENT, None, False, 0, ""):

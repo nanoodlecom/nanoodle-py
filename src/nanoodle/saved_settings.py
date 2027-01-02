@@ -5,7 +5,7 @@ key can make its default 1080p instead. Use the request builders themselves to f
 settings would be left out without a catalog.
 """
 
-from .audio_nodes import audio_params, extra_json, opens_track
+from .audio_nodes import audio_params, extra_json, needs_speech_options, opens_track
 from .catalog import MODEL_KINDS
 from .errors import NanoodleError
 from .graph import Node
@@ -40,8 +40,11 @@ def _unplaced(kind, node):
             return output_of(node) in OUTPUTS[1:]
         if node.type == "remix" and not opens_track(node, None):
             return True   # the model takes either audio or audio_url
-        sent, dropped = audio_params(node, None)
-        if "response_format" in sent and "response_format" not in extra_json(node):
+        extra = extra_json(node)
+        if node.type == "tts" and needs_speech_options(node, extra):
+            return True
+        sent, dropped = audio_params(node, None, extra)
+        if "response_format" in sent and "response_format" not in extra:
             return True
     return any(map(nothing_says, dropped))
 

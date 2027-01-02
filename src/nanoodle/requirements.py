@@ -9,7 +9,7 @@ import re
 from functools import partial
 
 from .atelier import check_design_settings
-from .audio_nodes import extra_json, remix_track
+from .audio_nodes import check_instructions, extra_json, remix_track
 from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, image_limit, model3d_input_mods, no_entry,
                       takes_no_prompt)
 from .chat_nodes import decide_limits
@@ -731,8 +731,10 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
         check_music_files(node, catalog, ports, lambda port: link(port) or text_kind(media.get(port)), extra)
     if node.type == "tts" and "model" not in wired_fields:
         if extra is not None:
-            texts = planned_speech(node, spoken, catalog, prompt_caps, speech_input(node, extra()))
-            check_speech_texts(texts, catalog_item(catalog, "audio", model_of(node)))
+            advanced, row = extra(), catalog_item(catalog, "audio", model_of(node))
+            check_instructions(node, row, advanced, wired_fields)
+            texts = planned_speech(node, spoken, catalog, prompt_caps, speech_input(node, advanced))
+            check_speech_texts(texts, row)
         check_voice_sample(model_of(node), catalog, "audio" in ports, link("audio"), extra)
     message = _missing_text(node, ports, wired_fields, catalog)
     if message:

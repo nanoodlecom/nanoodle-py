@@ -13,8 +13,7 @@ from .media import is_data_url, parse_data_url
 from .paid_parts import MOST_PARTS
 from .planned_settings import UNKNOWN, brought_to, sure_text
 from .sound_length import held_seconds
-from .prompt_caps import speaks_in_parts
-from .speech_parts import HAN_TOO_WIDE, check_speech_texts, speech_input, texts_to_speak
+from .speech_parts import character_too_wide, check_speech_texts, speech_input, takes_speech_input, texts_to_speak
 from .steps import as_dict, model_of
 from .transcript import QWEN_ASR
 from .unset import is_unset, js_parse_float, js_string
@@ -44,16 +43,18 @@ def known_text(node, wiring, port):
 class SpeechPlan(NamedTuple):
     texts: list[str]
     extra: dict
-    overridden: bool
     error: str | None = None
+    unknown: bool = False
 
 
 def speech_plan(node, row, wiring):
     """The input of each Speech request and the remaining parameters that accompany it."""
     from .audio_nodes import extra_json
-    supplied = known_text(node, wiring, "extraJson") if speaks_in_parts(node) else None
+    supplied = known_text(node, wiring, "extraJson")
     if supplied is UNKNOWN:
-        return SpeechPlan([], {}, True)
+        if takes_speech_input(node):
+            return SpeechPlan([], {}, unknown=True)
+        supplied = ""
     if supplied is not None:
         node = Node(node.id, node.type, {**node.fields, "extraJson": supplied})
     try:
@@ -63,14 +64,15 @@ def speech_plan(node, row, wiring):
     try:
         override = speech_input(node, extra)
     except NanoodleError as error:
-        return SpeechPlan([], {}, True, str(error))
+        return SpeechPlan([], {}, str(error))
     if override is not None:
         extra = {key: value for key, value in extra.items() if key != "input"}
     held = known_text(node, wiring, "prompt")
     # An empty optional input leaves the step's own text.
     text = node.fields.get("prompt") if held is None else "" if held is UNKNOWN else held
     parts = texts_to_speak(node, "" if text is None else js_string(text), {"audio": [row]}, override=override)
-    return SpeechPlan(parts or [], extra, override is not None, HAN_TOO_WIDE if parts is None else None)
+    return SpeechPlan(parts or [], extra, character_too_wide(row) if parts is None else None,
+                      unknown=held is UNKNOWN and override is None)
 
 
 def _held_file(source):

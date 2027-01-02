@@ -81,8 +81,9 @@ _WIRED_JSON = {"modelOpts": (_json_of(dict), "a JSON object"), "loras": (_json_o
 
 
 def may_misread(ntype, field):
-    """Could the step refuse the text of a wire as a number, color, JSON, timeout or link?"""
+    """Could the step refuse the text of a wire before any paid request?"""
     return (_FIELD_KINDS.get((ntype, field)) in _READERS or field in _WIRED_JSON
+            or (ntype, field) in (("transcribe", "output"), ("tts", "instructions"))
             or field in ("extraJson", "timeoutMs") or (field == "url" and ntype != "endpoint"))
 
 

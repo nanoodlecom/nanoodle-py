@@ -11,7 +11,142 @@ from tests._util import FAST, MockedTest
 from tests.harness import binary_response
 
 from nanoodle import MediaRef, NanoodleError, RunError
+from nanoodle.graph import Node
 from nanoodle.linked_sound import split_song
+from nanoodle.model_settings import audio_settings
+from nanoodle.setting_kit import setting_kit
+
+
+class SpeechOptionsTest(MockedTest):
+    MODEL = "qwen-audio-4-tts"
+    PARAMETERS = {"response_format": {"values": ["wav", "mp3"], "default": "wav"},
+                  "speed": {"min": 0.5, "max": 2, "default": 1},
+                  "instructions": {"type": "string", "max_length": 100, "alias": "instruction"}}
+
+    def speech(self, fields, *, model=MODEL, params=None, wired=None, discover=False, pricing=None):
+        nodes = [{"id": "s", "type": "tts", "fields": {"model": model, "prompt": "hi", **fields}}]
+        links = []
+        for key, text in (wired or {}).items():
+            nodes.insert(0, {"id": key, "type": "text", "fields": {"text": text}})
+            links.append({"from": {"node": key, "port": "text"}, "to": {"node": "s", "port": key}})
+        catalog = {"audio": [{"id": model, "supported_parameters": self.PARAMETERS if params is None else params,
+                              "pricing": pricing or {"per_thousand_chars": 0.02}}]}
+        return self.wf_dict({"nodes": nodes, "links": links}, catalog=None if discover else catalog, **FAST)
+
+    def submit(self, wf, **kwargs):
+        path = "/api/v1/audio/speech"
+        self.mock.script("POST", path, binary_response(b"ID3-audio"))
+        before = len(self.mock.requests_to(path))
+        result = wf.run(**kwargs)
+        request, = self.mock.requests_to(path)[before:]
+        return request.json, [n["code"] for n in result.notices]
+
+    def test_response_format_and_speed_follow_the_catalog(self):
+        with self.assertWarnsRegex(RuntimeWarning, 'speed "0.32"'):
+            body, notices = self.submit(self.speech({"response_format": "mp3", "speed": 0.32}))
+        self.assertEqual(body, {"model": self.MODEL, "input": "hi", "speed": 0.5, "response_format": "mp3"})
+        self.assertEqual(notices, ["setting-dropped"])
+        with self.assertWarnsRegex(RuntimeWarning, 'response_format "flac"'):
+            body, notices = self.submit(self.speech({"response_format": "flac"}))
+        self.assertNotIn("response_format", body)
+        self.assertEqual(notices, ["setting-dropped"])
+        body, notices = self.submit(self.speech({"response_format": "wav", "speed": "1"}))
+        self.assertEqual((body, notices), ({"model": self.MODEL, "input": "hi"}, []))
+
+    def test_format_priority_defaults_and_incomplete_rows(self):
+        def chosen(params, speed=0.32, kind="tts"):
+            step = Node("s", kind, {"model": "m", "speed": speed, "response_format": "mp3"})
+            return audio_settings(step, {"supported_parameters": params})
+
+        listed = {"response_format": {"values": ["mp3", "wav"]}}
+        self.assertEqual(chosen(listed), ({"response_format": "mp3", "speed": 0.32}, []))
+        self.assertEqual(chosen(listed, kind="music"), ({}, []))
+        self.assertEqual(chosen({**listed, "speed": {"min": 0.2, "max": 3, "default": 1.25}}, speed=1.25),
+                         ({"response_format": "mp3"}, []))
+        listed["output_format"] = {"values": ["mp3", "wav"], "default": "wav"}
+        self.assertEqual(chosen(listed, 1), ({"output_format": "mp3"}, []))
+        listed["upload_audio_format"] = {"options": ["wav", "mp3"]}
+        self.assertEqual(chosen(listed, 1), ({"upload_audio_format": "mp3"}, []))
+        for bad in (None, False, 0, -1, "half", 2, 3, float("inf"), float("nan")):
+            self.assertEqual(chosen({"speed": {"min": bad, "max": 2},
+                                     "response_format": {"values": ["mp3", "  "]}}), ({"speed": 0.32}, []))
+
+    def test_catalog_numbers_written_as_text_keep_the_same_limits(self):
+        params = {"speed": {"min": "0.5", "max": "3", "default": "1.5"}, "instructions": {"max_length": "1"}}
+        with self.assertRaisesRegex(NanoodleError, r"at most 1 character\."):
+            self.speech({"instructions": "🚀a"}, params=params).run()
+        body, _ = self.submit(self.speech({"speed": 1.5, "instructions": "🚀"}, params=params))
+        self.assertNotIn("speed", body)
+        body, _ = self.submit(self.speech({}, params=params, wired={"speed": "0.2"}))
+        self.assertEqual(body["speed"], 0.5)
+
+    def test_wired_sky_audio_duration_replaces_the_saved_value_and_keeps_a_conservative_quote(self):
+        model = "mureka-ai/skyaudio"
+        params = {"min_duration": 1, "max_duration": 300, "duration": {"min": 1, "max": 300, "default": 5}}
+        for duration, quoted in ((2, 0.0125), (8, 0.02)):
+            extra = {"input": "hello", "duration": duration}
+            wf = self.speech({"extraJson": '{"duration": 44}'}, model=model, params=params,
+                             pricing={"per_second": 0.0025, "minimum": 0.0025},
+                             wired={"extraJson": json.dumps(extra)})
+            item, = wf.estimate().items
+            self.assertAlmostEqual(item["usd"], quoted)
+            self.assertEqual(item["basis"], "guess")
+            self.assertIsNone(wf.estimate(strict=True).items[0]["usd"])
+            body, _ = self.submit(wf)
+            self.assertEqual(body, {"model": model, **extra})
+
+    def test_overrides_and_known_instructions_get_a_missing_list(self):
+        path = "/api/v1/audio-models"
+        self.mock.script("GET", path, {"status": 200, "json": {"data": [
+            {"id": self.MODEL, "supported_parameters": self.PARAMETERS}]}})
+        with self.assertWarnsRegex(RuntimeWarning, 'speed "3"'):
+            body, _ = self.submit(self.speech({}, discover=True), settings={"s.speed": "3", "s.response_format": "mp3"})
+        self.assertEqual((body["response_format"], body["speed"]), ("mp3", 2))
+        with self.assertRaisesRegex(NanoodleError, "Voice instructions"):
+            self.speech({}, wired={"instructions": "x" * 101}, discover=True).run()
+        self.assertEqual(len(self.mock.requests_to(path)), 2)
+        self.assertEqual(len(self.mock.requests_to("/api/v1/audio/speech")), 1)
+
+    def test_wires_follow_the_same_format_list_and_speed_range(self):
+        wf = self.speech({}, wired={"response_format": "mp3", "speed": "0.32"})
+        node = wf.graph.node("s")
+        controls = {s.port: s for s in setting_kit(node, wf.catalog).settings(node.fields)}
+        self.assertEqual(controls["response_format"].options, [("wav", "wav"), ("mp3", "mp3")])
+        self.assertEqual((controls["speed"].low, controls["speed"].high), (0.5, 2))
+        body, notices = self.submit(wf)
+        self.assertEqual((body.get("response_format"), body.get("speed"), notices), ("mp3", 0.5, []))
+        with self.assertRaises(NanoodleError) as caught:
+            self.speech({}, wired={"response_format": "flac"}).run()
+        self.assertEqual(caught.exception.code, "invalid-setting")
+
+    def test_instruction_limit_counts_code_points_before_any_submission(self):
+        for params, wired in (({"instructions": "😀" * 101}, {}), ({}, {"instructions": "𠀀" * 101}),
+                              ({"extraJson": json.dumps({"instructions": "x" * 100 + " "})}, {}),
+                              ({}, {"extraJson": json.dumps({"instruction": "x" * 101})})):
+            with self.subTest(wired=bool(wired)):
+                with self.assertRaisesRegex(NanoodleError, "Voice instructions can be at most 100 characters") as caught:
+                    self.speech(params, wired=wired).run()
+                self.assertEqual(caught.exception.code, "invalid-setting")
+        self.assertFalse(self.mock.requests)
+        body, _ = self.submit(self.speech({"instructions": "x" * 101,
+                                          "extraJson": json.dumps({"instructions": "😀" * 100})}))
+        self.assertEqual(body["instructions"], "😀" * 100)
+        body, _ = self.submit(self.speech({"instructions": "x" * 101}, wired={"instructions": "ok"}))
+        self.assertEqual(body["instructions"], "ok")
+
+    def test_discarded_input_cannot_replace_or_repeat_a_song_prompt(self):
+        for model, key in (("minimax/music-3", "prompt"), ("yue2-3b/text-to-music", "style")):
+            for value in ("longer", None):
+                with self.subTest(model=model, value=value):
+                    extra = {"input": value}
+                    if key == "style":
+                        extra["lyrics"] = "la"
+                    wf = self.speech({"extraJson": json.dumps(extra)}, model=model, params={"max_chars": 3})
+                    item, = wf.estimate().items
+                    self.assertNotIn("requests", item)
+                    self.assertAlmostEqual(item["usd"], 0.00004)
+                    body, _ = self.submit(wf)
+                    self.assertEqual(body, {"model": model, key: "hi", **({"lyrics": "la"} if key == "style" else {})})
 
 
 class TtsTest(MockedTest):

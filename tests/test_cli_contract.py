@@ -166,6 +166,21 @@ class ReportTest(ContractTest):
                          ("w", "w", "Writer", "funds"))
         self.assertEqual(report["runError"]["code"], "funds")
 
+    def test_refused_audio_runs_preserve_each_known_output_key(self):
+        # SPEC-report allows Python's known output keys with nulls on a refusal.
+        for kind, name, fields in (
+                ("tts", "Voice", {"model": "qwen-audio-4-tts", "prompt": "hello", "extraJson": '{"input": ""}'}),
+                ("transcribe", "Words", {"model": "qwen-audio-4-asr", "output": "times",
+                                         "url": "https://files.example/voice.wav"})):
+            with self.subTest(kind=kind):
+                graph = {"nodes": [*WRITER["nodes"], {"id": "s", "type": kind, "name": name, "fields": fields}]}
+                report = self.report("run", self.graph(graph), "--api-key", "k", code=1)
+                self.assertEqual(report["runError"]["code"], "invalid-setting")
+                self.assertEqual(report["errors"][0]["nodeId"], "s")
+                self.assertEqual(report["outputs"], {"Writer": None, name: None})
+                self.assertEqual((report["nodes"], report["costUsd"], report["payments"]), ({}, 0, []))
+                self.assertEqual(self.mock.requests, [])
+
     def test_warnings_have_a_code(self):
         graph = {"nodes": [*TEXT["nodes"], {"id": "x", "type": "hologram", "fields": {}}]}
         warning, = self.report("inspect", self.graph(graph))["warnings"]

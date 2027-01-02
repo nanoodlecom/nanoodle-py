@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from nanoodle import NanoodleError, PaidParts, PartsFolder, RunError, Workflow, estimate_graph_cost, wav
+from nanoodle import NanoodleError, PaidParts, PartsFolder, RunError, Workflow, estimate_graph_cost, prompt_cap, wav
 from nanoodle.engine import Engine
 from nanoodle.graph import Node
 from nanoodle.media import media_bytes
@@ -164,6 +164,108 @@ class WeightedSpeechTest(SpeechTest):
         self.assertEqual(provider.sent, ["汉𠀀", "😀A汉"])
         note, = [notice["message"] for notice in result.notices if notice["code"] == "text-cut"]
         self.assertIn("only the first 4 of 10 characters", note)
+
+
+class ByteSpeechTest(SpeechTest):
+    MODEL = "kotoba-technologies/kotoba-tts/v2/tts/ws"
+
+    def byte_speech(self, text, cap=12000, wired=False):
+        graph, _ = self.speech(text, wired=wired)
+        return graph, {"audio": [{"id": self.MODEL, "pricing": {"per_thousand_utf8_bytes": 0.0255},
+                                  "supported_parameters": {"max_input_bytes": cap}}]}
+
+    def test_utf8_split_and_quote_follow_the_sent_bytes(self):
+        prefix = "日" * 3998 + "😀"
+        for text, expected in (("  é日😀  ", ["é日😀"]), (prefix + "é", [prefix + "é"]),
+                               (prefix + "本A", [prefix, "本A"])):
+            for wired in (True, False):
+                with self.subTest(wired=wired, parts=len(expected)):
+                    graph, catalog = self.byte_speech(text, wired=wired)
+                    provider = Provider()
+                    wf = workflow(provider, graph, catalog=catalog)
+                    item, = wf.estimate(strict=True).items
+                    self.assertEqual(item.get("requests", 1), len(expected))
+                    self.assertAlmostEqual(item["usd"], sum(len(s.encode()) for s in expected) * 0.0255 / 1000)
+                    wf.run()
+                    self.assertEqual(provider.sent, expected)
+
+    def test_byte_limits_require_a_rate_and_keep_existing_character_limits(self):
+        graph, catalog = self.byte_speech("abc")
+        node, row = graph["nodes"][0], catalog["audio"][0]
+        self.assertEqual(prompt_cap(node, catalog), 12000)
+        self.assertEqual(prompt_cap(node, catalog, {"audio:" + self.MODEL: 10}), 10)
+        self.assertIsNone(prompt_cap(dict(node, type="music"), catalog))
+        for bad in (None, 0, -1, "invalid", False, float("inf")):
+            row["pricing"]["per_thousand_utf8_bytes"] = bad
+            self.assertIsNone(prompt_cap(node, catalog))
+            self.assertIsNone(estimate_graph_cost(graph, catalog).items[0]["usd"])
+        row["pricing"]["per_thousand_utf8_bytes"] = 0.0255
+        for bad in (None, 0, -1, "invalid", True, 5.5, 2 ** 53, float("inf")):
+            row["supported_parameters"]["max_input_bytes"] = bad
+            self.assertIsNone(prompt_cap(node, catalog))
+            self.assertIsNone(estimate_graph_cost(graph, catalog).items[0]["usd"])
+        row["supported_parameters"] = {"max_input_bytes": "5"}
+        self.assertEqual(prompt_cap(node, catalog), 5)
+        row["supported_parameters"] = {"max_input_bytes": 5, "max_chars": "3"}
+        self.assertEqual(prompt_cap(node, catalog), 3)
+        self.assertEqual(texts_to_speak(node, "日本語", catalog), ["日本語"])
+        row["supported_parameters"] = {"max_input_bytes": 5, "character_weighting": self.RULE}
+        self.assertIsNone(prompt_cap(node, catalog))
+        self.assertEqual(texts_to_speak(node, "日本語", catalog), ["日本語"])
+
+    def test_missing_wired_text_is_a_guess_only_if_the_price_depends_on_it(self):
+        for port in ("prompt", "extraJson"):
+            graph, catalog = self.byte_speech("A", wired=True)
+            graph["nodes"][0] = {"id": "t", "type": "llm", "fields": {"model": "writer", "prompt": "hi"}}
+            graph["links"][0]["to"]["port"] = port
+            item = estimate_graph_cost(graph, catalog).items[-1]
+            self.assertAlmostEqual(item["usd"], 0.0255 * 600 / 1000)
+            self.assertEqual(item["basis"], "guess")
+            self.assertIn("600 units are priced", item["guesses"][0])
+            self.assertIsNone(estimate_graph_cost(graph, catalog, strict=True).items[-1]["usd"])
+            if port == "prompt":
+                catalog["audio"][0]["pricing"] = {"per_generation": 0.42}
+                self.assertEqual(estimate_graph_cost(graph, catalog, strict=True).items[-1]["usd"], 0.42)
+
+    def test_unreadable_parts_disclose_the_bytes_spoken(self):
+        graph, catalog = self.byte_speech("日😀é", 4)
+
+        def answer(k, _what):
+            if k is None:
+                return HttpResponse(403, {}, b"no")
+            return as_json({"url": "https://files.example/2.wav", "cost": 0.01}) if k == 2 else None
+
+        provider = Provider(answer)
+        with self.assertWarnsRegex(RuntimeWarning, "only the first 3 of 9 UTF-8 bytes"):
+            workflow(provider, graph, catalog=catalog).run()
+        self.assertEqual(provider.sent, ["日", "😀"])
+
+    def test_learned_limits_word_boundaries_and_advanced_input_count_bytes(self):
+        graph, catalog = self.byte_speech("ignored", cap=12)
+        node = graph["nodes"][0]
+        self.assertEqual(texts_to_speak(node, "日。abcdefg", catalog, {"audio:" + self.MODEL: 10}), ["日。", "abcdefg"])
+        self.assertEqual(texts_to_speak(node, "a\ud800b", catalog, {"audio:" + self.MODEL: 4}), ["a�", "b"])
+        node["fields"]["extraJson"] = json.dumps({"input": "😀" * 4})
+        provider = Provider()
+        wf = workflow(provider, graph, catalog=catalog)
+        self.assertAlmostEqual(wf.estimate().usd, 0.0255 * 16 / 1000)
+        wf.run()
+        self.assertEqual(provider.sent, ["😀" * 3, "😀"])
+
+    def test_too_wide_or_too_many_parts_stop_before_any_request(self):
+        for text, message in (("abc😀", "A character needs more UTF-8 bytes"),
+                              ("日" * 41, "123 UTF-8 bytes, and at most about 120")):
+            graph, catalog = self.byte_speech(text, 3, wired=True)
+            provider = Provider()
+            wf = workflow(provider, graph, catalog=catalog)
+            with self.assertRaisesRegex(NanoodleError, message) as caught:
+                wf.run()
+            self.assertEqual(provider.sent, [])
+            self.assertEqual(caught.exception.code, "unsupported-model-input")
+            item, = wf.estimate().items
+            self.assertIn(message, item["note"])
+            if text == "abc😀":
+                self.assertIsNone(item["usd"])
 
 
 class SpeechInputTest(SpeechTest):
