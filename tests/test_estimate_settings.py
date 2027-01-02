@@ -105,12 +105,11 @@ class EstimateSettingsTest(unittest.TestCase):
             self.unpriced(self.edit(row, strict=False, modelOpts=options))
 
     def test_a_frame_rate_that_doubles_the_rate_doubles_the_price(self):
-        # This catalog bills the length of the source, which only the provider measures: always a guess.
         for fields, usd in (({"fps": "60"}, 0.20), ({"fps": 60}, 0.20), ({"fps": "30"}, 0.10), ({}, 0.10),
                             ({"fps": "50"}, 0.10),                                      # not offered, so 24 goes out
                             ({"fps": "30", "modelOpts": {"fps": "60"}}, 0.10),          # the step wins
                             ({"modelOpts": {"fps": "60"}}, 0.20)):                      # a blank frame rate leaves the copy
-            self.near(self.edit(UPSCALE, strict=False, resolution="1080p", **fields), usd, fields)
+            self.near(self.edit(UPSCALE, strict="modelOpts" not in fields, resolution="1080p", **fields), usd, fields)
 
     def test_every_sample_is_billed(self):
         sample = self.edit(SOUND, duration="5.5", num_samples="1")

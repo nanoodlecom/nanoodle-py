@@ -75,8 +75,8 @@ from .speech_parts import speech_counter
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
-from .video_price import (OPENJUTSU_IMAGES, guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd,
-                          video_source_job, video_source_usd)
+from .video_price import (FRAME_LIMIT_BILLING, OPENJUTSU_IMAGES, frame_limited_billing, guess_clip_length, video_job_usd,
+                          video_listed_usd, video_ref_fee_usd, video_source_job, video_source_usd)
 from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
                               video_sent_keys, with_shot_secs)
 
@@ -509,8 +509,6 @@ WHOLE_SECOND_BILLING = frozenset([
     "verified source-video duration, rounded up to whole seconds; longer videos are trimmed to 10 minutes",
     "per generated second (source length rounded up to whole seconds), multiplied by num_samples",
 ])
-FRAME_LIMIT_BILLING = ("rate × ceil(min(measured source seconds, (frame limit − 2) / fps)); "
-                       "60 fps doubles the rate; turbo has no surcharge")
 
 
 def _billing_rule(p):
@@ -537,28 +535,6 @@ def per_second_quantity(pricing, seconds):
         v = _num(p.get(k))
         floors.append(0 if v is None else v)
     return _jmax(_ceil(seconds) if p.get("rounding") == "ceil_whole_seconds" else seconds, *floors)
-
-
-def _frame_limited_billing(pricing, fields, seconds):
-    p = pricing or {}
-    f = fields or {}
-    opts = _opts(f)
-    if _billing_rule(p) != FRAME_LIMIT_BILLING:
-        return None
-    # This FPS is the requested output setting, not an inferred source-frame rate.
-    fps = _num(_first(f.get("fps"), opts.get("fps"), p.get("default_fps")))
-    res = _first(opts.get("target_resolution"), opts.get("resolution"), f.get("resolution"))
-    frames = pick_by_res(p.get("frame_limits_by_resolution"), res, p.get("default_resolution"))
-    if not _gt(fps, 0) or not _gt(frames, 2):
-        return None
-    supported = p.get("supported_fps")
-    if isinstance(supported, list) and not any(_num(x) == fps for x in supported):
-        return None
-    multiplier = _num(p.get("high_fps_multiplier")) if fps == 60 else 1
-    if not _gt(multiplier, 0):
-        return None
-    return {"seconds": _ceil(_jmin(seconds, (frames - 2) / fps)), "multiplier": multiplier,
-            "resolution": res}
 
 
 def video_pricing_has_duration_rate(p):
@@ -749,7 +725,7 @@ def video_unit_usd(pricing, fields, audio_ctx=None, node_type=None, image_inputs
         if per is not None:
             usd += per * ref_count
     # "multiplied by high_fps_multiplier unless fps is a number at or below high_fps_threshold".
-    # _frame_limited_billing counts it by itself.
+    # frame_limited_billing counts it by itself.
     if _finite(usd) and p.get("high_fps_multiplier") is not None and _billing_rule(p) != FRAME_LIMIT_BILLING:
         fps = _num(_first(f.get("fps"), opts.get("fps"), opts.get("frames_per_second"), p.get("default_fps")))
         limit = _num(p.get("high_fps_threshold"))
@@ -1016,7 +992,7 @@ def video_base_usd(pricing, fields, audio_on, ref_on, audio_ctx=None, node_type=
         return video_source_usd(p, f, dur, _dict(audio_ctx).get("sp"))
     if p.get("unit") == "USD/source_video_second":
         return None   # a generation step has no source to measure
-    frame_bill = _frame_limited_billing(p, f, dur)
+    frame_bill = frame_limited_billing(p, f, dur)
     # A minimum only the pricing block gives (MiniMax H3 bills at least 5 s
     # without a LoRA) holds on every per-second path below; the LoRA path keeps
     # the LoRA block's own minimum, so it is not folded into per_second_quantity.
@@ -1637,7 +1613,7 @@ def _multiplier_param(pricing):
     return "num_samples" if isinstance(p.get("num_samples"), dict) else None
 
 
-def _sample_count(pricing, model, sent):
+def _sample_count(pricing, model, sent, whole=False):
     """Models that bill per sample (Mirelo SFX: num_samples, default 2) multiply
     the price by the count the request sends, else the catalog default, within
     the catalog's range. ``sent`` is what the runner sends: the step's own
@@ -1660,12 +1636,16 @@ def _sample_count(pricing, model, sent):
     dflt = _first(_num(p.get("multiplier_default")), _num(spec.get("default")))
     lo = _first(_num(p.get("multiplier_min")), _num(spec.get("min")), _num(named.get("min")), 1)
     hi = _first(_num(p.get("multiplier_max")), _num(spec.get("max")), _num(named.get("max")))
-    n = _sent_num(sent[param]) if (isinstance(sent, dict) and param in sent) else None
+    number = _num if whole else _sent_num
+    n = number(sent[param]) if (isinstance(sent, dict) and param in sent) else None
     if n is None:
         n = dflt
     if n is None:
         _guess("the catalog bills per %s but names no default" % param)
         n = 1 if hi is None else hi
+    if whole and not float(n).is_integer():
+        _guess(f"{param} {js_string(n)} is not a whole number of samples")
+        n = hi if hi is not None else math.ceil(n)
     # A count outside the catalog's range may be refused or clamped by the provider: price the most it can bill.
     if n < lo or (hi is not None and n > hi):
         _guess("%s %s is outside the catalog's range" % (param, js_string(n)))
@@ -2423,7 +2403,7 @@ def _listed_lengths(pricing, param):
     return seconds(_dict(param).get("options")) or seconds(_dict(pricing).get("supported_durations"))
 
 
-def _video_request_fields(model, f, node_type, sent):
+def _video_request_fields(model, f, node_type, sent, source_job):
     """The resolution, duration and frame rate a video request sends: ``sent``, the
     keys of model_settings.video_settings, else a modelOpts copy, else nothing, and
     the provider bills its default. A shorter length than the parameter's minimum
@@ -2466,7 +2446,7 @@ def _video_request_fields(model, f, node_type, sent):
     # node's figure then stands only as the author's hint of the input's length:
     # still priced, so an editor's estimate follows it, but as a guess.
     hint = None
-    if (not has_d and node_type in ("vedit", "lipsync") and not blank(f.get("duration"))
+    if (not source_job and not has_d and node_type in ("vedit", "lipsync") and not blank(f.get("duration"))
             and untracked(pricing).get("unit") != "input_video_second"):
         hint = f.get("duration")
     out["duration"] = _first(sent.get("duration"), sent.get("seconds"))
@@ -2572,6 +2552,8 @@ def _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys):
         handled.add("target_resolution")
     if _ntype(node) == "vedit" and f.get("model") == "openjutsu":
         handled.update(OPENJUTSU_IMAGES)
+    if lp.get("duration_basis") == "max_source_output" and lp.get("reference_photos_free") is True:
+        handled.update(("reference_image_urls", "reference_images", "referenceImages"))
     lora_rates = [x for x in lp if re.search("lora", str(x), re.I | re.ASCII)]
 
     def lora(k):
@@ -2753,7 +2735,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         audio_ctx = {"params": params_c, "defaults": defaults_c, "sp": sp}
         source = wiring.source(node, "video")
         source_job = ntype == "vedit" and video_source_job(lp, run.job_opts, model_id)
-        quote = dict(_input_video_price_fields(pg, _video_request_fields(m, f, ntype, sent), source, None),
+        quote = dict(_input_video_price_fields(pg, _video_request_fields(m, f, ntype, sent, source_job), source, None),
                      modelOpts=run.job_opts, clip=ntype == "vedit", sourceJob=source_job, **run.counts)
         if source_job:
             if source_job == "with_video_reference" and not _single_reference_clip(node, wiring, run.job_opts):
@@ -2934,7 +2916,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
                 if _finite(other) and other > u:
                     u = other
         if _finite(u):
-            u *= _sample_count(pg, m, {**opts, **sent})
+            u *= _sample_count(pg, m, {**opts, **sent}, whole=source_job in ("clip_sound", "clip_sound_limit"))
         # OpenJutsu's primary character/object image is the image port, not a refN.
         # Count only inputs that this runner forwards, not arbitrary stale ref wires.
         if u is not None and source_job != "openjutsu" and pg.get("unit") == "per_verified_source_second_plus_image":

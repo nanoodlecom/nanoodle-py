@@ -16,6 +16,8 @@ from .price_tables import (_dict, _first, _first_of, _guess, _js_keys, _key, _nu
                            video_lora_on)
 from .unset import _JS_SPACE, js_number, js_parse_float, js_string, js_trim
 
+FRAME_LIMIT_BILLING = ("rate × ceil(min(measured source seconds, (frame limit − 2) / fps)); "
+                       "60 fps doubles the rate; turbo has no surcharge")
 _BILLING_SPACE_RE = re.compile("[%s]" % re.escape(_JS_SPACE))
 _OUTPUT_ONLY_RE = re.compile(r"(?:[0-9]+ reference seconds plus )?generated output seconds", re.I)
 _CAP_RE = re.compile(r"([0-9]+) ?s(?:econds)? (?:combined|total)|capped at ([0-9]+)", re.I)
@@ -28,6 +30,24 @@ def guess_clip_length():
 
 def _text(value):
     return js_string(value) if _truthy(value) else ""
+
+
+def _clip_source_job(p):
+    if p.get("unit") == "USD/video_clip" and (_truthy(p.get("up_to_5s_by_resolution"))
+                                             or _truthy(p.get("over_5s_up_to_10s_by_resolution"))):
+        return "clip_tiers"
+    if p.get("duration_basis") == "max_source_output":
+        return "clip_longer"
+    billing = p.get("billing")
+    rule = js_trim(billing).lower() if isinstance(billing, str) else ""
+    if rule == FRAME_LIMIT_BILLING:
+        return "clip_frames"
+    if rule == "per generated second (source length rounded up to whole seconds), multiplied by num_samples":
+        return "clip_sound"
+    if rule == ("output sound seconds per sample. video sound duration clamps to source length verified from media "
+                "bytes. fractional seconds are preserved."):
+        return "clip_sound_limit"
+    return None
 
 
 # A family minimum cannot price jobs that need a live quote or measured
@@ -66,6 +86,9 @@ def video_source_job(p, opts, model=None):
     """Recognize contracts that say exactly how a Video edit bills its source and any new seconds."""
     if isinstance(model, str) and (model in _CLIP_PRICING or model in _TOPAZ_VIDEO_JOBS):
         return model
+    clip = _clip_source_job(p)
+    if clip:
+        return clip
     billing = p.get("billing")
     if billing == ("source rate x source-video seconds (rounded up, billed for at least 2 s) + output rate x output seconds,"
                    " never below the minimum rate x (source + output seconds)"):
@@ -119,6 +142,69 @@ def video_source_job(p, opts, model=None):
 def _positive(value):
     n = _num(value)
     return n if n is not None and n > 0 else None
+
+
+def frame_limited_billing(p, f, seconds):
+    """The output FPS determines both the source trim and the rate."""
+    rule = p.get("billing")
+    if not isinstance(rule, str) or js_trim(rule).lower() != FRAME_LIMIT_BILLING:
+        return None
+    opts = _dict(f.get("modelOpts"))
+    fps = _positive(_first(f.get("fps"), opts.get("fps"), p.get("default_fps")))
+    res = _first(opts.get("target_resolution"), f.get("resolution"), opts.get("resolution"), p.get("default_resolution"))
+    if not isinstance(res, str) or not fps:
+        return None
+    # An explicit source formula needs the selected tier's own frame limit.
+    limits = p.get("frame_limits_by_resolution")
+    frames = _positive(_dict(limits).get(res)) if f.get("sourceJob") else pick_by_res(limits, res, p.get("default_resolution"))
+    supported = p.get("supported_fps")
+    if not frames or frames <= 2 or (isinstance(supported, list) and not any(_num(x) == fps for x in supported)):
+        return None
+    multiplier = _positive(p.get("high_fps_multiplier")) if fps == 60 else 1
+    if not multiplier:
+        return None
+    billed = min(seconds, (frames - 2) / fps)
+    return {"seconds": math.ceil(billed) if math.isfinite(billed) else billed, "multiplier": multiplier,
+            "resolution": res}
+
+
+def _clip_source_usd(p, f, seconds, tier):
+    """Return the base price. The request's sample count is applied once by _sample_count."""
+    job = f["sourceJob"]
+    if job == "clip_tiers":
+        short, long = p.get("up_to_5s_by_resolution"), p.get("over_5s_up_to_10s_by_resolution")
+        rate = tier(short if seconds <= 5 else long)
+        limit = _positive(p.get("maximum_duration_seconds"))
+        return rate if rate and limit and seconds <= 10 and seconds <= limit else None
+    if job == "clip_frames":
+        bill = frame_limited_billing(p, f, seconds)
+        rate = bill and _positive(_dict(p.get("per_second_by_resolution")).get(bill["resolution"]))
+        return rate * bill["seconds"] * bill["multiplier"] if rate else None
+    if job == "clip_longer":
+        rate = tier(p.get("price_per_second"))
+        low, high = _positive(p.get("minimum_seconds")), _positive(p.get("maximum_seconds"))
+        reserve = _positive(p.get("reservation_seconds"))
+        if (not rate or not low or not high or not reserve or not low <= seconds <= high <= reserve
+                or p.get("rounding") != "ceil_whole_seconds"):
+            return None
+        if math.ceil(seconds) < high:
+            _guess(f"the provider reserves {js_string(reserve)} seconds and bills the longer of source and output. "
+                   "Only the source length is known")
+        return rate * math.ceil(seconds)
+    rate = _positive(p.get("per_second"))
+    if not rate:
+        return None
+    if job == "clip_sound":
+        billed, choices = math.ceil(seconds), p.get("supported_durations")
+        if not _truthy(p.get("num_samples")) or not isinstance(choices, list):
+            return None
+        return rate * billed if any(_num(d) == billed for d in choices) else None
+    output = _positive(_first(f.get("duration"), p.get("default_duration")))
+    low, high = _positive(p.get("min_duration")), _positive(p.get("max_duration"))
+    if (p.get("multiplier_parameter") != "num_samples" or not low or not high or not output
+            or seconds < low or not low <= output <= high):
+        return None
+    return rate * min(seconds, output)
 
 
 def _whole_seconds(n, low, high):
@@ -332,6 +418,8 @@ def video_source_usd(p, f, dur, sp=None):
         return _clip_usd(_CLIP_PRICING[job], p, f, seconds, tier, sp)
     if job in _TOPAZ_VIDEO_JOBS:
         return _topaz_video_usd(p, job, seconds, resolution)
+    if job.startswith("clip_"):
+        return _clip_source_usd(p, f, seconds, tier)
     if job == "input_output":
         opts = _dict(f.get("modelOpts"))
         mode = opts.get("mode")
