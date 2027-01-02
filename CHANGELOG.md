@@ -7,6 +7,7 @@
 - Long speech splits on the model's actual limits, including Qwen's double weight for Han characters and Kotoba's UTF-8 byte limit. If a saved input or a known wire cannot fit, the run stops before other steps send requests.
 - Transcribe prepares local audio for Qwen Audio 4 ASR, splits long recordings and checks the language, output and minimum duration before upload. It refuses requests for timestamps or speakers on this model.
 - Estimates follow the words sent in each request and the catalog's duration default. Transcription prices respect whole-second reservations and proportional billing, including the ten-second minimum on Scribe v3.
+- A long file path no longer hides a silent video's missing audio stream. Mixing in a soundtrack works, and a damaged file with similar words in its name still fails.
 
 ## 0.27.0 (2027-01-01)
 
