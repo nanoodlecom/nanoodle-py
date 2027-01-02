@@ -2309,13 +2309,33 @@ def _saved_video_clips(opts, replaced, edit):
     names = [*REF_KEYS["refvideo"], "videos", "video_urls"]
     if not edit:
         names.extend(("videoUrl", "videoDataUrl", "video_url"))
-    for key in names:
-        value = opts.get(key)
-        if key in replaced or value is None or value == []:
-            continue
-        if not isinstance(value, str) or not _NO_REFS_TEXT_RE.fullmatch(value):
-            return True
-    return False
+    return any(key not in replaced and _saved_video_media(opts.get(key)) for key in names)
+
+
+def _saved_video_media(value):
+    return value is not None and value != [] and not (isinstance(value, str) and _NO_REFS_TEXT_RE.fullmatch(value))
+
+
+def _direct_video_mode(ntype, opts, ports):
+    """PixVerse's direct route takes text or one starting frame, with no image or audio references."""
+    def selected(value):
+        return value.strip(_JS_SPACE).lower() if isinstance(value, str) else value
+
+    if ntype not in ("tvideo", "ivideo") or selected(opts.get("task")) not in (None, "", "generate"):
+        return None
+
+    def has(key):
+        return _saved_video_media(opts.get(key))
+
+    names = (*REF_KEYS["ref"], *REF_KEYS["refaudio"], "images", "image_urls", "audios", "audio_urls", "audioUrl",
+             "audioDataUrl", "last_image")
+    if any(has(key) for key in names) or any(re.fullmatch(r"ref(?:audio|video)?[0-9]*|endframe", port) for port in ports):
+        return None
+    saved = [] if ntype == "ivideo" else [k for k in ("imageUrl", "imageDataUrl", "image", "image_url") if has(k)]
+    if len(saved) > 1 or any(not isinstance(opts[k], str) for k in saved):
+        return None
+    mode = "image-to-video" if ntype == "ivideo" or saved else "text-to-video"
+    return mode if selected(opts.get("mode")) in (None, "", "auto", mode) else None
 
 
 def _timed_video_inputs(node, wiring, fields, ports):
@@ -2794,6 +2814,8 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         if input_job:
             if saved_clips and not output_seconds_only(input_job):
                 return None
+            if input_job == "direct_generation":
+                quote["providerMode"] = _direct_video_mode(ntype, opts, run.ports)
             lengths = _timed_video_inputs(node, wiring, quote, run.ports)
             if lengths is None:
                 return None

@@ -30,12 +30,26 @@ WAN = {
 def quote(row, inputs, opts=None, strict=False, **fields):
     settings = {"model": row["id"], "resolution": "720p", "duration": "5", "prompt": "A ferry",
                 "modelOpts": opts or {}, **fields}
-    nodes = [{"id": "v", "type": "vedit" if "video" in inputs else "tvideo", "fields": settings}]
+    ntype = "vedit" if "video" in inputs else "ivideo" if "image" in inputs else "tvideo"
+    nodes = [{"id": "v", "type": ntype, "fields": settings}]
     links = []
     for port, duration in inputs.items():
-        nodes.append({"id": port, "type": "vupload", "fields": {"duration": duration}})
-        links.append({"from": {"node": port, "port": "video"}, "to": {"node": "v", "port": port}})
+        media = "video" if "video" in port else "audio" if "audio" in port else "image"
+        upload = {"video": "vupload", "audio": "aupload", "image": "upload"}[media]
+        nodes.append({"id": port, "type": upload, "fields": {"duration": duration}})
+        links.append({"from": {"node": port, "port": media}, "to": {"node": "v", "port": port}})
     return estimate_graph_cost({"nodes": nodes, "links": links}, {"video": [row]}, strict=strict).items[0]
+
+
+def pixverse():
+    media = {"type": "array", "max_items": 5}
+    parameters = dict(PARAMS, reference_images=media, reference_audios=media)
+    return {"id": "pixverse-v7", "supported_parameters": {"parameters": parameters}, "pricing": {
+        "formula": "(requested duration in seconds + ceil(sum of reference video durations in seconds)) * resolution rate",
+        "billing": "Reference videos add ceil(total reference video seconds) up to 30s total.",
+        "minimum_billable_duration": 3, "maximum_billable_duration": 60, "per_second": {"720p": 0.08},
+        "providers": {"auto": {"per_second": {"720p": 0.08}},
+                      "fal": {"per_second": {"720p": 0.07104}, "modes": ["text-to-video", "image-to-video"]}}}}
 
 
 class VideoInputPricesTest(unittest.TestCase):
@@ -93,12 +107,35 @@ class VideoInputPricesTest(unittest.TestCase):
         self.assertIsNone(quote(row, {"video": 15.1}, opts)["usd"])
         self.assertIsNone(quote(row, {"video": 13.1}, opts, duration="17")["usd"])
 
+    def test_pixverse_direct_generation_uses_the_provider_rate_only_for_text_or_one_starting_image(self):
+        row, fal = pixverse(), {"provider": "fal"}
+        for inputs in ({}, {"image": None}):
+            self.priced(quote(row, inputs), 0.4)
+            self.priced(quote(row, inputs, {"provider": "auto"}), 0.4)
+            self.priced(quote(row, inputs, fal), 0.3552)
+            self.assertIsNone(quote(row, inputs, fal, strict=True)["usd"])  # Strict mode excludes free-form settings.
+            mode = "image-to-video" if "image" in inputs else "text-to-video"
+            self.priced(quote(row, inputs, dict(fal, mode=mode), duration="3"), 0.21312)
+        for inputs in ({"ref1": None}, {"refaudio1": 4}, {"refvideo1": 5}, {"video": 10},
+                       {"image": None, "endframe": None}):
+            self.assertIsNone(quote(row, inputs, fal)["usd"])
+        url = "https://example.invalid/pic.png"
+        self.assertAlmostEqual(quote(row, {"image": None}, dict(fal, imageUrl=url))["usd"], 0.3552)
+        self.assertAlmostEqual(quote(row, {}, dict(fal, imageUrl=url))["usd"], 0.3552)
+        self.assertIsNone(quote(row, {}, dict(fal, imageUrl=url, image_url=url))["usd"])
+        self.assertIsNone(quote(row, {}, dict(fal, last_image=url))["usd"])
+        self.priced(quote(row, {}, {"provider": " FAL ", "mode": " Text-to-Video ", "task": " Generate "}), 0.3552)
+        self.assertIsNone(quote(row, {}, {"provider": ["fal"]})["usd"])
+        self.assertIsNone(quote(row, {}, dict(fal, task="edit"))["usd"])
+        self.assertIsNone(quote(row, {}, dict(fal, mode="reference-to-video"))["usd"])
+        self.assertIsNone(quote(row, {}, dict(fal, referenceImages=["https://example.invalid/image.png"]))["usd"])
+        row["pricing"]["providers"]["fal"]["modes"] = ["text-to-video"]
+        self.assertIsNone(quote(row, {"image": None}, fal)["usd"])
+        del row["pricing"]["providers"]["fal"]["per_second"]["720p"]
+        self.assertIsNone(quote(row, {}, fal)["usd"])
+
     def test_pixverse_sums_reference_lengths_before_rounding_and_keeps_the_single_frame_route_separate(self):
-        row = {"id": "pixverse-v7", "supported_parameters": {"parameters": PARAMS}, "pricing": {
-            "formula": "(requested duration in seconds + ceil(sum of reference video durations in seconds)) * resolution rate",
-            "billing": "Reference videos add ceil(total reference video seconds) up to 30s total.",
-            "minimum_billable_duration": 3, "maximum_billable_duration": 60, "per_second": {"720p": 0.08},
-            "providers": {"auto": {"per_second": {"720p": 0.08}}, "fal": {"per_second": {"720p": 0.07104}}}}}
+        row = pixverse()
         opts = {"mode": "reference-to-video"}
         self.priced(quote(row, {"video": 10}, opts), 1.2)
         self.priced(quote(row, {"refvideo1": 2.1, "refvideo2": 4.2}, opts), 0.96)

@@ -84,8 +84,6 @@ def _topaz_video_usd(p, job, seconds, resolution):
 
 def video_input_job(p, opts, clip, refs, sp):
     """Select jobs with their own rules for the main video and/or a list of reference clips."""
-    if not clip and not refs:
-        return None
     edit, billing = p.get("video_edit_billing"), p.get("billing")
     if (clip and edit == "verified source-video seconds, rounded up and clamped to 3-16"
             and p.get("video_reference_billing") == "generated seconds, clamped to 3-15"):
@@ -99,10 +97,17 @@ def video_input_job(p, opts, clip, refs, sp):
     if (p.get("formula") == ("(requested duration in seconds + ceil(sum of reference video durations in seconds))"
                              " * resolution rate") and isinstance(billing, str)
             and "Reference videos add ceil(total reference video seconds) up to 30s total." in billing):
-        # PixVerse's fal route accepts text or a single starting frame only.
-        if _first(opts.get("provider"), "auto") == "auto" and job in ("", "auto", "generate", "reference-to-video"):
+        # A direct route has its own rate even when there are no video inputs.
+        provider = opts.get("provider")
+        if not clip and not refs and isinstance(provider, str) and provider.strip(_JS_SPACE).lower() == "fal":
+            return "direct_generation"
+        generated = not clip and not refs and job in ("text-to-video", "image-to-video")
+        if (_first(opts.get("provider"), "auto") == "auto"
+                and (generated or job in ("", "auto", "generate", "reference-to-video"))):
             return "summed_reference"
         return "unsupported"
+    if not clip and not refs:
+        return None
     if clip and edit == ("verified source-video seconds, rounded up and clamped to 3-10,"
                          " and at least the requested duration"):
         if job == "reference-to-video":
@@ -139,6 +144,14 @@ def _video_input_usd(p, fields, tier, dur):
     job, seconds, refs = fields["sourceJob"], fields["inputVideoSeconds"], fields["referenceVideoSeconds"]
     if job == "unsupported":
         return None
+    if job == "direct_generation":
+        p.get("per_second")  # Replaced by the direct provider's table.
+        route = _dict(_dict(p.get("providers")).get("fal"))
+        modes, mode, rate = route.get("modes"), fields.get("providerMode"), tier(route.get("per_second"))
+        if not mode or not isinstance(modes, list) or mode not in modes or not rate:
+            return None
+        low, high = _positive(p.get("minimum_billable_duration")), _positive(p.get("maximum_billable_duration"))
+        return rate * dur if _whole_seconds(dur, low, high) else None
     if job == "summed_reference":
         rate, automatic = tier(p.get("per_second")), _dict(p.get("providers")).get("auto")
         inputs = math.ceil(seconds + refs)
