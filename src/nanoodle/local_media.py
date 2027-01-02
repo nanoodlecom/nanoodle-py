@@ -174,12 +174,18 @@ class _NoAudioStream(NanoodleError):
     code = "media-failed"
 
 
-_NO_AUDIO_MAP = re.compile(r"^(?:\[[^\]\r\n]+\][ \t]*)*Stream map '([01]:a:0)' matches no streams\.?\r?$", re.I | re.M)
+_LOG_PREFIX = r"^(?:\[[^\]\r\n]+\][ \t]*)*"
+_NO_AUDIO_MAP = re.compile(rf"{_LOG_PREFIX}Stream map '([01]:a:0)' matches no streams\.?\r?$", re.I | re.M)
+# FFmpeg 8 can omit the selector. Only its adjacent option error identifies the missing stream.
+_EMPTY_AUDIO_MAP = re.compile(
+    rf"{_LOG_PREFIX}Stream map '' matches no streams\.?\r?\n"
+    rf"(?:{_LOG_PREFIX}To ignore this, add a trailing '\?' to the map\.?\r?\n)?"
+    rf"{_LOG_PREFIX}Failed to set value '([01]:a:0)' for option 'map': Invalid argument\.?\r?$", re.I | re.M)
 
 
 def _exit_error(bin_name, p, said):
     # A long output path can push the diagnostic out of the last 400 characters. Keep only the map.
-    missing = _NO_AUDIO_MAP.search(said) if bin_name == "ffmpeg" else None
+    missing = (_NO_AUDIO_MAP.search(said) or _EMPTY_AUDIO_MAP.search(said)) if bin_name == "ffmpeg" else None
     detail = "Stream map '%s' matches no streams." % missing[1].lower() if missing else _TEMP_PATH.sub("", said)[-400:]
     message = "%s failed (exit %s): %s" % (bin_name, p.returncode, detail or "no message")
     # Popen reports a negative signal number. ffmpeg handles Ctrl-C and SIGTERM itself and exits with 255.

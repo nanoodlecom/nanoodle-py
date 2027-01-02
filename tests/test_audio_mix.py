@@ -13,7 +13,7 @@ from tests.test_local_programs import HAS_FFMPEG, media
 
 from nanoodle import MediaRef, NanoodleError, Workflow, estimate_graph_cost, wav
 from nanoodle.audio_mix import loudness, mix_sounds, mix_soundtrack, start_of
-from nanoodle.local_media import _exit_error, mux_soundtrack
+from nanoodle.local_media import _NoAudioStream, _exit_error, mux_soundtrack
 from nanoodle.media import make_data_url
 
 
@@ -36,6 +36,28 @@ def link(source, port, target, to):
 
 
 class SettingsTest(unittest.TestCase):
+    def test_ffmpeg_8_can_leave_the_map_blank_and_name_it_in_the_next_error(self):
+        blank = "Stream map '' matches no streams."
+        advice = "To ignore this, add a trailing '?' to the map."
+        failed = "Failed to set value '%s' for option 'map': Invalid argument"
+        for stream in ("0:a:0", "1:a:0"):
+            lines = [blank, advice, failed % stream, "Error parsing options for output file out.mp4.",
+                     "Error opening output files: Invalid argument"]
+            prefixed = "[out#0/wav] " + blank + "\r\n[AVFormat @ 0x1] " + failed % stream
+            for text in ("\n".join(lines), prefixed + "\r\n" + "p" * 500 + "/private.wav"):
+                error = _exit_error("ffmpeg", mock.Mock(returncode=234), text)
+                self.assertIsInstance(error, _NoAudioStream)
+                self.assertEqual(str(error), "ffmpeg failed (exit 234): Stream map '%s' matches no streams." % stream)
+
+        audio, video = failed % "0:a:0", failed % "0:V:0"
+        for lines in ([blank], [audio], [audio, blank], [blank, advice, video], [blank, video, audio],
+                      [blank, "Invalid data found when processing input", audio],
+                      ["Error opening /tmp/" + blank, audio], [blank, audio + ".mp4"],
+                      ["Stream map '0:V:0' matches no streams.", audio]):
+            with self.subTest(lines=lines):
+                error = _exit_error("ffmpeg", mock.Mock(returncode=234), "\n".join(lines))
+                self.assertNotIsInstance(error, _NoAudioStream)
+
     def test_long_ffmpeg_diagnostics_keep_the_audio_failure_without_the_paths(self):
         for index, stream in enumerate(("0:a:0", "1:A:0")):
             line = "Stream map '%s' matches no streams." % stream
