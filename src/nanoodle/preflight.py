@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from functools import partial
 from typing import NamedTuple
 
+from . import magixx
 from .atelier import check_design_sources
 from .audio_nodes import extra_json
 from .branches import is_answer, is_run_if, plan_branches
@@ -27,7 +28,7 @@ from .inputs import input_value, may_misread, setting_value, stored_field, takes
 from .inline_images import inline_length
 from .iodef import ENDPOINT_INPUTS, INPUT_SPECS, InputResolver, SettingResolver
 from .known_picture import known_picture
-from .link_only import sure_links
+from .link_only import sure_links, text_kind
 from .long_recording import limits_matter
 from .media import MEDIA_INLINE_MAX, as_url, is_data_url, is_media_link, is_svg_url
 from .missing_outputs import check_still_render, is_still_render
@@ -474,6 +475,10 @@ class _Planner(object):
 
     def link_to(self, node):
         """What kind of link its ports get: a function of a port, for check_step."""
+        if node.type in ("tvideo", "ivideo", "vedit") and model_of(self.settled[node.id].node) == magixx.MODEL:
+            # A text step can provide a known URL just as an upload can.
+            links = self.wires.inbound(node.id)
+            return lambda port: self._link_at(node.id, port) or text_kind(self._written_to(port, links))
         return partial(self._link_at, node.id)
 
     def meshes_to(self, node):

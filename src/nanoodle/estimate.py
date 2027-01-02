@@ -47,6 +47,7 @@ from collections.abc import Hashable, Mapping
 from copy import copy
 from typing import Any, Optional, Union
 
+from . import magixx
 from .area_price import band_price, block_price, block_tariffs, held_size, megapixel_price, priced_size
 from .atelier import design_target
 from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_input_mods, supported
@@ -421,6 +422,9 @@ class _Wiring(object):
             return ntype in ("aupload", "vupload", "render3d")
         # An avatar can last as long as its voice instead, and a sound for a video as long as that.
         if not entries or kind not in ("audio", "video") or ntype == "lipsync":
+            return False
+        if ntype == "vedit" and _model_id == magixx.MODEL:
+            # Edits take the source length. An extension sends only the added seconds.
             return False
         row, step = entries[0], _as_step(source)
         sent, open_shots = _sent_settings(step, kind, row, self)
@@ -2706,6 +2710,12 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         lp = untracked(pg)
         dims0 = sp.get("parameters") if isinstance(sp.get("parameters"), dict) else None
         sent = video_settings(node, m, run.job_opts)[0]
+        if model_id == magixx.MODEL:
+            def length_at(port):
+                return length_of(wiring.before(node, port), wiring, _num)
+            _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys | magixx.MEDIA_KEYS)(
+                run.job_opts.get("mode") != "video-edit")
+            return magixx.price(pg, ntype, run, sent, length_at)
         free_form = _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys)
         mode = _first(run.job_opts.get("mode"), _dict(sp.get("defaults")).get("mode"), _dict(pp.get("mode")).get("default"), "auto")
         if (pg.get("duration_meter") == "requested_whole_seconds"
