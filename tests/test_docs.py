@@ -28,6 +28,7 @@ from nanoodle import Workflow, media_from_file
 from nanoodle import engine, graph, iodef, requirements
 from nanoodle.cli.args import build_parser
 from nanoodle.steps import text_field
+from tests._util import NOT_HERE_YET
 from tests.harness import MockNanoGPT, chat_response, image_response
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -242,12 +243,11 @@ class ReportTest(DocsTest):
 class StepTypesTest(DocsTest):
     def test_the_step_tables_are_those_of_nodes_json(self):
         shared = json.loads(read("conformance/nodes.json"))
-        later = {"circuit", "case", "program"}      # not in this executor yet
-        self.assertEqual(set(shared["nodes"]), set(graph.NODE_TYPES) | later)
-        self.assertFalse(later & set(graph.NODE_TYPES), "a step that is here now has to leave this list")
+        self.assertEqual(set(shared["nodes"]), set(graph.NODE_TYPES) | NOT_HERE_YET)
+        self.assertFalse(NOT_HERE_YET & set(graph.NODE_TYPES), "a step that is here now has to leave this list")
         self.assertEqual(shared["maxFrames"], graph.MAX_FRAMES)
         for kind, node in shared["nodes"].items():
-            if kind in later:
+            if kind in NOT_HERE_YET:
                 continue
             with self.subTest(kind=kind):
                 rule = graph.NODE_TYPES[kind]
