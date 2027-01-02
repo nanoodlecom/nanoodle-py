@@ -2945,7 +2945,9 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
                 _guess("the catalog says that the media the run sends may add to the price")
 
             def price_at(seconds):
-                return _quietly(lambda: at(plain, dict(quote, duration=seconds, inputVideoSeconds=seconds)))
+                # Comparing the requested length with a voice cannot add a clip to a measured input job.
+                source_seconds = quote["inputVideoSeconds"] if input_job else seconds
+                return _quietly(lambda: at(plain, dict(quote, duration=seconds, inputVideoSeconds=source_seconds)))
 
             n = js_number(quote["duration"])
             made = _listed_lengths(lp, pp.get("duration") if _truthy(pp.get("duration")) else pp.get("seconds"))

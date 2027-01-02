@@ -180,6 +180,20 @@ class VideoInputPricesTest(unittest.TestCase):
         self.assertIsNone(quote(row, {"video": 10}, dict(opts, provider="fal"))["usd"])
         self.assertIsNone(quote(row, {}, dict(opts, videoUrl="https://example.invalid/clip.mp4"))["usd"])
 
+    def test_checking_the_requested_avatar_length_does_not_add_a_source_clip(self):
+        row = pixverse()
+        for length in ("5", 5):
+            for voice, usd, basis in ((6, .48, "catalog"), (5, .40, "catalog"), (3, .40, "guess")):
+                fields = {"model": row["id"], "duration": length, "resolution": "720p", "prompt": "Sing"}
+                nodes = [{"id": "v", "type": "lipsync", "fields": fields},
+                         {"id": "sound", "type": "aupload", "fields": {"duration": voice}},
+                         {"id": "face", "type": "upload", "fields": {}}]
+                links = [{"from": {"node": source, "port": port}, "to": {"node": "v", "port": port}}
+                         for source, port in (("sound", "audio"), ("face", "image"))]
+                with self.subTest(length=length, voice=voice):
+                    item = estimate_graph_cost({"nodes": nodes, "links": links}, {"video": [row]}).items[0]
+                    self.priced(item, usd, basis)
+
     def test_extension_quotes_are_guesses_only_for_minimum_only_rows(self):
         for model_id, minimum, usd in (("minimax/h3-max/extend-video", 0.25, 0.4),
                                        ("minimax/h3-max-turbo/extend-video", 0.025, 0.2)):
