@@ -47,15 +47,16 @@ from collections.abc import Hashable, Mapping
 from copy import copy
 from typing import Any, Optional, Union
 
-from . import magixx
+from . import magixx, pixverse
 from .area_price import band_price, block_price, block_tariffs, held_size, megapixel_price, priced_size
 from .atelier import design_target
 from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .fields import is_blank, is_filled, json_text, round_half_up
-from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_VIDEO_PORT_RE, Graph, Link, Node, feeds_input
+from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_VIDEO_PORT_RE, Graph, Link, Node, feeds_input, is_input_port
 from .image_options import image_model_opts, option_cost, row_options
+from .inputs import wired_field
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
 from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views, settings_in_use
@@ -67,13 +68,13 @@ from .music_files import least_for_video, music_file_key
 from .parts_forecast import Length, known_text, length_of, parts_note, recording_parts, speech_plan
 from .picture_lists import takes_list
 from .picture_sets import MAX_PICTURES, Settled, pictures_asked, pictures_planned
-from .planned_settings import UNKNOWN, sure_text, with_known_settings
+from .planned_settings import UNKNOWN, planned_settings, sure_text, with_known_settings
 from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _probed, _quietly, _tier_entry,
                            _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
 from .prompt_caps import speaks_in_parts, utf8_speech_cap, utf16_len
 from .setting_ports import option_key
 from .speech_parts import speech_counter
-from .steps import port_number
+from .steps import port_number, text_field
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
 from .video_price import (FRAME_LIMIT_BILLING, OPENJUTSU_IMAGES, frame_limited_billing, guess_clip_length,
@@ -2316,6 +2317,29 @@ def _saved_video_media(value):
     return value is not None and value != [] and not (isinstance(value, str) and _NO_REFS_TEXT_RE.fullmatch(value))
 
 
+def _pixverse_for_quote(node, model, wiring):
+    """A known options object replaces the saved one before individual option wires select the provider."""
+    supplied = known_text(node, wiring, "modelOpts")
+    if supplied not in (None, UNKNOWN):
+        try:
+            ready = _as_step(node, modelOpts=wired_field(node, "modelOpts", supplied))
+            links = [wire for wire in wiring.wires(node) if option_key(wire.to_port)]
+            ready.fields, _ = planned_settings(ready, pixverse.MODEL, links,
+                                               lambda wire: known_text(node, wiring, wire.to_port), {"video": [model]})
+            node = ready
+        except NanoodleError:
+            pass  # As in with_known_settings, leave an unreadable wire to the run.
+    opts = _opts(node.fields)
+    if pixverse.uses_fal(pixverse.MODEL, opts):
+        prompt = known_text(node, wiring, "prompt")
+        if prompt is None:
+            prompt = text_field(node, "prompt")
+        # A quote may omit the prompt. An unknown writer replaces the stored text, whatever its length.
+        media = [wire.to_port for wire in wiring.wires(node) if is_input_port(node, wire.to_port)]
+        pixverse.check_fal(node.type, opts, media, None if prompt is UNKNOWN or is_blank(prompt) else prompt)
+    return node
+
+
 def _direct_video_mode(ntype, opts, ports):
     """PixVerse's direct route takes text or one starting frame, with no image or audio references."""
     def selected(value):
@@ -3392,6 +3416,11 @@ def _priced_node(node, model, wiring):
     if MODEL_KINDS.get(node.type) == "video":
         if incompatible_video_input(node.type, model):
             return None, []
+        if node.fields.get("model") == pixverse.MODEL:
+            try:
+                node = _pixverse_for_quote(node, model, wiring)
+            except NanoodleError:
+                return None, []
         node, model, open_shots = _video_job_of(node, model, wiring)
     if not takes_lora(node, model):
         node = Node(node.id, node.type, dict(node.fields, loras=[]))

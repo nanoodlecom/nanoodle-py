@@ -134,6 +134,42 @@ class VideoInputPricesTest(unittest.TestCase):
         del row["pricing"]["providers"]["fal"]["per_second"]["720p"]
         self.assertIsNone(quote(row, {}, fal)["usd"])
 
+    def test_pixverse_direct_estimates_use_the_actual_prompt_and_inputs(self):
+        row, fal, limit = pixverse(), {"provider": "fal"}, "🎥" * 512
+        self.priced(quote(row, {}, fal, prompt="  " + limit + "  "), 0.3552)
+        self.assertIsNone(quote(row, {}, fal, prompt=limit + "!")["usd"])
+        self.priced(quote(row, {}, {"provider": "auto"}, prompt="x" * 3000), 0.40)
+        self.assertIsNone(quote(row, {}, dict(fal, reference_images="[]"))["usd"])
+        self.assertIsNone(quote(row, {"image": None, "middle1": None}, fal)["usd"])
+        self.assertIsNone(quote(row, {"presenter_image": None}, fal)["usd"])
+
+    def test_pixverse_known_wires_replace_saved_values_before_the_quote(self):
+        row, long = pixverse(), "é" * 1024 + "!"
+        row["supported_parameters"]["parameters"]["provider"] = {"type": "string", "enum": ["auto", "fal"]}
+
+        def wired(wires, prompt="Move", provider="fal", strict=False):
+            nodes = [{"id": "v", "type": "tvideo", "fields": {"model": row["id"], "prompt": prompt,
+                      "modelOpts": {"provider": provider}, "duration": "5", "resolution": "720p"}}]
+            links = []
+            for port, value in wires.items():
+                nodes.append({"id": port, "type": "llm" if value is None else "text", "fields": {"text": value}})
+                links.append({"from": {"node": port, "port": "text"}, "to": {"node": "v", "port": port}})
+            return estimate_graph_cost({"nodes": nodes, "links": links}, {"video": [row]}, strict=strict).items[0]
+
+        self.assertIsNone(wired({"prompt": long})["usd"])
+        for replacement in ("Move", None):
+            self.priced(wired({"prompt": replacement}, prompt=long), 0.3552)
+        direct = {"modelOpts": '{"provider":"fal"}'}
+        self.priced(wired(direct, provider="auto"), 0.3552, "guess")
+        self.assertIsNone(wired(direct, provider="auto", prompt=long)["usd"])
+        self.assertIsNone(wired(direct, provider="auto", strict=True)["usd"])
+        for provider, other, usd in (("fal", "auto", 0.3552), ("auto", "fal", 0.40)):
+            choices = {"modelOpts": json.dumps({"provider": other}), "modelOpts.provider": provider}
+            self.priced(wired(choices, provider=other), usd, "guess")
+        self.priced(wired({"modelOpts": "{}"}), 0.40, "guess")
+        self.priced(wired({"modelOpts": "  "}), 0.40, "guess")
+        self.priced(wired({"modelOpts": None}), 0.3552, "guess")
+
     def test_pixverse_sums_reference_lengths_before_rounding_and_keeps_the_single_frame_route_separate(self):
         row = pixverse()
         opts = {"mode": "reference-to-video"}
