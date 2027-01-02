@@ -51,6 +51,7 @@ from .setting_ports import is_setting_port
 from .shared_inputs import static_competing_input_issues
 from .speech_parts import planned_speech, speech_input
 from .steps import as_dict, model_of, text_field, until
+from .trained_network import FROM_TRAINER, check_trained, trained_port
 from .transcript import QWEN_ASR
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
@@ -566,6 +567,18 @@ class _Planner(object):
         graph, wires, (ready, later) = self.graph, self.wires, self.settled[node.id]
         fills = self._fills(node)
         links = [link for link in wires.inbound(node.id) if link not in fills]
+        if node.type in ("game", "trainnet"):
+            trained = {}
+            for link in links:
+                if not trained_port(node.type, link.to_port) or not self._is_sure(link):
+                    continue
+                source = graph.node(link.from_node)
+                if source.type == "trainnet":
+                    trained[link.to_port] = FROM_TRAINER
+                elif source.type == "text" and self.text_of(link) is not UNKNOWN:
+                    # A data input keeps spaces, even from an optional Text step.
+                    trained[link.to_port] = text_field(source, "text")
+            check_trained(node.type, trained)
         sources = {link.to_port: link for link in links}
         svg, media = {}, {}
         for port, link in sources.items():
