@@ -454,7 +454,7 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
     model = model_of(node)
     entry, row = video_entry(catalog, model), catalog_item(catalog, "video", model)
     has_prompt = "prompt" in wired_fields or not is_blank(node.fields.get("prompt"))
-    if not {"modelOpts", "modelOpts.provider"} & wired_fields:
+    if "modelOpts.provider" not in wired_fields:
         opts = as_dict(node.fields.get("modelOpts"))
         if pixverse.uses_fal(model, opts):
             prompt = None if "prompt" in wired_fields else text_field(node, "prompt")

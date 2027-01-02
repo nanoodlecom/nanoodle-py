@@ -92,6 +92,34 @@ class PixverseTest(unittest.TestCase):
         self.assertNotIn("imageUrl", body)
         self.assertNotIn("image", body)
 
+    def test_empty_starts_are_omitted_and_unlisted_extra_ports_are_refused(self):
+        opts = {"image": "  ", "imageUrl": None, "imageDataUrl": [], "mode": "text-to-video"}
+        body = self.submit(opts=opts)
+        self.assertTrue(set(body).isdisjoint({"image", "imageUrl", "imageDataUrl"}))
+        self.refused(opts={"image": " ", "mode": "image-to-video"})
+        self.refused(wires={"presenter_audio": "https://files.example/voice.wav"}, row=None)
+        self.refused(kind="ivideo", wires={"image": IMAGE, "middle1": IMAGE}, row=None)
+
+    def test_provider_wire_wins_over_both_known_and_pending_options(self):
+        for pending in (False, True):
+            for provider, other in (("fal", "auto"), ("auto", "fal")):
+                wires = {"ref1": IMAGE, "modelOpts.provider": provider}
+                writers = {}
+                target = writers if pending else wires
+                target["modelOpts"] = json.dumps({"provider": other})
+                with self.subTest(provider=provider, pending=pending):
+                    if provider == "fal":
+                        self.refused(wires=wires, writers=writers, opts={"provider": other})
+                    else:
+                        body = self.submit(wires=wires, writers=writers, opts={"provider": other})
+                        self.assertEqual((body["provider"], body["reference_images"]), ("auto", [IMAGE]))
+        # Only the provider survives. A stale mode from the saved object cannot rule out a valid reply.
+        body = self.submit(opts={"mode": "reference-to-video", "images": [IMAGE]},
+                           wires={"modelOpts.provider": "fal"}, writers={"modelOpts": '{"provider":"auto"}'})
+        self.assertEqual(body["provider"], "fal")
+        self.assertNotIn("images", body)
+        self.assertNotIn("mode", body)
+
     def test_pending_provider_or_prompt_is_checked_after_the_writer_replies(self):
         for port, auto, fal in (("modelOpts.provider", "auto", "fal"),
                                 ("modelOpts", '{"provider":"auto"}', '{"provider":"fal"}')):

@@ -451,6 +451,14 @@ class _Planner(object):
             fields, known = planned_settings(planned, model, fills, self._setting_text, self.catalog)
         later = {port for port in self._pending(node) - brought.keys() - known
                  if brought_to(port, fills, self.text_of) is not None}
+        if MODEL_KINDS.get(node.type) == "video" and model == pixverse.MODEL:
+            # A writer replaces the saved options. The provider wire is applied after that JSON.
+            if "modelOpts" in later:
+                brought["modelOpts"] = {}
+            if ("modelOpts" in brought and "modelOpts.provider" in known
+                    and brought_to("modelOpts.provider", fills, self._setting_text) not in (UNKNOWN, None)):
+                provider = as_dict(fields.get("modelOpts")).get("provider")
+                brought["modelOpts"] = {**as_dict(brought["modelOpts"]), "provider": provider}
         # The list is asked for next, and then all this is checked again.
         return {**fields, **brought}, later | {"model"} if waits else later
 

@@ -1,7 +1,7 @@
 """PixVerse V7's explicit fal route accepts a narrower request than its automatic route."""
 
 from .errors import NanoodleError
-from .graph import REF_AUDIO_PORT_RE, REF_PORT_RE, REF_VIDEO_PORT_RE
+from .fields import is_blank
 from .unset import js_trim, well_formed
 
 MODEL = "pixverse-v7"
@@ -26,8 +26,7 @@ def uses_fal(model, opts):
 def fal_options(ntype, opts):
     """The step owns the model, trimmed prompt and any wired first frame."""
     omit = {"model", "prompt"}
-    if ntype == "ivideo":
-        omit.update(_START)
+    omit.update(key for key in _START if ntype == "ivideo" or is_blank(opts.get(key)) or opts.get(key) == [])
     sent = {key: value for key, value in opts.items() if key not in omit}
     sent["provider"] = "fal"
     for key in ("mode", "task"):
@@ -52,8 +51,8 @@ def check_fal(ntype, opts, wired, prompt):
     if (ntype not in ("tvideo", "ivideo") or sent.get("mode") not in (None, "auto", allowed)
             or sent.get("task") not in (None, "generate")
             or len(starts) > 1 or any(not isinstance(value, str) for value in starts)
-            or "endframe" in wired or any(present(key) for key in _REFERENCES)
-            or any(rx.fullmatch(port) for port in wired for rx in (REF_PORT_RE, REF_VIDEO_PORT_RE, REF_AUDIO_PORT_RE))):
+            or any(present(key) for key in _REFERENCES)
+            or any(ntype != "ivideo" or port != "image" for port in wired)):
         raise NanoodleError("PixVerse V7 on fal takes text or one starting image. Choose auto for references.",
                             code="unsupported-model-input")
     if prompt is None:
