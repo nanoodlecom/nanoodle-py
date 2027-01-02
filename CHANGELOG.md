@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.4 (2027-01-02)
+
+### Fixed
+- MAGIXX now sends the intended text, starting frame, references, edit or extension. Check the prompt, seed, media and sound options before a writer or another paid step runs.
+- Video steps stop before spending on inputs the model cannot take. Estimates leave these steps unpriced. PixVerse v7 uses the selected provider's rates and checks the media and UTF-8 prompt limit for fal.
+- Source-video estimates account for measured clip lengths, reference totals, per-job rounding, output tiers, language, subtitle presets and sample counts. A minimum or an example clip no longer stands in for an unknown processing price. A strict estimate omits uncertain quotes.
+
 ## 0.28.3 (2027-01-02)
 
 ### Changed
