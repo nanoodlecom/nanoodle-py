@@ -77,8 +77,8 @@ from .speech_parts import speech_counter
 from .steps import port_number, text_field
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
-from .video_price import (FRAME_LIMIT_BILLING, OPENJUTSU_IMAGES, frame_limited_billing, guess_clip_length,
-                          output_seconds_only, video_input_job, video_job_usd,
+from .video_price import (FRAME_LIMIT_BILLING, LTX_SOURCES, OPENJUTSU_IMAGES, frame_limited_billing, guess_clip_length,
+                          ltx_second_rate, output_seconds_only, video_input_job, video_job_usd,
                           video_listed_usd, video_ref_fee_usd, video_source_job, video_source_usd)
 from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
                               video_sent_keys, with_shot_secs)
@@ -684,6 +684,8 @@ def _input_video_second_rate(pricing, fields, ctx):
     p = pricing or {}
     f = fields or {}
     c = ctx or {}
+    if f.get("sourceJob") in LTX_SOURCES:
+        return ltx_second_rate(p, f, _dict(c.get("sp")))
     pp = _dict(c.get("params"))
     # Some prices go by the size of the clip. It shows only when the run measures it, so 1080p is counted, whatever size is
     # set.
@@ -2648,6 +2650,12 @@ def _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys):
         handled.add("target_resolution")
     if _ntype(node) == "vedit" and f.get("model") == "openjutsu":
         handled.update(OPENJUTSU_IMAGES)
+    # LTX bills the verified video duration and size, with no charge per still.
+    if _ntype(node) == "vedit":
+        if f.get("model") == "lightricks/ltx-2.5/shot-edit":
+            handled.add("keyframes")
+        if f.get("model") == "lightricks/ltx-2.5/upscale" and run.job_opts.get("mode") == "layout-to-render":
+            handled.update(("keyframes", "reference_image_url"))
     if lp.get("duration_basis") == "max_source_output" and lp.get("reference_photos_free") is True:
         handled.update(("reference_image_urls", "reference_images", "referenceImages"))
     lora_rates = [x for x in lp if re.search("lora", str(x), re.I | re.ASCII)]
@@ -2847,7 +2855,8 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         elif source_job:
             if source_job == "with_video_reference" and not _single_reference_clip(node, wiring, run.job_opts):
                 return None
-            video_info = {"size": _fields(source)} if source_job == "veed/subtitles" else None
+            needs_size = source_job == "veed/subtitles" or source_job in LTX_SOURCES
+            video_info = {"size": _fields(source)} if needs_size else None
             seconds, certain = length_of(wiring.before(node, "video"), wiring, _num, video_info=video_info)
             if not _gt(seconds, 0) or not math.isfinite(seconds):
                 return None

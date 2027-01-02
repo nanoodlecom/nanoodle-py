@@ -104,6 +104,51 @@ class EstimateSettingsTest(unittest.TestCase):
         for options in ({"images": [image, {}]}, {"images": [image], "imageUrl": image}, {"images": [image] * 5}):
             self.unpriced(self.edit(row, strict=False, modelOpts=options))
 
+    def test_ltx_uses_the_selected_modes_own_timing_and_size(self):
+        terms = {"unit": "input_video_second"}
+        output = {"1080p": 0.08}
+        modes = {
+            "upscale": dict(terms, per_second_by_output_resolution=output),
+            "reframe": dict(terms, maximum_seconds=60, per_second_by_output_resolution={"1080p": 0.2}),
+            "hdr": dict(terms, per_second_by_input_pixel_count={"up_to_2073600": 0.2, "up_to_3686400": 0.4, "up_to_8294400": 0.8}),
+            "alpha-gen": dict(terms, per_second_by_input_short_side={"up_to_1080": 0.1, "up_to_1440": 0.25, "up_to_2160": 1}),
+            "compositing": dict(terms, minimum_billable_seconds=1, maximum_seconds=20, per_second_by_input_short_side={
+                "up_to_720": 0.2, "up_to_1080": 0.4, "up_to_1440": 0.8, "up_to_2176": 1.6}),
+            "layout-to-render": {"unit": "output_video_second", "minimum_billable_seconds": 1,
+                                 "per_second_by_output_short_side": {"up_to_720": 0.15, "up_to_1080": 0.2, "up_to_1920": 0.3}},
+        }
+        params = {"mode": _select("upscale", *modes), "resolution": _select("1080p", "1080p"), "reference_image_url": {}}
+        row = {"id": "lightricks/ltx-2.5/upscale", "pricing": dict(terms, modes=modes, per_second_by_output_resolution=output),
+               "supported_parameters": {"parameters": params}}
+        shot = {"id": "lightricks/ltx-2.5/shot-edit", "supported_parameters": {"parameters": {"keyframes": {"type": "array"}}},
+                "pricing": dict(terms, minimum_billable_seconds=1, per_second_by_input_short_side={"up_to_720": 0.12, "up_to_1080": 0.17})}
+
+        def quote(mode, width=None, height=None, seconds=3.1, strict=False):
+            model = shot if mode == "shot-edit" else row
+            still = {"time": 0, "image_url": "https://example.invalid/look.png"}
+            options = {"keyframes": [still]} if model is shot else {"mode": mode}
+            fields = {"duration": 999, "resolution": "1080p", "modelOpts": options}
+            source = ("vupload", {"duration": seconds, "width": width, "height": height})
+            return line(("vedit", fields), "video", model, strict, source, "video")
+
+        for mode, usd in (("upscale", 0.248), ("reframe", 0.62), ("hdr", 1.24), ("alpha-gen", 0.775), ("compositing", 3.2)):
+            item = quote(mode, 1440, 2560)
+            self.near(item, usd, mode)
+            self.assertEqual(item["basis"], "catalog")
+        self.near(quote("compositing", 4096, 720), 0.8)
+        shot_item = quote("shot-edit", 720, 1280)
+        self.near(shot_item, 0.48)
+        self.assertEqual(shot_item["basis"], "catalog")
+        for mode, usd in (("shot-edit", 0.68), ("layout-to-render", 1.2), ("compositing", 6.4)):
+            w = 1280 if mode == "layout-to-render" else None
+            item = quote(mode, w, 720)
+            self.near(item, usd)
+            self.assertEqual(item["basis"], "guess")
+            self.unpriced(quote(mode, w, 720, strict=True))
+        for invalid in (quote("bad"), quote("reframe", seconds=60.01), quote("compositing", seconds=20.01),
+                        quote("hdr", 3841, 2160), quote("shot-edit", 1921, 720), quote("alpha-gen", seconds=None)):
+            self.unpriced(invalid)
+
     def test_a_frame_rate_that_doubles_the_rate_doubles_the_price(self):
         for fields, usd in (({"fps": "60"}, 0.20), ({"fps": 60}, 0.20), ({"fps": "30"}, 0.10), ({}, 0.10),
                             ({"fps": "50"}, 0.10),                                      # not offered, so 24 goes out

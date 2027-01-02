@@ -222,7 +222,7 @@ def _video_input_usd(p, fields, tier, dur):
 
 def video_source_job(p, opts, model=None):
     """Recognize contracts that say exactly how a Video edit bills its source and any new seconds."""
-    if isinstance(model, str) and (model in _CLIP_PRICING or model in _TOPAZ_VIDEO_JOBS):
+    if isinstance(model, str) and (model in _CLIP_PRICING or model in _TOPAZ_VIDEO_JOBS or model in LTX_SOURCES):
         return model
     clip = _clip_source_job(p)
     if clip:
@@ -343,6 +343,50 @@ def _clip_source_usd(p, f, seconds, tier):
             or seconds < low or not low <= output <= high):
         return None
     return rate * min(seconds, output)
+
+
+LTX_SOURCES = ("lightricks/ltx-2.5/upscale", "lightricks/ltx-2.5/shot-edit")
+_LTX_BANDS = {
+    "shot-edit": (720, 1080), "layout-to-render": (720, 1080, 1920),
+    "hdr": (2073600, 3686400, 8294400), "alpha-gen": (1080, 1440, 2160),
+    "compositing": (720, 1080, 1440, 2176),
+}
+
+
+def ltx_second_rate(p, f, sp):
+    """Compositing's pixel-area table limits frames. Only the short side sets the price."""
+    shot = f.get("sourceJob") == "lightricks/ltx-2.5/shot-edit"
+    default = _dict(_dict(sp.get("parameters")).get("mode")).get("default")
+    mode = "shot-edit" if shot else _first(_dict(f.get("modelOpts")).get("mode"), _dict(sp.get("defaults")).get("mode"), default)
+    # A missing mode leaves the outer table behind. Its default upscale
+    # price cannot cover that job.
+    if p.get("modes") is not None or not isinstance(mode, str):
+        return None
+    if mode in ("upscale", "reframe"):
+        res = f.get("resolution")
+        table = _dict(p.get("per_second_by_output_resolution"))
+        return _positive(table.get(res)) if isinstance(res, str) else None
+    bands = _LTX_BANDS.get(mode)
+    if not bands or (mode == "shot-edit" and not shot):
+        return None
+    output, pixels = mode == "layout-to-render", mode == "hdr"
+    key = ("per_second_by_output_short_side" if output else
+           "per_second_by_input_pixel_count" if pixels else "per_second_by_input_short_side")
+    table = _dict(p.get(key))
+    size = _dict(f.get("inputVideoSize"))
+    w, h = _positive(size.get("width")), _positive(size.get("height"))
+    if output or not (w and h and w.is_integer() and h.is_integer()):
+        rates = [_positive(table.get(f"up_to_{n}")) for n in bands]
+        if not all(rates):
+            return None
+        kind = "rendered" if output else "source"
+        _guess(f"the {kind} video size is unknown, so the highest rate for this mode is used")
+        return max(rates)
+    if shot and max(w, h) > 1920:
+        return None
+    amount = w * h if pixels else min(w, h)
+    bound = next((n for n in bands if amount <= n), None)
+    return _positive(table.get(f"up_to_{bound}")) if bound else None
 
 
 def _whole_seconds(n, low, high):
