@@ -8,7 +8,7 @@ and again by the engine about the values that actually arrived.
 import re
 from functools import partial
 
-from . import pixverse
+from . import magixx, pixverse
 from .atelier import check_design_settings
 from .audio_nodes import check_instructions, extra_json, remix_track
 from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, image_limit, model3d_input_mods, no_entry,
@@ -479,6 +479,8 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
             pixverse.check_fal(node.type, opts, in_order, prompt)
     if "modelOpts" in wired_fields:
         # A step will write the entire job, but cannot supply a missing port or change the model.
+        if model == magixx.MODEL and not row:
+            raise no_entry("video", (catalog or {}).get("video"), model)
         options = as_dict(node.fields.get("modelOpts"))
         if node.type == "lipsync" and has_voice_pair(entry) and VOICE_SELECTORS[entry.id] in options:
             # A known selector wire still wins over the pending object. It may rule out a right voice.

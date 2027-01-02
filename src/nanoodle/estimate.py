@@ -50,7 +50,7 @@ from typing import Any, Optional, Union
 from . import magixx, pixverse
 from .area_price import band_price, block_price, block_tariffs, held_size, megapixel_price, priced_size
 from .atelier import design_target
-from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_input_mods, supported
+from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, current_video_rows, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .fields import is_blank, is_filled, json_text, round_half_up
@@ -3643,7 +3643,8 @@ def _entries_by_kind(catalogs):
     for kind in ("chat", "decision", "image", "video", "audio", "model3d"):
         bucket = (catalogs or {}).get(kind)
         mapping = {}
-        for m in bucket if isinstance(bucket, list) else []:
+        rows = bucket if isinstance(bucket, list) else []
+        for m in current_video_rows(rows) if kind == "video" else rows:
             if isinstance(m, dict) and m.get("id") is not None:
                 mapping.setdefault(str(m["id"]), []).append(m)
         by_kind[kind] = mapping

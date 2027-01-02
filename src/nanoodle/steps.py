@@ -8,6 +8,7 @@ from .errors import NanoodleError
 from .fields import text_of
 from .graph import KEYFRAME_PORT_RE, SOUND_PORT_RE
 from .media import as_url
+from .models import current_model
 from .unset import js_trim
 
 
@@ -30,7 +31,7 @@ def text_field(node, field, default=""):
 
 def model_of(node):
     """The step's model id. check_step has made sure that there is one."""
-    return js_trim(text_field(node, "model"))
+    return current_model(node.type, text_field(node, "model"))
 
 
 def prompt_of(node, missing):

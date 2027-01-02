@@ -39,6 +39,7 @@ from typing import Any, Optional
 from . import magixx
 from .catalog import catalog_item, supported
 from .fields import number_of
+from .models import LEGACY_MAGIXX, current_model
 from .unset import js_string, js_trim
 
 # Character caps by model id. Mirrors nanoodle-js PROMPT_CAPS verbatim.
@@ -152,6 +153,12 @@ def _magixx_limit(catalog):
     return None, False
 
 
+def _uses_magixx(node, fields):
+    model = fields.get("model")
+    return (CAP_KIND.get(_node_type(node)) == "video" and isinstance(model, str)
+            and current_model(_node_type(node), model) == magixx.MODEL)
+
+
 def prompt_cap(node: Any, catalog: Optional[Mapping[str, list]] = None, learned: Optional[Mapping[str, int]] = None,
                fields: Optional[Mapping[str, Any]] = None) -> Optional[int]:
     """The prompt cap in the model's units, or None when the model has none / we know none.
@@ -165,11 +172,13 @@ def prompt_cap(node: Any, catalog: Optional[Mapping[str, list]] = None, learned:
     model_id = src.get("model")
     if not kind or not model_id or kind == "chat":
         return None
+    if _uses_magixx(node, src):
+        learned = learned or {}
+        return (learned.get("video:" + magixx.MODEL) or learned.get("video:" + LEGACY_MAGIXX)
+                or _magixx_limit(catalog)[0])
     hit = (learned or {}).get("%s:%s" % (kind, model_id))
     if hit:
         return hit
-    if kind == "video" and model_id == magixx.MODEL:
-        return _magixx_limit(catalog)[0]
     if kind == "audio":
         row = catalog_item(catalog, kind, model_id)
         cap = number_of((supported(row) or {}).get("max_chars"))
@@ -289,7 +298,7 @@ def with_fitted_prompt(node, fields, catalog=None, learned=None):
     was = utf16_len(p)
     if was <= cap:
         return fields, None
-    if fields.get("model") == magixx.MODEL and _magixx_limit(catalog)[1]:
+    if _uses_magixx(node, fields) and _magixx_limit(catalog)[1]:
         p = js_trim(p)
         if utf16_len(p) <= cap:
             return fields, None
@@ -345,6 +354,8 @@ def learn_prompt_cap(learned, node, msg):
     model_id = _node_fields(node).get("model")
     if not cap or not kind or not model_id or kind == "chat":
         return False
+    if _uses_magixx(node, _node_fields(node)):
+        model_id = magixx.MODEL
     key = "%s:%s" % (kind, model_id)
     if learned.get(key) == cap:
         return False

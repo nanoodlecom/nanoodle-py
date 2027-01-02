@@ -9,7 +9,7 @@ import re
 
 from .errors import NanoodleError
 from .fields import number_of
-from .models import NO_PROMPT_MODELS
+from .models import LEGACY_MAGIXX, MAGIXX, NO_PROMPT_MODELS
 from .unset import js_string, js_trim, js_truthy
 
 # Step type -> the catalog list with its models. These are also the steps that NanoGPT bills: a type that is
@@ -26,12 +26,25 @@ MODEL_KINDS = {
 }
 
 
+def current_video_rows(items):
+    """Keep every current row in order. Use older MAGIXX metadata only if no current row exists."""
+    current = any(isinstance(row, dict) and row.get("id") == MAGIXX for row in items)
+    for row in items:
+        if isinstance(row, dict) and row.get("id") == LEGACY_MAGIXX:
+            if not current:
+                yield {**row, "id": MAGIXX}
+        else:
+            yield row
+
+
 def catalog_item(catalog, kind, model_id):
-    """The first row for a model, or None. Rows are the provider's raw objects."""
+    """The first row for a model, or None. Read aliases without changing the caller's catalog."""
     items = catalog.get(kind) if isinstance(catalog, dict) else None
     if not isinstance(items, list):
         return None
     wanted = js_trim(model_id) if isinstance(model_id, str) else model_id
+    if kind == "video" and wanted in (LEGACY_MAGIXX, MAGIXX):
+        wanted, items = MAGIXX, current_video_rows(items)
     return next((it for it in items if isinstance(it, dict) and it.get("id") == wanted), None)
 
 

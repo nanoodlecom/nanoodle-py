@@ -2,15 +2,19 @@
 
 import json
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 from nanoodle import NanoodleError, Workflow, estimate_graph_cost, prompt_cap
+from nanoodle.catalog import catalog_item
 from nanoodle.media import make_data_url
-from nanoodle.prompt_caps import with_fitted_prompt
+from nanoodle.models import current_model
+from nanoodle.prompt_caps import learn_prompt_cap, with_fitted_prompt
 from nanoodle.transport import HttpResponse
 from tests import fixture
 
-MODEL = "wavespeed-ai/magixx"
+MODEL = "magixx"
+LEGACY = "wavespeed-ai/magixx"
 RATES = {"360p": 0.03, "480p": 0.04, "540p": 0.05, "720p": 0.07, "1080p": 0.08, "2k": 0.11, "4k": 0.15}
 PRICE = {"unit": "USD/billed_second", "default_duration": 5, "minimum_duration": 4, "maximum_duration": 30,
          "default_resolution": "720p", "per_second_by_resolution": RATES,
@@ -61,22 +65,124 @@ def quote(data, strict=False, catalog=CATALOG):
 
 
 class MagixxTest(unittest.TestCase):
-    def submit(self, data):
+    def submit(self, data, catalog=CATALOG, *, listed=None, settings=None, writer_model=None):
         self.sent = []
+        self.calls = []
 
         def http(method, url, body=None, **kwargs):
+            if method == "POST" and url.endswith("/api/v1/chat/completions"):
+                self.calls.append("writer")
+                self.assertIsNotNone(writer_model)
+                reply = {"choices": [{"message": {"content": writer_model}}]}
+                return HttpResponse(200, {"content-type": "application/json", "x-cost": "0.33"},
+                                    json.dumps(reply).encode())
             if method == "POST":
-                self.assertTrue(url.endswith("/api/generate-video"))
+                self.calls.append("video")
                 self.sent.append(json.loads(body))
+                self.assertTrue(url.endswith("/api/generate-video"))
                 return HttpResponse(200, {"content-type": "application/json", "x-cost": "1.23"}, b'{"runId":"r"}')
+            if url.endswith("/api/v1/video-models"):
+                self.calls.append("catalog")
+                return HttpResponse(200, {"content-type": "application/json"}, json.dumps({"data": listed}).encode())
             self.assertTrue(url.endswith("/api/video/status?requestId=r"))
             return HttpResponse(200, {"content-type": "application/json"},
                                 b'{"status":"COMPLETED","output":{"url":"https://files.example/done.mp4"}}')
-        result = Workflow.from_dict(data, api_key="test-key", base_url="https://api.example", http=http,
-                                    catalog=CATALOG, poll_intervals={"video": 0.001}).run()
-        self.assertEqual(result.cost_usd, 1.23)
+        self.workflow = Workflow.from_dict(data, api_key="test-key", base_url="https://api.example", http=http,
+                                           catalog=catalog, poll_intervals={"video": 0.001})
+        result = self.workflow.run(settings=settings)
+        self.assertAlmostEqual(result.cost_usd, 1.23 if writer_model is None else 1.56)
         self.assertEqual(len(self.sent), 1)
         return self.sent[0]
+
+    def test_either_name_uses_current_requests_without_rewriting_the_graph_or_catalog(self):
+        for saved in (MODEL, LEGACY):
+            for listed in (MODEL, LEGACY):
+                with self.subTest(saved=saved, listed=listed):
+                    catalog = {"video": [dict(ROW, id=listed)]}
+                    data = graph("ivideo", {"image": None, "ref1": None}, {"seed": "42", "generate_audio": "on"},
+                                 model=saved)
+                    before = deepcopy((data, catalog))
+                    body = self.submit(data, catalog)
+                    self.assertEqual(self.calls, ["video"])
+                    self.assertEqual((body["model"], body["mode"]), (MODEL, "reference-to-video"))
+                    self.assertEqual(body["reference_images"], ["https://files.example/ref1"])
+                    self.assertIs(body["generate_audio"], True)
+                    self.assertEqual(body["seed"], 42)
+                    price = quote(data, catalog=catalog)
+                    self.assertEqual((price["model"], price["basis"]), (MODEL, "catalog"))
+                    self.assertAlmostEqual(price["usd"], 0.38)
+                    self.assertEqual(self.workflow.graph.node("job").fields["model"], saved)
+                    self.assertEqual((data, catalog), before)
+                    edit = graph("vedit", {"video": 6}, {"task": "extend"}, model=saved, duration="7")
+                    body = self.submit(edit, None, listed=catalog["video"])
+                    self.assertEqual(self.calls, ["catalog", "video"])
+                    self.assertEqual((body["model"], body["mode"], body["duration"]), (MODEL, "video-extend", "7"))
+
+    def test_a_missing_listing_stops_before_an_options_writer(self):
+        for saved in (MODEL, LEGACY):
+            data = graph(model=saved)
+            data["nodes"].insert(0, {"id": "writer", "type": "llm", "fields": {"model": "c", "prompt": "Settings"}})
+            data["links"].append({"from": {"node": "writer", "port": "text"},
+                                  "to": {"node": "job", "port": "modelOpts"}})
+            with self.assertRaisesRegex(NanoodleError, "“magixx”") as caught:
+                self.submit(data, None, listed=[{"id": "other/magixx"}])
+            self.assertEqual(caught.exception.code, "unsupported-model-input")
+            self.assertEqual(self.calls, ["catalog"])
+            with self.assertRaises(NanoodleError) as caught:
+                self.submit(graph(model=saved, opts={"seed": "2.5"}))
+            self.assertEqual(caught.exception.code, "invalid-setting")
+            self.assertEqual(self.calls, [])
+
+    def test_a_writer_can_choose_the_model_after_a_single_public_lookup(self):
+        for kind, wires in (("tvideo", {}), ("ivideo", {"image": None}), ("vedit", {"video": 6})):
+            data = graph(kind, wires, model="other")
+            data["nodes"].insert(0, {"id": "writer", "type": "llm", "fields": {"model": "c", "prompt": "Model"}})
+            data["links"].append({"from": {"node": "writer", "port": "text"},
+                                  "to": {"node": "job", "port": "model"}})
+            for chosen in (MODEL, LEGACY, "other/magixx"):
+                with self.subTest(kind=kind, chosen=chosen):
+                    expected = MODEL if chosen == LEGACY else chosen
+                    body = self.submit(data, None, listed=[ROW], writer_model=chosen)
+                    self.assertEqual(self.calls, ["catalog", "writer", "video"])
+                    self.assertEqual(body["model"], expected)
+                    self.assertEqual(self.submit(data, writer_model=chosen)["model"], expected)
+                    self.assertEqual(self.calls, ["writer", "video"])
+            self.submit(graph(kind, wires, model="other"), None)
+            self.assertEqual(self.calls, ["video"])
+
+    def test_current_terms_take_priority_without_masking_actual_duplicates(self):
+        old = dict(ROW, id=LEGACY, pricing=dict(PRICE, per_second_by_resolution={**RATES, "720p": 0.9}),
+                   supported_parameters=dict(ROW["supported_parameters"], max_prompt_characters=10))
+        for saved in (MODEL, LEGACY):
+            data = graph(model=saved, prompt="p" * 12)
+            self.assertAlmostEqual(quote(data, True, {"video": [old]})["usd"], 4.5)
+            for rows in ([ROW, old], [old, ROW]):
+                catalog = {"video": rows}
+                self.assertEqual(self.submit(data, catalog)["prompt"], "p" * 12)
+                price = quote(data, True, catalog)
+                self.assertEqual(price["basis"], "catalog")
+                self.assertAlmostEqual(price["usd"], 0.35)
+            duplicate = quote(data, catalog={"video": [ROW, dict(old, id=MODEL)]})
+            self.assertEqual(duplicate["basis"], "guess")
+            self.assertAlmostEqual(duplicate["usd"], 4.5)
+
+    def test_model_wires_and_overrides_preserve_options_for_the_same_model(self):
+        for saved, wired in ((MODEL, LEGACY), (LEGACY, MODEL)):
+            data = graph(model=saved, opts={"referenceImages": ["https://files.example/one"]})
+            data["nodes"].append({"id": "choice", "type": "text", "fields": {"text": wired}})
+            data["links"].append({"from": {"node": "choice", "port": "text"}, "to": {"node": "job", "port": "model"}})
+            body = self.submit(data)
+            self.assertEqual(body["model"], MODEL)
+            self.assertEqual(body["reference_images"], ["https://files.example/one"])
+            self.assertAlmostEqual(quote(data)["usd"], 0.365)
+            self.assertEqual(self.submit(graph(model="other"), settings={"job.model": wired})["model"], MODEL)
+
+    def test_alias_is_exact_and_only_for_video(self):
+        for name in ("other/magixx", "wavespeed-ai/magixx-v2", "MAGIXX"):
+            self.assertEqual(current_model("tvideo", name), name)
+            self.assertIsNone(catalog_item(CATALOG, "video", name))
+        self.assertEqual(current_model("llm", LEGACY), LEGACY)
+        self.assertIsNone(catalog_item({"chat": [ROW]}, "chat", LEGACY))
 
     def test_first_last_and_sound_are_free_unless_the_first_picture_is_a_reference(self):
         data = graph("ivideo", {"image": None, "endframe": None}, {"generateAudio": "oFF", "seed": "42"})
@@ -96,6 +202,10 @@ class MagixxTest(unittest.TestCase):
         self.assertIsNone(prompt_cap(node))
         self.assertEqual(prompt_cap(node, CATALOG), 15000)
         self.assertEqual(prompt_cap(node, CATALOG, {"video:" + MODEL: 32}), 32)
+        self.assertEqual(prompt_cap(node, CATALOG, {"video:" + LEGACY: 32}), 32)
+        learned = {}
+        self.assertTrue(learn_prompt_cap(learned, graph(model=LEGACY)["nodes"][0], "at most 32 characters"))
+        self.assertEqual(learned, {"video:" + MODEL: 32})
         fitted, note = with_fitted_prompt(node, fields, CATALOG)
         self.assertIs(fitted, fields)
         self.assertIsNone(note)

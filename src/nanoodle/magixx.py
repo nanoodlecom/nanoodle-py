@@ -7,11 +7,11 @@ from .errors import NanoodleError
 from .fields import is_blank, safe_json, yes_no
 from .graph import REF_AUDIO_PORT_RE, REF_PORT_RE, REF_VIDEO_PORT_RE
 from .media import as_url, holds_file
+from .models import MAGIXX as MODEL
 from .price_tables import _dict, _first, _guess, _num
 from .sound_length import held_seconds
 from .web_address import is_local_link, web_address
 
-MODEL = "wavespeed-ai/magixx"
 _REFS = (
     (REF_PORT_RE, "reference_images", "referenceImages", "images"),
     (REF_VIDEO_PORT_RE, "reference_videos", "referenceVideos", "videos"),
