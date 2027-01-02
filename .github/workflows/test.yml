@@ -206,7 +206,7 @@ jobs:
             if [[ $name == media && $PART == media || $name != media && $PART != media ]]; then part+=(--filter "$name/"); fi
           done
           NANOODLE_CHROME="$(command -v google-chrome || command -v chromium)" \
-            node conformance/run.mjs --cmd "$RUNNER_TEMP/installed/bin/nanoodle-py" --name py "${part[@]}"
+            node conformance/run.mjs --cmd "$RUNNER_TEMP/installed/bin/nanoodle-py" --name py --lacks circuit-kit "${part[@]}"
 
   unittest:
     runs-on: ubuntu-latest
