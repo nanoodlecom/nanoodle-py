@@ -70,6 +70,40 @@ class EstimateSettingsTest(unittest.TestCase):
     def edit(self, row, strict=True, wired=None, **fields):
         return line(("vedit", fields), "video", row, strict, ("vupload", {"duration": 5}), "video", wired)
 
+    def test_source_edit_uses_only_the_selected_tier_and_requires_a_clip(self):
+        row = {"id": "pruna-ai/p-video/edit",
+               "supported_parameters": {"parameters": {"draft": {"type": "boolean", "default": False}}},
+               "pricing": {"minimum_billable_duration": 1, "maximum_billable_duration": 15,
+                           "draft_per_second": 0.025, "full_per_second": 0.045}}
+        self.near(self.edit(row, duration=3), 0.225)
+        self.near(self.edit(row, strict=False, duration=3, modelOpts={"draft": True}), 0.125)
+        self.unpriced(line(("vedit", {"duration": 3}), "video", row, strict=False))
+        del row["pricing"]["draft_per_second"]
+        self.unpriced(self.edit(row, strict=False, duration=3, modelOpts={"draft": True}))
+        self.near(self.edit(row, duration=3), 0.225)
+
+    def test_flux_video_upscale_prices_the_highest_tier_in_its_mode_as_a_guess(self):
+        rates = {"precise": {"1080p": 0.084, "2k": 0.15, "4k": 0.33},
+                 "creative": {"1080p": 0.12, "2k": 0.21, "4k": 0.474}}
+        row = {"id": "black-forest-labs/flux-3/video-upscale",
+               "supported_parameters": {"parameters": {"creativity": _select("1", "0", "1")}},
+               "pricing": {"minimum_billable_duration": 1, "maximum_billable_duration": 20,
+                           "per_second_by_mode_and_resolution": rates}}
+        self.unpriced(self.edit(row))
+        self.near(self.edit(row, strict=False, resolution="1080p", duration=3), 2.37)
+        self.near(self.edit(row, strict=False, modelOpts={"creativity": "0"}), 1.65)
+        del rates["creative"]["4k"]
+        self.unpriced(self.edit(row, strict=False))
+
+    def test_openjutsu_cannot_count_an_ambiguous_or_malformed_image_list(self):
+        row = {"id": "openjutsu", "supported_parameters": {"parameters": {"images": {"type": "array"}}},
+               "pricing": {"minimum_billable_duration": 3, "maximum_billable_duration": 15, "per_image": 0.01,
+                           "default_resolution": "768p", "per_second_by_resolution": {"768p": 0.1},
+                           "character_images": {"min": 1, "max": 4}}}
+        image = "https://example.invalid/face.png"
+        for options in ({"images": [image, {}]}, {"images": [image], "imageUrl": image}, {"images": [image] * 5}):
+            self.unpriced(self.edit(row, strict=False, modelOpts=options))
+
     def test_a_frame_rate_that_doubles_the_rate_doubles_the_price(self):
         # This catalog bills the length of the source, which only the provider measures: always a guess.
         for fields, usd in (({"fps": "60"}, 0.20), ({"fps": 60}, 0.20), ({"fps": "30"}, 0.10), ({}, 0.10),

@@ -30,8 +30,10 @@ def _text(value):
     return js_string(value) if _truthy(value) else ""
 
 
-def video_source_job(p, opts):
+def video_source_job(p, opts, model=None):
     """Recognize contracts that say exactly how a Video edit bills its source and any new seconds."""
+    if isinstance(model, str) and model in _CLIP_PRICING:
+        return model
     billing = p.get("billing")
     if billing == ("source rate x source-video seconds (rounded up, billed for at least 2 s) + output rate x output seconds,"
                    " never below the minimum rate x (source + output seconds)"):
@@ -88,6 +90,85 @@ def _positive(value):
 
 def _whole_seconds(n, low, high):
     return float(n).is_integer() and low is not None and high is not None and low <= n <= high
+
+
+# These edits have no output duration setting. Other models with similarly
+# named rates charge for generated seconds, so opt in by model.
+_CLIP_PRICING = {
+    "grok-imagine-video-edit": "multiplier", "pruna-ai/p-video/edit": "draft",
+    "video-music-remover": "flat", "seedvr2-video-upscaler": "resolution",
+    "pruna-ai/p-video/animate": "resolution", "pixverse/motion-control/mimic": "motion",
+    "openjutsu": "images", "black-forest-labs/flux-3/video-upscale": "upscale",
+}
+
+
+OPENJUTSU_IMAGES = ("image", "imageUrl", "image_url", "imageDataUrl", "images")
+
+
+def _openjutsu_count(opts):
+    """The single-image aliases and the list supply the same input."""
+    keys = [key for key in OPENJUTSU_IMAGES if opts.get(key) not in (None, "", [])]
+    if not keys:
+        return 0
+    if len(keys) != 1:
+        return None
+    pictures = opts[keys[0]] if keys[0] == "images" else [opts[keys[0]]]
+    if not isinstance(pictures, list) or not all(isinstance(s, str) and s.strip() for s in pictures):
+        return None
+    return len(pictures)
+
+
+def _clip_usd(rule, p, fields, seconds, tier, sp):
+    low = _positive(p.get("minimum_billable_duration"))
+    high = _positive(p.get("maximum_billable_duration"))
+    if not low or not high or high < low:
+        return None
+    if (rule == "motion" and seconds < low) or (seconds > high and rule in ("motion", "upscale", "draft")):
+        return None
+    opts = _dict(fields.get("modelOpts"))
+
+    def setting(key):
+        param = _dict(_dict(_dict(sp).get("parameters")).get(key))
+        return _first(opts.get(key), param.get("default"), _dict(_dict(sp).get("defaults")).get(key))
+
+    extra = 0
+    if rule == "multiplier":
+        base, factor = _positive(p.get("base_price_per_second")), tier(p.get("resolution_multipliers"))
+        if not base or not factor:
+            return None
+        rate = base * factor
+    elif rule == "draft":
+        draft = _first(setting("draft"), False)
+        if not isinstance(draft, bool) and draft not in ("true", "false"):
+            return None
+        reduced, full = p.get("draft_per_second"), p.get("full_per_second")
+        rate = _positive(reduced if draft is True or draft == "true" else full)
+    elif rule == "flat":
+        rate = _positive(p.get("per_second"))
+    elif rule == "upscale":
+        mode = setting("creativity")
+        if isinstance(mode, bool) or mode not in (0, 1, "0", "1"):
+            return None
+        key = "creative" if mode in (1, "1") else "precise"
+        table = _dict(_dict(p.get("per_second_by_mode_and_resolution")).get(key))
+        # The provider picks a tier from the scaled clip. A resolution saved
+        # from another model is never sent to this one.
+        rates = [_positive(table.get(t)) for t in ("1080p", "2k", "4k")]
+        if not all(rates):
+            return None
+        _guess("the upscaled output size is unknown, so the highest rate for this mode is used")
+        rate = max(rates)
+    else:
+        rate = tier(p.get("per_second_by_resolution"))
+        if rule == "images":
+            fee = _positive(p.get("per_image"))
+            count = 1 if fields.get("sourceImage") else _openjutsu_count(opts)
+            limits = p.get("object_images" if opts.get("swap_type") == "object" else "character_images")
+            limit = _num(_dict(limits).get("max"))
+            if not fee or count is None or (limit is not None and count > limit):
+                return None
+            extra = count * fee
+    return rate * max(low, min(high, math.ceil(seconds))) + extra if rate else None
 
 
 def _measured_usd(p, job, seconds, tier):
@@ -151,6 +232,8 @@ def video_source_usd(p, f, dur, sp=None):
     def tier(table):
         return _positive(_dict(table).get(resolution)) if isinstance(resolution, str) else None
 
+    if job in _CLIP_PRICING:
+        return _clip_usd(_CLIP_PRICING[job], p, f, seconds, tier, sp)
     if job == "input_output":
         opts = _dict(f.get("modelOpts"))
         mode = opts.get("mode")

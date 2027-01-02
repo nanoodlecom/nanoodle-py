@@ -75,7 +75,7 @@ from .speech_parts import speech_counter
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
-from .video_price import (guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd,
+from .video_price import (OPENJUTSU_IMAGES, guess_clip_length, video_job_usd, video_listed_usd, video_ref_fee_usd,
                           video_source_job, video_source_usd)
 from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
                               video_sent_keys, with_shot_secs)
@@ -2570,6 +2570,8 @@ def _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys):
                else "duration"}
     if _billing_rule(lp) == FRAME_LIMIT_BILLING:
         handled.add("target_resolution")
+    if _ntype(node) == "vedit" and f.get("model") == "openjutsu":
+        handled.update(OPENJUTSU_IMAGES)
     lora_rates = [x for x in lp if re.search("lora", str(x), re.I | re.ASCII)]
 
     def lora(k):
@@ -2750,7 +2752,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         params_c, defaults_c = _param_ctx(m)
         audio_ctx = {"params": params_c, "defaults": defaults_c, "sp": sp}
         source = wiring.source(node, "video")
-        source_job = ntype == "vedit" and video_source_job(lp, run.job_opts)
+        source_job = ntype == "vedit" and video_source_job(lp, run.job_opts, model_id)
         quote = dict(_input_video_price_fields(pg, _video_request_fields(m, f, ntype, sent), source, None),
                      modelOpts=run.job_opts, clip=ntype == "vedit", sourceJob=source_job, **run.counts)
         if source_job:
@@ -2762,6 +2764,8 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             if not certain:
                 _guess("the length of the source video is uncertain")
             quote["inputVideoSeconds"] = seconds
+            if source_job == "openjutsu":
+                quote["sourceImage"] = "image" in run.ports
         # An avatar lasts as long as its voice, a lip-sync model on a clip bills that too, and an edit that is
         # sent no length lasts as long as its clip.
         by_source = lp.get("unit") == "input_video_second"
@@ -2931,7 +2935,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             u *= _sample_count(pg, m, {**opts, **sent})
         # OpenJutsu's primary character/object image is the image port, not a refN.
         # Count only inputs that this runner forwards, not arbitrary stale ref wires.
-        if u is not None and pg.get("unit") == "per_verified_source_second_plus_image":
+        if u is not None and source_job != "openjutsu" and pg.get("unit") == "per_verified_source_second_plus_image":
             image_count = sum(1 for l in wiring.into(node) if _to(l)[1] == "image")
             u += image_count * (_num(pg.get("per_image")) or 0)
         return u if _finite(u) else None
