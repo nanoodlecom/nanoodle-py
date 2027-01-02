@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from nanoodle import NanoodleError, PaidParts, PartsFolder, RunError, Workflow, wav
+from nanoodle import NanoodleError, PaidParts, PartsFolder, RunError, Workflow, estimate_graph_cost, wav
 from nanoodle.engine import Engine
 from nanoodle.graph import Node
 from nanoodle.media import media_bytes
@@ -80,6 +80,196 @@ def attempt(work):
         return work()
     except RunError as error:
         return error
+
+
+class SpeechTest(unittest.TestCase):
+    MODEL = "qwen-audio-4-tts"
+    RULE = "Han characters count twice. Other Unicode code points count once."
+
+    def speech(self, text, cap=20000, wired=False, rule=RULE):
+        fields = {"model": self.MODEL, "prompt": "A" if wired else text}
+        graph = {"nodes": [{"id": "s", "type": "tts", "fields": fields}], "links": []}
+        if wired:
+            graph["nodes"].insert(0, {"id": "t", "type": "text", "fields": {"text": text}})
+            graph["links"].append({"from": {"node": "t", "port": "text"}, "to": {"node": "s", "port": "prompt"}})
+        return graph, {"audio": [{"id": self.MODEL, "pricing": {"per_thousand_chars": 0.02},
+                                  "supported_parameters": {"max_chars": cap, "character_weighting": rule}}]}
+
+
+class WeightedSpeechTest(SpeechTest):
+    def test_the_run_and_the_forecast_count_the_same_spoken_text(self):
+        prefix = "汉" * 9999 + "😀"
+        for text, parts, units in (("  汉𠀀😀  ", ["汉𠀀😀"], 5), (prefix + "Z", [prefix + "Z"], 20000),
+                                   (prefix + "𠀀A", [prefix, "𠀀A"], 20002)):
+            for wired in (False, True):
+                with self.subTest(units=units, wired=wired):
+                    graph, catalog = self.speech(text, wired=wired)
+                    provider = Provider()
+                    wf = workflow(provider, graph, catalog=catalog)
+                    item, = wf.estimate(strict=True).items
+                    self.assertAlmostEqual(item["usd"], units * 0.02 / 1000)
+                    self.assertEqual(item.get("requests", 1), len(parts))
+                    if len(parts) > 1:
+                        self.assertEqual(item["note"], "This text goes in 2 parts, one paid request each.")
+                    wf.run()
+                    self.assertEqual(provider.sent, parts)
+
+    def test_the_declaration_controls_the_split_and_the_price(self):
+        for rule, expected, units in ((self.RULE, ["汉。", "ab😀c", "汉"], 9), ("other", ["汉。", "ab😀", "c汉"], 8)):
+            graph, catalog = self.speech("汉。ab😀c汉", 4, rule=rule)
+            provider = Provider()
+            workflow(provider, graph, catalog=catalog).run()
+            self.assertEqual(provider.sent, expected)
+            self.assertAlmostEqual(estimate_graph_cost(graph, catalog).usd, units * 0.02 / 1000)
+
+    def test_sentence_threshold_uses_weighted_units_even_with_a_learned_cap(self):
+        _, catalog = self.speech("")
+        node = Node("s", "tts", {"model": self.MODEL})
+        learned = {"audio:" + self.MODEL: 10}
+        self.assertEqual(texts_to_speak(node, "汉汉。abcdefg", catalog, learned), ["汉汉。", "abcdefg"])
+        self.assertEqual(texts_to_speak(node, "😀😀😀😀😀😀😀😀😀😀Z", catalog, learned), ["😀" * 10, "Z"])
+
+    def test_one_han_character_must_fit_before_any_request(self):
+        graph, catalog = self.speech("ab汉", 1, wired=True)
+        provider = Provider()
+        with self.assertRaises(NanoodleError) as caught:
+            workflow(provider, graph, catalog=catalog).run()
+        self.assertEqual(provider.sent, [])
+        self.assertEqual(caught.exception.code, "unsupported-model-input")
+        item, = estimate_graph_cost(graph, catalog).items
+        self.assertIsNone(item["usd"])
+        self.assertIn("A Han character needs two units", item["note"])
+
+    def test_part_limit_counts_the_actual_units_without_inserted_spaces(self):
+        graph, catalog = self.speech("汉" * 41, 2)
+        provider = Provider()
+        with self.assertRaises(NanoodleError) as caught:
+            workflow(provider, graph, catalog=catalog).run()
+        self.assertEqual(provider.sent, [])
+        self.assertEqual(caught.exception.code, "unsupported-model-input")
+        item, = estimate_graph_cost(graph, catalog).items
+        self.assertEqual(item["requests"], 41)
+        self.assertIn("82 characters, and at most about 80", item["note"])
+
+    def test_unreadable_part_reports_only_the_billed_units_read_out(self):
+        graph, catalog = self.speech("汉𠀀😀A汉汉", 4, wired=True)
+
+        def answer(k, _what):
+            if k is None:
+                return HttpResponse(403, {}, b"no")
+            return as_json({"url": "https://files.example/2.wav", "cost": 0.01}) if k == 2 else None
+
+        provider = Provider(answer)
+        result = workflow(provider, graph, catalog=catalog).run()
+        self.assertEqual(provider.sent, ["汉𠀀", "😀A汉"])
+        note, = [notice["message"] for notice in result.notices if notice["code"] == "text-cut"]
+        self.assertIn("only the first 4 of 10 characters", note)
+
+
+class SpeechInputTest(SpeechTest):
+    @staticmethod
+    def override(graph, value, wired):
+        speech = graph["nodes"][-1]
+        extra = json.dumps({"input": value, "seed": 12})
+        if wired:
+            speech["fields"]["extraJson"] = '{"input":"stale"}'
+            graph["nodes"].insert(0, {"id": "e", "type": "text", "fields": {"text": extra}})
+            graph["links"].append({"from": {"node": "e", "port": "text"}, "to": {"node": "s", "port": "extraJson"}})
+        else:
+            speech["fields"]["extraJson"] = extra
+
+    def test_override_sets_the_parts_and_their_prices(self):
+        for prompt, override, rule, expected, units in (
+                ("x" * 180, " XY ", None, [" XY "], 4),
+                ("x", "  xy  ", self.RULE, ["xy"], 2),
+                ("x", "汉𠀀😀AB", self.RULE, ["汉𠀀", "😀AB"], 7),
+                ("x", "汉汉𠀀A", None, ["汉汉𠀀", "A"], 5)):
+            for wired in (False, True):
+                with self.subTest(override=override, rule=rule, wired=wired):
+                    graph, catalog = self.speech(prompt, 4, wired=True, rule=rule)
+                    self.override(graph, override, wired)
+                    provider = Provider()
+                    wf = workflow(provider, graph, catalog=catalog)
+                    item, = wf.estimate().items
+                    self.assertAlmostEqual(item["usd"], units * 0.02 / 1000)
+                    self.assertEqual(item["basis"], "guess" if wired else "catalog")
+                    self.assertEqual(item.get("requests", 1), len(expected))
+                    self.assertIsNone(wf.estimate(strict=True).items[0]["usd"])
+                    wf.run()
+                    self.assertEqual(provider.sent, expected)
+
+    def test_explicit_input_must_be_nonblank_text(self):
+        for value in (None, False, 4, [], {}, "", " \t "):
+            for wired in (False, True):
+                with self.subTest(value=value, wired=wired):
+                    graph, catalog = self.speech("valid prompt", 4)
+                    self.override(graph, value, wired)
+                    provider = Provider()
+                    wf = workflow(provider, graph, catalog=catalog)
+                    with self.assertRaisesRegex(NanoodleError, "The extraJson.input setting for Speech") as caught:
+                        wf.run()
+                    self.assertEqual(caught.exception.code, "invalid-setting")
+                    self.assertEqual(provider.sent, [])
+                    item, = wf.estimate().items
+                    self.assertIsNone(item["usd"])
+                    self.assertIn("must be a nonempty string", item["note"])
+
+    def test_a_long_override_checks_the_list_before_another_step_can_be_paid(self):
+        graph, catalog = self.speech("short", 10)
+        self.override(graph, "汉" * 205, wired=True)
+        graph["nodes"].insert(0, {"id": "l", "type": "llm", "fields": {"model": "m", "prompt": "hello"}})
+        calls = []
+
+        def http(method, url, **_kwargs):
+            calls.append((method, url.split("/")[-1]))
+            return as_json({"data": catalog["audio"]})
+
+        with self.assertRaises(NanoodleError) as caught:
+            workflow(http, graph, catalog={}).run()
+        self.assertEqual(caught.exception.code, "unsupported-model-input")
+        self.assertEqual(calls, [("GET", "audio-models")])
+
+    def test_an_override_still_requires_a_prompt_and_voice_design_remains_one_request(self):
+        graph, catalog = self.speech("", 4)
+        self.override(graph, "ABCDEFGHI", wired=False)
+        provider = Provider()
+        with self.assertRaises(NanoodleError) as caught:
+            workflow(provider, graph, catalog=catalog).run()
+        self.assertEqual(caught.exception.code, "missing-input")
+        self.assertEqual(provider.sent, [])
+        graph["nodes"][0]["fields"].update(model="voice-design", prompt="hi")
+        catalog["audio"][0]["id"] = "voice-design"
+        workflow(provider, graph, catalog=catalog).run()
+        self.assertEqual(provider.sent, ["ABCDEFGHI"])
+
+    def test_a_learned_limit_applies_before_another_request_can_be_paid(self):
+        for explicit in (False, True):
+            for listed, learned in ((10, 500), (500, 10)):
+                with self.subTest(explicit=explicit, listed=listed):
+                    text = "x" * 410 if explicit else "汉" * 205
+                    graph, catalog = self.speech("p" if explicit else text, listed, rule=None if explicit else self.RULE)
+                    if explicit:
+                        self.override(graph, text, wired=False)
+                    provider = Provider()
+                    wf = workflow(provider, graph, catalog=catalog)
+                    wf._prompt_caps["audio:" + self.MODEL] = learned
+                    if learned == 10:
+                        with self.assertRaises(NanoodleError) as caught:
+                            wf.run()
+                        self.assertEqual(caught.exception.code, "unsupported-model-input")
+                        self.assertEqual(provider.sent, [])
+                    else:
+                        wf.run()
+                        self.assertEqual(provider.sent, [text])
+
+    def test_unknown_wired_advanced_settings_leave_the_number_of_parts_open(self):
+        graph, catalog = self.speech("abcdef", 2)
+        self.override(graph, "ok", wired=True)
+        graph["nodes"][0].update(type="llm", fields={"model": "m", "prompt": "p"})
+        item = next(i for i in estimate_graph_cost(graph, catalog).items if i["node_id"] == "s")
+        self.assertNotIn("requests", item)
+        self.assertEqual(item["basis"], "guess")
+        self.assertAlmostEqual(item["usd"], 600 * 0.02 / 1000)
 
 
 class PaidPartsTest(unittest.TestCase):

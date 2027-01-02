@@ -16,6 +16,7 @@ from .models import SOUND_EFFECT_RE, TEMPERATURE_LOCKED_RE
 from .price_tables import video_lora_on
 from .source_shape import source_shape
 from .steps import as_dict, model_of
+from .transcript import QWEN_ASR
 from .unset import _JS_SPACE, js_number, js_string, js_truthy
 from .video_jobs import params_of, show_when_ok, video_job_row
 from .video_reference import Entry, video_entry, video_job
@@ -246,7 +247,9 @@ class SettingKit(object):
 
 def setting_kit(node, catalog):
     """The SettingKit of a step with its fields, its model among them. None when no list has the model, so that no
-    text can be read. A chat model needs none."""
+    text can be read. Chat and Qwen's automatic language setting need no list."""
     kind = MODEL_KINDS.get(node.type)
     row = kind and catalog_item(catalog, kind, model_of(node))
+    if node.type == "transcribe" and model_of(node) == QWEN_ASR:
+        row = {"supported_parameters": {"supported_languages": ["auto"]}}
     return None if kind and kind != "chat" and not row else SettingKit(node, catalog, row)

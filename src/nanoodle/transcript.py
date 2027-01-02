@@ -6,10 +6,11 @@ import re
 
 from .errors import NanoodleError
 from .fields import is_deep, json_text, round_half_up, wired_text
-from .steps import as_dict
+from .steps import as_dict, model_of, text_field
 from .unset import js_parse_float, js_string, js_trim, js_truthy
 
 OUTPUTS = ("text", "times", "srt", "speakers")
+QWEN_ASR = "qwen-audio-4-asr"
 # Its list says only JSON, yet its finished job has the times of each word. It needs no key for them.
 _JOB_TIMES = "Elevenlabs-STT"
 _LINK = re.compile(r"https://\S+", re.I)
@@ -34,9 +35,19 @@ def transcript_source(audio, url):
     return link
 
 
-def transcript_fields(output, row):
-    """The request keys that an output needs. ``row`` is the model's catalog row. Without one everything is asked
-    for. An output that the row does not list is refused, because the paid answer could not be turned into it."""
+def transcript_language(node):
+    """The effective language after overrides and wires."""
+    language = js_trim(text_field(node, "language")) or "auto"
+    if model_of(node) != QWEN_ASR:
+        return language
+    if language.lower() != "auto":
+        raise NanoodleError("Qwen Audio 4 ASR detects the language automatically. Set language to auto.",
+                            code="invalid-setting")
+    return "auto"
+
+
+def transcript_fields(output, row, model):
+    """The request keys that an output needs. Qwen returns only text, even without a catalog row."""
     if output not in OUTPUTS:
         raise NanoodleError("output must be one of %s — got %s" % (", ".join(OUTPUTS), json_text(output[:40])),
                             code="invalid-setting")
@@ -45,7 +56,9 @@ def transcript_fields(output, row):
     row = as_dict(row)
     listed, can, by_speaker = row.get("supported_parameters"), row.get("capabilities"), output == "speakers"
     timed = listed is None or "verbose_json" in (as_dict(listed).get("response_formats") or ())
-    if (can and not as_dict(can).get("diarization")) if by_speaker else not timed and row.get("id") != _JOB_TIMES:
+    unavailable = (can and not as_dict(can).get("diarization")) if by_speaker else (
+        not timed and row.get("id") != _JOB_TIMES)
+    if model == QWEN_ASR or unavailable:
         raise NanoodleError("this model cannot return %s — set the output to text, or pick another model"
                             % ("who speaks" if by_speaker else "times"), code="invalid-setting")
     granularities = as_dict(listed).get("timestamp_granularities") or []

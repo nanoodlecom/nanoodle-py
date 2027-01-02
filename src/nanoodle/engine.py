@@ -1294,7 +1294,7 @@ class Engine(object):
         taken = {link.from_port for link, _step in self.takers(node.id)}
         check_step(node, filled, catalog=self.catalog, blank=inp.keys() - filled,
                    lists={port: len(value) for port, value in inp.items() if isinstance(value, list)},
-                   text_wired="text" in taken, taken=taken,
+                   text_wired="text" in taken, taken=taken, prompt_caps=self.prompt_caps,
                    link=lambda port: link_kind(inp.get(port)), meshes=partial(self.held_meshes, node.id),
                    sources=partial(self.sources, node.id))
 

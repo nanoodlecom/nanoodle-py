@@ -7,15 +7,18 @@ import math
 from typing import NamedTuple
 
 from .errors import NanoodleError
-from .long_recording import check_count, goes_in_parts, parts_of, sound_type
+from .graph import Node
+from .long_recording import check_count, request_count, sound_type
 from .media import is_data_url, parse_data_url
 from .paid_parts import MOST_PARTS
 from .planned_settings import UNKNOWN, brought_to, sure_text
 from .sound_length import held_seconds
-from .speech_parts import check_speech_texts, texts_to_speak
+from .prompt_caps import speaks_in_parts
+from .speech_parts import HAN_TOO_WIDE, check_speech_texts, speech_input, texts_to_speak
 from .steps import as_dict, model_of
+from .transcript import QWEN_ASR
 from .unset import is_unset, js_parse_float, js_string
-from .wav import cut_length
+from .wav import about, cut_length
 
 
 class Length(NamedTuple):
@@ -38,12 +41,36 @@ def known_text(node, wiring, port):
     return brought_to(port, wiring.wires(node), text_of)
 
 
-def spoken_texts(node, row, wiring):
-    """The texts that a Speech step sends, each of them a request. [] when nobody knows the text yet."""
+class SpeechPlan(NamedTuple):
+    texts: list[str]
+    extra: dict
+    overridden: bool
+    error: str | None = None
+
+
+def speech_plan(node, row, wiring):
+    """The input of each Speech request and the remaining parameters that accompany it."""
+    from .audio_nodes import extra_json
+    supplied = known_text(node, wiring, "extraJson") if speaks_in_parts(node) else None
+    if supplied is UNKNOWN:
+        return SpeechPlan([], {}, True)
+    if supplied is not None:
+        node = Node(node.id, node.type, {**node.fields, "extraJson": supplied})
+    try:
+        extra = extra_json(node)
+    except NanoodleError:
+        extra = {}   # invalid JSON is reported by the run
+    try:
+        override = speech_input(node, extra)
+    except NanoodleError as error:
+        return SpeechPlan([], {}, True, str(error))
+    if override is not None:
+        extra = {key: value for key, value in extra.items() if key != "input"}
     held = known_text(node, wiring, "prompt")
     # An empty optional input leaves the step's own text.
     text = node.fields.get("prompt") if held is None else "" if held is UNKNOWN else held
-    return texts_to_speak(node, "" if text is None else js_string(text), {"audio": [row]})
+    parts = texts_to_speak(node, "" if text is None else js_string(text), {"audio": [row]}, override=override)
+    return SpeechPlan(parts or [], extra, override is not None, HAN_TOO_WIDE if parts is None else None)
 
 
 def _held_file(source):
@@ -87,17 +114,25 @@ def recording_parts(node, row, wiring):
     model = model_of(node)
 
     def count(mime, size):
-        return parts_of(length.seconds, model, row, True).count if goes_in_parts(
-            model, row, mime, size, length.seconds) else 1
+        try:
+            return request_count(length.seconds, model, row, mime, size)
+        except NanoodleError:
+            return 0    # the recording cannot fit the model's upload limits
     if source.type in ("trim", "extractaudio"):
-        return Requests(*length, count("", length.seconds * 32000), 1)
+        size = length.seconds * 32000
+        return Requests(*length, count("audio/wav", size + 44) if model == QWEN_ASR else count("", size), 1)
     file = source.fields.get("audio")
     if is_data_url(file):
         try:
             mime, data = parse_data_url(file)
         except NanoodleError:       # the run says what is wrong with it
             return Requests(*length, 1, 1)
+        if model == QWEN_ASR:
+            return Requests(*length, count("audio/wav" if about(data, pcm_only=True) else "", len(data)), 1)
         return Requests(*length, count(sound_type(data, mime), len(data)), 1)
+    if model == QWEN_ASR:
+        # Even a public link must be uploaded. Only a known duration can force a split here.
+        return Requests(*length, count("audio/wav", 0), 1)
     is_link = js_string(file or "")[:6].lower() == "https:" and as_dict(
         as_dict(row).get("supported_parameters")).get("supports_remote_url") is not False
     return Requests(*length, 1, count("", math.inf) if is_link else 1)
@@ -106,8 +141,11 @@ def recording_parts(node, row, wiring):
 def parts_note(node, row, wiring):
     """What to say about it: {"requests" or "requests_at_most", "note"}, or nothing for a step that sends one request."""
     if node.type == "tts":
-        texts = spoken_texts(node, row, wiring)
-        return _told(len(texts), "This text goes in %d parts, one paid request each.", lambda: check_speech_texts(texts))
+        plan = speech_plan(node, row, wiring)
+        if plan.error:
+            return {"note": plan.error}
+        return _told(len(plan.texts), "This text goes in %d parts, one paid request each.",
+                     lambda: check_speech_texts(plan.texts, row))
     if node.type != "transcribe":
         return {}
     seconds, _known, count, most = recording_parts(node, row, wiring)

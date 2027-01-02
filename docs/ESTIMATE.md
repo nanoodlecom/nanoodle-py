@@ -87,7 +87,7 @@ For chat models, the full estimated input selects the context tier. A catalog va
 | Transcribe | the length of the recording, else 30 seconds. Each of its [parts](#steps-in-parts) on its own | the price depends on it and it is [not certain](#the-length-of-the-step-before) |
 | Split song, Sound for video | the seconds that [the run tells](SPEC-engine.md#split-song-and-sound-for-video) for a song or a clip of that length, else for 180 and for 5 seconds | the length is [not certain](#the-length-of-the-step-before) |
 | Clean voice | the length of the recording, else 30 seconds. With a sound and a clip wired, Clean voice sends the sound | the price depends on it and it is [not certain](#the-length-of-the-step-before) |
-| Price per minute | every started minute | — |
+| Price per minute | every started minute unless the transcription terms specify a different rule | — |
 | Per song or per sample | the number that is sent, else the default in the list, else the most it allows | the list has no default |
 | Price per block of megapixels (Topaz) | the rate of the algorithm for every started block, by the size of the picture and the factor, or by the target size | no algorithm is named and their prices differ, or the size of the picture is not known |
 | Price per megapixel of the source (MoGe) | every started megapixel, after the picture is made smaller for the model | the size of the picture is not known |
@@ -104,8 +104,14 @@ For a few video models the list gives only a minimum, and this package has the m
 A long text for `tts` and a long recording for `transcribe` go out [in parts](SPEC-engine.md#paid-parts), each a request with a price of its own. Minimum charges and started minutes count for each.
 
 - `requests` is their number when it is above 1, and `note` says it in words, or why the run refuses the step.
-- `requests_at_most` stands there for a recording by link: the number when NanoGPT cannot open the link. `usd` is then for one request.
-- The number for `transcribe` takes for granted that ffmpeg can write Opus. A computer where it cannot needs more parts.
+- On models that accept links, `requests_at_most` gives the number of requests if NanoGPT cannot open the link. `usd` is then for one request.
+- For models that accept Opus, the estimate assumes ffmpeg can write it. A computer where it cannot may need more parts.
+
+For `transcribe`, a reservation of `ceil(verified_input_audio_seconds)` or a `rounding` of `ceil` with a one-second billing increment counts each started second. A 1.2-second recording reserves two seconds, including silence. Multiple uploads use their average length and carry a guess because the cuts can move. A `proportional` rate uses fractional seconds within the minimum and maximum billable limits. For instance, Scribe v3 has a ten-second minimum. These rules apply per request. The final charge comes from the provider's response.
+
+A Speech row can specify that each Han character counts twice and each other Unicode code point counts once. The same units determine the request limit and the price. For a step that can send several requests, `extraJson.input` replaces the prompt before splitting. A short override goes out verbatim, once.
+
+Qwen Audio 4 ASR accepts only uploaded PCM WAV files. The executor downloads a link itself and converts or splits the recording as needed. Each upload must last 1 to 300 seconds and the whole request must fit in 4 MiB. The estimate never downloads a link.
 
 ### The length of the step before
 

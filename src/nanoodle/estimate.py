@@ -62,7 +62,7 @@ from .model_settings import audio_settings, image_settings, video_settings
 from .models import LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys, current_model
 from .motion_plan import director_target
 from .music_files import least_for_video, music_file_key
-from .parts_forecast import Length, known_text, length_of, parts_note, recording_parts, spoken_texts
+from .parts_forecast import Length, known_text, length_of, parts_note, recording_parts, speech_plan
 from .picture_lists import takes_list
 from .picture_sets import MAX_PICTURES, Settled, pictures_asked, pictures_planned
 from .planned_settings import UNKNOWN, sure_text, with_known_settings
@@ -70,6 +70,7 @@ from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _
                            _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
 from .prompt_caps import utf16_len
 from .setting_ports import option_key
+from .speech_parts import weighted_length, weights_han
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
@@ -435,16 +436,6 @@ class _Wiring(object):
 
 
 # ---- guesses and read tracking ---------------------------------------------------
-
-class _Alone(_Wiring):
-    """The same graph without the wire that brings the text: the step holds one part of it."""
-
-    def __init__(self, wiring):
-        vars(self).update(vars(wiring))
-
-    def into(self, node):
-        return [link for link in super().into(node) if _ntype(node) != "tts" or _to(link)[1] != "prompt"]
-
 
 class _Tracked(dict):
     """A pricing dict that records which fields are read, so unread ones can be found.
@@ -2669,7 +2660,7 @@ def _image_step_usd(node, m, wiring, size):
 _CLIP_RE = re.compile(r"^(?:audio|video|document)\Z")
 
 
-def _node_unit_usd(node, m, wiring):
+def _node_unit_usd(node, m, wiring, speech_part=None):
     """One node's USD per run from its chosen model and settings. ``m`` is the
     catalog row for fields.model (None → unpriceable)."""
     ntype = _ntype(node)
@@ -3024,9 +3015,34 @@ def _node_unit_usd(node, m, wiring):
                 seconds, known, count, _most = recording_parts(_as_step(node), m, wiring)
             else:
                 seconds, known = _source_seconds(node, wiring, "audio", "video")
-            # Of one part.
-            u = audio_unit_usd(pricing, None, None if seconds is None else seconds / count, seconds is not None)
-            if not known and _quietly(lambda: audio_unit_usd(pricing, None, _FAR_SECONDS, True)) != u:
+            if not count:
+                return None
+            # Only explicit transcription rules turn a per-minute rate into a
+            # per-second quote. The final charge still comes from the response.
+            whole = ntype == "transcribe" and (
+                pg.get("reservation") == "ceil(verified_input_audio_seconds)"
+                or (pg.get("rounding") == "ceil" and pg.get("billing_increment_seconds") == 1
+                    and not isinstance(pg.get("billing_increment_seconds"), bool)))
+            rate = None
+            if whole or (ntype == "transcribe" and pg.get("rounding") == "proportional"):
+                rate = _num(pg.get("per_second"))
+                if rate is None:
+                    minute = _num(pg.get("per_minute"))
+                    rate = None if minute is None else minute / 60
+
+            def price(duration):
+                if rate is None:
+                    return audio_unit_usd(pricing, None, duration, duration is not None)
+                length = EST["audioSeconds"] if duration is None else duration
+                maximum = _num(pg.get("maximum_billable_seconds"))
+                billed = min(math.inf if maximum is None else maximum,
+                             max(_num(pg.get("minimum_billable_seconds")) or 0, _ceil(length) if whole else length))
+                return max(rate * billed, _num(pg.get("minimum")) or 0)
+
+            u = price(None if seconds is None else seconds / count)
+            if whole and count > 1:
+                _guess("each part is billed separately and the cuts can move")
+            if not known and _quietly(lambda: price(_FAR_SECONDS)) != u:
                 _guess("the price follows the length of the recording, which is not known")
             return count * u * _sample_count(pricing, m, None) if _finite(u) else None
         if ntype in ("splitsong", "videosound"):
@@ -3037,13 +3053,21 @@ def _node_unit_usd(node, m, wiring):
             if not known:
                 _guess("the price follows the length of what is wired, which is not known")
             return audio_unit_usd(pricing, None, (song_seconds if is_song else video_sound_seconds)(seconds), True)
-        texts = spoken_texts(_as_step(node), m, wiring) if ntype == "tts" else ()
-        if len(texts) > 1:
-            alone = _Alone(wiring)
-            each = [_node_unit_usd(_as_step(node, prompt=text), m, alone) for text in texts]
-            return None if None in each else sum(each)
-        from .audio_nodes import extra_json
-        chars = _text_len(f.get("prompt")) or EST["ttsChars"]
+        chars = None
+        if ntype == "tts":
+            plan = speech_part or speech_plan(_as_step(node), m, wiring)
+            if plan.error:
+                return None
+            sent = plan.extra
+            if len(plan.texts) > 1:
+                # Each request already has its final text. Reading the wires again would restore the entire input.
+                each = [_node_unit_usd(node, m, wiring, plan._replace(texts=[text])) for text in plan.texts]
+                return None if None in each else sum(each)
+            if speech_part or plan.overridden or weights_han(m):
+                length = weighted_length if weights_han(m) else utf16_len
+                chars = length(plan.texts[0]) if plan.texts and plan.texts[0] else EST["ttsChars"]
+        if chars is None:
+            chars = _text_len(f.get("prompt")) or EST["ttsChars"]
         raw = _dict(untracked(pricing))
         # extraJson goes out last, over the step's own settings, and the runner
         # then drops every song-count key from a Music or Remix request. Read as
@@ -3051,11 +3075,12 @@ def _node_unit_usd(node, m, wiring):
         # whether the model bills per second does not price that rate, so a
         # per_second rate the pricing does not use stays a guess (_priced_node).
         own = audio_settings(node, dict(m, pricing=raw))[0]
-        try:
-            sent = extra_json(node)
-        except NanoodleError:
-            sent = {}   # the run refuses it
         if ntype != "tts":
+            from .audio_nodes import extra_json
+            try:
+                sent = extra_json(node)
+            except NanoodleError:
+                sent = {}   # the run refuses it
             own, sent = ({k: v for k, v in keys.items() if not SONG_COUNT_RE.fullmatch(js_string(k))}
                          for keys in (own, sent))
         sp = m.get("supported_parameters")

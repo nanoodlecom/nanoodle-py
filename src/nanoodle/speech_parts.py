@@ -4,10 +4,11 @@ one.
 
 import re
 
+from .catalog import catalog_item
 from .errors import NanoodleError
 from .media import is_data_url, make_data_url, parse_data_url
 from .paid_parts import MOST_PARTS
-from .prompt_caps import _to_units, prompt_cap, speaks_in_parts, utf16_len
+from .prompt_caps import _node_fields, _to_units, prompt_cap, speaks_in_parts, utf16_len
 from .sound_files import join_sounds
 from .unset import _JS_SPACE, js_trim
 
@@ -18,46 +19,114 @@ _SPACES = re.compile("[%s]*" % _JS_SPACE)
 # A part is not shorter than this share of the limit because of a better place for the cut.
 _LEAST = 0.4
 
+HAN_TOO_WIDE = "A Han character needs two units, but this model allows only one. Choose another model."
 
-def _speech_texts(text, cap):
-    """Split at ``cap`` UTF-16 units, keeping emoji whole even at a cap of one. Without a cap it is one."""
-    parts, units, start = [], _to_units(js_trim(text)), 0
-    while cap and 0 < cap < len(units) - start:
-        head = units[start:start + cap + 1]
-        ends = (max((m.end() for m in pattern.finditer(head) if m.end() <= cap), default=0) for pattern in _ENDS)
-        at = next((end for end in ends if end and end >= cap * _LEAST), None)
+# Unicode 17 Script=Han, as used by the JavaScript executor. Python's re has no script properties.
+_HAN = re.compile(
+    r"[\u2e80-\u2e99\u2e9b-\u2ef3\u2f00-\u2fd5\u3005\u3007\u3021-\u3029\u3038-\u303b"
+    r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufa6d\ufa70-\ufad9\U00016fe2-\U00016fe3\U00016ff0-\U00016ff6"
+    r"\U00020000-\U0002a6df\U0002a700-\U0002b81d\U0002b820-\U0002cead\U0002ceb0-\U0002ebe0"
+    r"\U0002ebf0-\U0002ee5d\U0002f800-\U0002fa1d\U00030000-\U0003134a\U00031350-\U00033479]")
+
+
+def weights_han(row):
+    params = (row or {}).get("supported_parameters")
+    return isinstance(params, dict) and params.get("character_weighting") == (
+        "Han characters count twice. Other Unicode code points count once.")
+
+
+def weighted_length(text):
+    return len(text) + sum(1 for _ in _HAN.finditer(text))
+
+
+def speech_input(node, settings):
+    """The exact input override of a Speech request, if it can be spoken in parts."""
+    if "input" not in settings or not speaks_in_parts(node):
+        return None
+    text = settings["input"]
+    if not isinstance(text, str) or not js_trim(text):
+        raise NanoodleError("The extraJson.input setting for Speech must be a nonempty string.", code="invalid-setting")
+    return text
+
+
+def _weighted_window(text, start, cap):
+    """First and last acceptable cut positions in code points, with both limits measured in billed units."""
+    used, first, least = 0, 1, cap * _LEAST
+    for index in range(start, len(text)):
+        used += 2 if _HAN.fullmatch(text[index]) else 1
+        if used > cap:
+            return first, index - start
+        if used < least:
+            first += 1
+    return first, len(text) - start
+
+
+def _speech_texts(text, cap, weighted=False):
+    """Keep code points whole. The default limit counts UTF-16 units."""
+    text = js_trim(text)
+    parts, units, start = [], text if weighted else _to_units(text), 0
+    while cap and cap > 0 and start < len(units):
+        first, last = _weighted_window(units, start, cap) if weighted else (cap * _LEAST, cap)
+        if not last:
+            return None
+        if last >= len(units) - start:
+            break
+        head = units[start:start + last + 1]
+        ends = (max((m.end() for m in pattern.finditer(head) if m.end() <= last), default=0) for pattern in _ENDS)
+        at = next((end for end in ends if end >= first), None)
         if at is None:      # not between the two halves of an emoji
-            at = (cap - 1 or 2) if "\ud800" <= head[cap - 1] <= "\udbff" else cap
+            at = (last - 1 or 2) if not weighted and "\ud800" <= head[last - 1] <= "\udbff" else last
         parts.append(js_trim(head[:at]))
         start = _SPACES.match(units, start + at).end()
     rest = units[start:]
+    if rest:
+        parts.append(rest)
+    if weighted:
+        return parts
     # The halves of an emoji come together again. One that was alone in the text stays as it is.
-    return [part.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
-            for part in ([*parts, rest] if rest else parts)]
+    return [part.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass") for part in parts]
 
 
-def texts_to_speak(node, text, catalog=None, learned=None):
-    """The texts that a step makes of this one, each of them a paid request. ``catalog`` and ``learned``: see
-    prompt_cap."""
-    return _speech_texts(text, prompt_cap(node, catalog, learned)) if speaks_in_parts(node) else [text]
+def texts_to_speak(node, text, catalog=None, learned=None, *, override=None):
+    """One text per paid request, or None if a single character cannot fit within the model's cap."""
+    if not speaks_in_parts(node):
+        return [text]
+    weighted = weights_han(catalog_item(catalog, "audio", _node_fields(node).get("model")))
+    cap = prompt_cap(node, catalog, learned)
+    if override is not None:
+        # A fitting advanced input used to go out verbatim, including the spaces at its ends.
+        if not cap or (weighted_length(override) if weighted else utf16_len(override)) <= cap:
+            return [override]
+        text = override
+    return _speech_texts(text, cap, weighted)
 
 
-def _spoken_length(texts):
-    return utf16_len(" ".join(texts))
+def planned_speech(node, text, catalog, learned, override):
+    """Check weighted text and explicit inputs against the same learned cap the run will use."""
+    row = catalog_item(catalog, "audio", _node_fields(node).get("model"))
+    return texts_to_speak(node, text, catalog, learned if override is not None or weights_han(row) else None,
+                          override=override)
 
 
-def check_speech_texts(texts):
-    """Refuse a text that would take too many requests."""
+def _spoken_length(texts, row):
+    return sum(map(weighted_length, texts)) if weights_han(row) else utf16_len(" ".join(texts))
+
+
+def check_speech_texts(texts, row=None):
+    """Refuse a text that cannot fit or would take too many requests."""
+    if texts is None:
+        raise NanoodleError(HAN_TOO_WIDE, code="unsupported-model-input")
     if len(texts) > MOST_PARTS:
         raise NanoodleError("This text is too long for this model: %d characters, and at most about %d go in one run. "
                             "Shorten it, or choose another model."
-                            % (_spoken_length(texts), _spoken_length(texts[:MOST_PARTS])), code="unsupported-model-input")
+                            % (_spoken_length(texts, row), _spoken_length(texts[:MOST_PARTS], row)),
+                            code="unsupported-model-input")
 
 
-def speak_in_parts(engine, node, texts, settings, speak):
+def speak_in_parts(engine, node, texts, settings, speak, row=None):
     """The link of one sound for all the texts. ``settings``: what else makes the sound what it is. ``speak(text, job)``
     buys the sound of one text, or waits for the ``job`` that it became, and gives its link."""
-    check_speech_texts(texts)
+    check_speech_texts(texts, row)
 
     def is_last(link, i, replace):
         """A sound that cannot be read here cannot be joined, so nothing more is paid for."""
@@ -71,7 +140,7 @@ def speak_in_parts(engine, node, texts, settings, speak):
         if len(files) < len(texts):
             engine.sent_changed(node, "text-cut", (
                 "The parts can’t be joined here, so only the first %d of %d characters are read out."
-                % (_spoken_length(texts[:len(files) or 1]), _spoken_length(texts))))
+                % (_spoken_length(texts[:len(files) or 1], row), _spoken_length(texts, row))))
         if len(files) < 2:
             return files[0] if files else links[0]
         mimes_and_bytes = map(parse_data_url, files)

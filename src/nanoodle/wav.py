@@ -111,12 +111,14 @@ def _read(data):
     return _find_samples(data) if data[:4] == b"RIFF" and data[8:12] == b"WAVE" else None
 
 
-def about(data):
-    """(seconds, rate, channels) of a common WAV file, None for any other."""
+def about(data, *, pcm_only=False):
+    """(seconds, rate, channels) of a common WAV file. ``pcm_only`` excludes floating point samples."""
     found = _read(data)
     if found is None:
         return None
     kind, _silence, _scale, channels, rate, raw = found
+    if pcm_only and kind in ("f", "d"):
+        return None
     return len(raw) // (struct.calcsize(kind) * channels) / rate, rate, channels
 
 
