@@ -11,11 +11,12 @@ from .errors import NanoodleError
 from .graph import Node
 from .image_options import image_model_opts
 from .model_settings import image_settings, nothing_says, video_settings
+from .models import current_model
 from .planned_settings import UNKNOWN, brought_to
 from .setting_ports import is_setting_port
 from .steps import as_dict, model_of
 from .transcript import OUTPUTS, output_of
-from .unset import is_unset, js_string, js_trim
+from .unset import is_unset, js_string
 from .video_jobs import NAMED_JOB_MODELS, SOUND_SWITCHES
 
 # A possible value when an earlier step still has to write the text.
@@ -52,7 +53,8 @@ def _unplaced(kind, node):
 def needs_entry(node, model, wires, text_of):
     """Does a saved or wired setting need the model's entry? The model can itself be wired and still unknown."""
     kind, fields = MODEL_KINDS.get(node.type), node.fields
-    if kind in ("image", "video", "model3d") and model != js_trim(js_string(fields.get("model") or "")):
+    if (kind in ("image", "video", "model3d")
+            and model != current_model(node.type, js_string(fields.get("model") or ""))):
         # These have to be fitted to a different model by wired_model.py.
         if ((kind == "image" and not is_unset(fields.get("size")))
                 or any(not is_unset(value) for value in as_dict(fields.get("modelOpts")).values())):

@@ -129,10 +129,11 @@ NAMED_JOB_MODELS = ("kling-4.0", "vidu-q4", magixx.MODEL)
 def needs_video_list(ntype, model, opts):
     """Can only the entry of the model tell how to ask for what this step wants? ``model``: None as long as a wire still
     has to name it."""
-    if model == magixx.MODEL and ntype in ("tvideo", "ivideo", "vedit", "lipsync"):
-        return True
-    return ntype in ("tvideo", "ivideo", "vedit", "lipsync") and (is_sound_job(opts) or is_layout_job(opts) or (
-        ntype == "lipsync" and (model is None or _TALK_MODELS.fullmatch(model) is not None)))
+    if ntype not in ("tvideo", "ivideo", "vedit", "lipsync"):
+        return False
+    # A writer may still choose MAGIXX. Fetch the list before that writer can be charged.
+    return (model is None or model == magixx.MODEL or is_sound_job(opts) or is_layout_job(opts)
+            or (ntype == "lipsync" and _TALK_MODELS.fullmatch(model) is not None))
 
 
 # ---- the entry for one job --------------------------------------------------------

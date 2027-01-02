@@ -8,10 +8,10 @@ everything.
 from .catalog import MODEL_KINDS, catalog_item
 from .image_options import fit_options, row_options
 from .model_settings import chat_effort, choices_of, from_list, shape_field
-from .models import TEMPERATURE_LOCKED_RE
+from .models import TEMPERATURE_LOCKED_RE, current_model
 from .source_shape import is_automatic
 from .steps import as_dict, model_of
-from .unset import is_unset, js_string, js_trim, js_truthy
+from .unset import is_unset, js_string, js_truthy
 from .video_jobs import described, is_other_talk, show_when_ok, with_named_switch
 from .video_reference import video_entry, video_lost_mode, video_mode_ok
 
@@ -23,7 +23,7 @@ def fit_wired_model(node, saved, catalog, wired):
     kind = MODEL_KINDS.get(node.type)
 
     # What was saved can be anything, because the wire replaces it.
-    model, old = model_of(node), js_trim(js_string(saved.fields.get("model")))
+    model, old = model_of(node), current_model(node.type, js_string(saved.fields.get("model")))
     row = catalog_item(catalog, kind, model)
     if not row or model == old:
         return node.fields, []

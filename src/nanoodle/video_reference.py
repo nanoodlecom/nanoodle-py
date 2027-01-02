@@ -431,7 +431,7 @@ def video_job_opts(ntype, entry, opts, wired):
     feed, or when wired references need another one. A task that was saved on Video edit is left out on the other steps,
     which make a new clip, and so is a saved picture where a wire brings the character. Give the sound switch the
     name the model reads."""
-    opts = with_named_switch(entry, opts)
+    opts = magixx.without_model_override(entry.id, with_named_switch(entry, opts))
     if entry.id == magixx.MODEL:
         return magixx.options(ntype, opts, wired)
     if pixverse.uses_fal(entry.id, opts):

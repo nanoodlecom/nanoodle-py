@@ -149,6 +149,8 @@ Runway Aleph 2 charges for the source video down to fractions of a second. At $0
 
 `modelOpts` and `extraJson` go out with the request and can change the price.
 
+For video steps, a [MAGIXX name](SPEC-engine.md#magixx) in the model setting or in `modelOpts.model` makes the selected model take precedence. An ignored copy of the model name adds no uncertainty to the forecast. Strict mode still leaves a step with nonempty free-form options unpriced.
+
 - Known keys are priced: length, resolution, sound, frame rate, tier, number of samples.
 - Keys that look like they change the price make it a guess: another model, a number of outputs, media, a LoRA, a length or size under another name.
 - Other keys are not looked at, except with `strict`.

@@ -122,6 +122,9 @@ AIR_MODEL_RE = re.compile(r"(?:persona|civitai|runware):", re.I | re.ASCII)
 AIR_NO_NEGATIVE_RE = re.compile(r"runware:(?:100|101|103|104|106|107|111|160|400)@", re.I | re.ASCII)
 
 # ---- video and music ----
+MAGIXX = "magixx"
+LEGACY_MAGIXX = "wavespeed-ai/magixx"
+
 # Models that bill every sample they make -> the key of the number of samples,
 # its limits and its default, for a run without a catalog row.
 SAMPLE_COUNT_MODELS = (
@@ -138,8 +141,10 @@ AUDIO_STYLE_MODEL_RE = re.compile(r"yue2-3b/(?:text|music)-to-music$", re.I | re
 
 
 def current_model(ntype, model):
-    """The id that a step sends, trimmed. A Decide step's retired model is its successor."""
+    """The id a step sends. Keep provider renames scoped to the steps that use them."""
     model = js_trim(model)
+    if ntype in ("tvideo", "ivideo", "vedit", "lipsync") and model == LEGACY_MAGIXX:
+        return MAGIXX
     return RETIRED_DECIDE_MODELS.get(model, model) if ntype in ("decide", "decide-branch") else model
 
 

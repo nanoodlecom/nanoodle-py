@@ -50,7 +50,7 @@ from typing import Any, Optional, Union
 from . import magixx, pixverse
 from .area_price import band_price, block_price, block_tariffs, held_size, megapixel_price, priced_size
 from .atelier import design_target
-from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_input_mods, supported
+from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, current_video_rows, model3d_input_mods, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .fields import is_blank, is_filled, json_text, round_half_up
@@ -438,10 +438,11 @@ class _Wiring(object):
                     and "duration" in sent and not _scored_clip(step, row, self))
         params = _dict(_dict(row.get("supported_parameters")).get("parameters"))
         length, made = _first(sent.get("duration"), sent.get("seconds")), _dict(row.get("pricing")).get("supported_durations")
+        opts = magixx.without_model_override(_model_id, _opts(f))
         return (length is not None and not open_shots
                 and (_truthy(params.get("duration")) or _truthy(params.get("seconds"))
                      or _num(length) in map(_num, made if isinstance(made, list) else ()))
-                and not any(_is_length_key(k) or _snake_key(k) == "model" for k in _opts(f)))
+                and not any(_is_length_key(k) or _snake_key(k) == "model" for k in opts))
 
 
 # ---- guesses and read tracking ---------------------------------------------------
@@ -2752,7 +2753,7 @@ def _video_free_form(node, run, wiring, lp, dims0, sent, wire_keys):
             not (x == "hdr_or_lora_per_megapixel" and re.fullmatch(r"lora_url_[123]", k)) for x in lora_rates)
 
     def free_form(length_matters):
-        _free_form_guesses(f.get("modelOpts"), "modelOpts", {
+        _free_form_guesses(magixx.without_model_override(run.entry.id, _opts(f)), "modelOpts", {
             "model": f.get("model"), "count_param": _multiplier_param(lp), "length_matters": length_matters,
             "size_re": _VIDEO_SIZE_KEY_RE, "handled": handled, "media": lambda k: k not in gone, "lora": lora})
     return free_form
@@ -3643,7 +3644,8 @@ def _entries_by_kind(catalogs):
     for kind in ("chat", "decision", "image", "video", "audio", "model3d"):
         bucket = (catalogs or {}).get(kind)
         mapping = {}
-        for m in bucket if isinstance(bucket, list) else []:
+        rows = bucket if isinstance(bucket, list) else []
+        for m in current_video_rows(rows) if kind == "video" else rows:
             if isinstance(m, dict) and m.get("id") is not None:
                 mapping.setdefault(str(m["id"]), []).append(m)
         by_kind[kind] = mapping

@@ -108,8 +108,12 @@ class VideoModesTest(unittest.TestCase):
         check("vedit", "p-video", 200, generation_mode="lipsync")
 
     def test_only_jobs_that_need_the_entry_of_their_model_wait_for_the_list(self):
+        # A pending model wire can select MAGIXX on any of the four video steps.
+        for ntype in ("tvideo", "ivideo", "vedit", "lipsync"):
+            self.assertTrue(needs_video_list(ntype, None, {}))
+            self.assertTrue(needs_video_list(ntype, "magixx", {}))
         for model in ("bytedance/seedance-2.6", "bytedance/seedance-2.6-flash", "alibaba/happy-wan", "alibaba/happy-wan/prime",
-                      "pruna-ai/p-video-2-pro/text-to-video", None):
+                      "pruna-ai/p-video-2-pro/text-to-video"):
             with self.subTest(model):
                 self.assertTrue(needs_video_list("lipsync", model, {}))
                 self.assertFalse(needs_video_list("tvideo", model, {}))
