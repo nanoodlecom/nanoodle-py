@@ -52,8 +52,8 @@ from .steps import as_dict, model_of, port_number
 from .transcript import QWEN_ASR, output_of, transcript_fields, transcript_language, transcript_source
 from .unset import _JS_SPACE, js_string, js_trim
 from .video_jobs import needs_video_list
-from .video_reference import (VIDEO_STEPS, check_quote, check_video_ports, check_video_wires, shots_for_prompt,
-                              video_entry)
+from .video_reference import (VIDEO_STEPS, check_magixx_job, check_quote, check_video_ports, check_video_wires,
+                              shots_for_prompt, video_entry)
 from .voice_sample import check_voice_sample, needs_converting
 from .wav import about as wav_about
 
@@ -452,11 +452,13 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
     """Refuse a video step whose model lacks something, or cannot take what is wired. ``in_order`` are its ports."""
     model = model_of(node)
     entry, row = video_entry(catalog, model), catalog_item(catalog, "video", model)
+    has_prompt = "prompt" in wired_fields or not is_blank(node.fields.get("prompt"))
     if "modelOpts" in wired_fields:
         # A step will write the entire job, but cannot supply a missing port or change the model.
         check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
         if row:
             check_needs(node.type, row)
+        check_magixx_job(node.type, entry, None, in_order, has_prompt)
         return
 
     def check(options):
@@ -466,8 +468,7 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
         if row:
             check_needs(node.type, row)
         check_quote(entry, options)
-        check_video_wires(node.type, entry, options, in_order, media, node.fields,
-                          "prompt" in wired_fields or not is_blank(node.fields.get("prompt")))
+        check_video_wires(node.type, entry, options, in_order, media, node.fields, has_prompt)
         check_video_links(node, entry, options, in_order, link)
     check_each_option(node, wired_fields, catalog, check)
 

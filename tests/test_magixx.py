@@ -195,3 +195,22 @@ class MagixxTest(unittest.TestCase):
             with self.assertRaises(NanoodleError):
                 self.submit(data)
             self.assertEqual(self.sent, [])
+
+    def test_a_writer_cannot_enable_avatar_or_supply_a_prompt_in_the_options(self):
+        for kind, media, prompt, code in (
+                ("lipsync", {"image": None, "audio": 6}, "Nod", "invalid-setting"),
+                ("ivideo", {"image": None}, "", "missing-input"),
+                ("vedit", {"video": 6}, "", "missing-input")):
+            for pending in (False, True):
+                data = graph(kind, media, prompt=prompt)
+                data["nodes"].insert(0, {"id": "writer", "type": "llm", "fields": {"model": "c", "prompt": "Settings"}})
+                if pending:
+                    data["links"].append({"from": {"node": "writer", "port": "text"},
+                                          "to": {"node": "job", "port": "modelOpts"}})
+                with self.subTest(step=kind, pending=pending):
+                    if kind == "lipsync":
+                        self.assertIsNone(quote(data)["usd"])
+                    with self.assertRaises(NanoodleError) as caught:
+                        self.submit(data)
+                    self.assertEqual(caught.exception.code, code)
+                    self.assertEqual(self.sent, [])

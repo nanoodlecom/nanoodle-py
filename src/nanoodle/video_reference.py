@@ -515,15 +515,22 @@ def check_video_ports(ntype, entry, opts, wired):
         check_port_cap(ports, _port_cap(ntype, entry, opts, word), entry.name, port_name, _port_type(word))
 
 
+def check_magixx_job(ntype, entry, opts, wired, has_prompt):
+    """Even pending options cannot add an Avatar job or supply the prompt."""
+    if entry.id != magixx.MODEL or entry.params is None:
+        return
+    if opts is not None or ntype == "lipsync":
+        magixx.check(ntype, video_job_opts(ntype, entry, opts or {}, wired), wired)
+    if not has_prompt:
+        raise NanoodleError("This mode needs a prompt. Describe the result you want.", code="missing-input")
+
+
 def _check_needed(ntype, entry, opts, wired, fields, has_prompt):
     """Raise when the saved mode is not for this step, an input the model cannot do without is missing, a keyframe has no
     time of its own, or two inputs rule each other out."""
     if entry.params is None:
         return
-    if entry.id == magixx.MODEL:
-        magixx.check(ntype, video_job_opts(ntype, entry, opts, wired), wired)
-        if not has_prompt:
-            raise NanoodleError("This mode needs a prompt. Describe the result you want.", code="missing-input")
+    check_magixx_job(ntype, entry, opts, wired, has_prompt)
     lost, ports = video_lost_mode(ntype, entry, opts), _ports(ntype, entry, opts)
     if lost:
         raise NanoodleError("This step can’t do “%s”. %s another mode or model." % (
