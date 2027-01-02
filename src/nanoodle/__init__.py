@@ -27,7 +27,7 @@ from .share import decode_share_fragment, decode_share_url, is_share_ref, share_
 from .workflow import NodeRun, RunResult, Workflow
 from .x402 import parse_nano_invoice
 
-__version__ = "0.28.2"
+__version__ = "0.28.3"
 
 __all__ = [
     "Workflow", "RunResult", "NodeRun",

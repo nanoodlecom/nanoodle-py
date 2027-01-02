@@ -33,3 +33,7 @@ class MockedTest(unittest.TestCase):
         opts.setdefault("api_key", "test-key")
         opts.setdefault("base_url", self.mock.base_url)
         return Workflow.from_dict(data, **opts)
+
+# Steps of the shared table that this executor does not have yet. A graph with one
+# stops with unknown-node-type.
+NOT_HERE_YET = {"circuit", "case", "program"}

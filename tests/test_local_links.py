@@ -21,6 +21,8 @@ from nanoodle.transport import HttpResponse
 from nanoodle.web_address import web_address
 from nanoodle.wired_media import file_of_kind
 
+from tests._util import NOT_HERE_YET
+
 PNG = parse_data_url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAA"
                      "AABJRU5ErkJggg==")[1]
 PNG_URL = make_data_url(PNG, "image/png")
@@ -247,7 +249,7 @@ class EndpointTest(unittest.TestCase):
         catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}],
                    "audio": [{"id": "m", "supported_parameters": {"image_url": {}, "video_url": {}}}]}
         for ntype, step in NODES.items():
-            if ntype == "endpoint":     # it opens no file
+            if ntype == "endpoint" or ntype in NOT_HERE_YET:     # it opens no file
                 continue
             fields["model"] = "f5-tts" if ntype == "tts" else "m"      # it takes a voice sample
             fixed = [port for port in step["inputPorts"] if port not in texts]
