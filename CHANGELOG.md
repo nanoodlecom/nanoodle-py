@@ -7,6 +7,9 @@
 - Its `network` output goes into the new `trained`, `trained2`… inputs of Game. The Game model is told what the network shows and how to call it, and the finished game runs it offline. Other outputs are a small `preview` page, pictures, a `guide` and a `report`.
 - `node-live` has `step`, `steps`, `examples`, `closeness`, `fight` and `training` while a network trains.
 
+### Fixed
+- With Pillow 13.1.0, which a new installation gets since 2027-01-02, PNG files with a palette lost their see-through parts.
+
 ## 0.28.3 (2027-01-02)
 
 ### Changed
