@@ -101,6 +101,7 @@ _NO_PROMPT = {
     "game": "no game idea — describe the game to build, or the change to make",
     "draw2d": "nothing to draw — describe the drawing, or the change to make",
     "build3d": "nothing to build — describe the 3D model, or the change to make",
+    "trainnet": "nothing to learn — describe what the network should make, or the change to it",
     "animated": "Describe how the 3D model should move.",
     "image": "no prompt",
     "tvideo": "no prompt — describe the video to generate",
@@ -813,7 +814,7 @@ _TOOLS = {"extractaudio": ("ffmpeg",), "soundtrack": ("ffmpeg",), "mixaudio": ("
           "overlayvideo": ("ffmpeg", "ffprobe", H264), "depthshift": ("ffmpeg", H264), "lettering": (CHROMIUM,),
           **dict.fromkeys(MOTION_FILMS, (CHROMIUM, "ffmpeg", H264)),
           "skeleton": (SANDBOX,), "localskeleton": (SANDBOX,), "moveset": (SANDBOX,),
-          "draw2d": (SANDBOX,), "build3d": (SANDBOX,), "animated": (SANDBOX,),
+          "draw2d": (SANDBOX,), "build3d": (SANDBOX,), "trainnet": (SANDBOX,), "animated": (SANDBOX,),
           "facerig": (SANDBOX,), "lipsync3d": (SANDBOX,), **dict.fromkeys(ART_STEPS, (SANDBOX,))}
 # type -> the ports whose pictures it draws, also those behind a link. For an SVG that takes Chromium.
 _ONE_PICTURE = re.compile(r"^image$")

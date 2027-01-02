@@ -244,7 +244,7 @@ class EndpointTest(unittest.TestCase):
         files = {"audio": make_data_url(MP3, "audio/mpeg"), "video": make_data_url(MP4, "video/mp4"), "image": PNG_URL}
         block = Path(__file__).parents[1] / "conformance/cases/media/fixtures/jaw.glb"
         model = make_data_url(block.read_bytes(), "model/gltf-binary")
-        texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list", *NETWORK_PORTS)
+        texts = ("a", "b", "text", "document", "multi_prompt", "keyframes", "element_list", "network", *NETWORK_PORTS)
         fields = {"model": "m", "prompt": "p", "text": "a.b", "width": "10", "q": "?", "question": "?"}
         catalog = {"model3d": [{"id": "m", "supported_parameters": {"parameters": {"texture_image_url": {}}}}],
                    "audio": [{"id": "m", "supported_parameters": {"image_url": {}, "video_url": {}}}]}
@@ -253,7 +253,8 @@ class EndpointTest(unittest.TestCase):
                 continue
             fields["model"] = "f5-tts" if ntype == "tts" else "m"      # it takes a voice sample
             fixed = [port for port in step["inputPorts"] if port not in texts]
-            many = [re.search("[a-z]+", family)[0] for family in step["inputPortFamilies"]]
+            # trained, trained2… of a Game bring text, like its other networks.
+            many = [re.search("[a-z]+", family)[0] for family in step["inputPortFamilies"] if "trained" not in family]
             for port in (*fixed, *(name + number for name in many for number in ("2", "3", "12"))):
                 # Once alone, and once beside a file on each other port.
                 beside, codes = [name for name in (*fixed, *(name + "4" for name in many)) if name != port], []

@@ -1,14 +1,25 @@
 # Changelog
 
-## 0.28.4 (2027-01-02)
+## 0.29.1 (2027-01-02)
 
 ### Fixed
+- Two-speaker avatars use the active speaker setting, including overrides from JSON and individual wires. Missing or incompatible voices stop a job before a paid request. LongCat 1.6 accepts recordings beyond 64 seconds and trims them to its billing limit.
 - VEED Fabric 2.0 defaults to 720p. Version and resolution wires now take effect before the first paid step. An unsupported pair or a recording over the selected version’s limit stops the job.
 - Avatar forecasts use the selected MagiHuman duration, the voice at 1080p for LTX 2.5, and the measured track for VibeMV. Fabric and PixVerse follow their selected versions and providers. Incompatible jobs and recordings outside published limits have no quote.
 - LTX 2.5 edits use the source dimensions and the selected operation’s billing rule. Where the output size is unknown the estimate uses the highest applicable rate and marks it as a guess.
 - MAGIXX now sends the intended text, starting frame, references, edit or extension. Check the prompt, seed, media and sound options before a writer or another paid step runs.
 - Video steps stop before spending on inputs the model cannot take. Estimates leave these steps unpriced. PixVerse v7 uses the selected provider's rates and checks the media and UTF-8 prompt limit for fal.
 - Source-video estimates account for measured clip lengths, reference totals, per-job rounding, output tiers, language, subtitle presets and sample counts. A minimum or an example clip no longer stands in for an unknown processing price. A strict estimate omits uncertain quotes.
+
+## 0.29.0 (2027-01-02)
+
+### Added
+- **Train Network** (`trainnet`), as in nanoodle-js 0.43.0. It trains a small neural network for a game: waves, flames, floors, creatures, heights. A chat model writes a program that makes examples, the step checks and improves it, and the network learns from 512 of them in Chromium on your own computer. The training costs nothing.
+- Its `network` output goes into the new `trained`, `trained2`… inputs of Game. The Game model is told what the network shows and how to call it, and the finished game runs it offline. Other outputs are a small `preview` page, pictures, a `guide` and a `report`.
+- `node-live` has `step`, `steps`, `examples`, `closeness`, `fight` and `training` while a network trains.
+
+### Fixed
+- With Pillow 13.1.0, which a new installation gets since 2027-01-02, PNG files with a palette lost their see-through parts.
 
 ## 0.28.3 (2027-01-02)
 

@@ -78,7 +78,7 @@ def open_upright(data, what="that image", svg_size=None, **limits):
         image = _eight_bits(image)
         if image.mode not in ("RGB", "RGBA", "L"):
             opaque = image.mode in ("CMYK", "YCbCr", "LAB", "HSV", "1") or (
-                image.mode == "P" and "transparency" not in image.info)
+                image.mode == "P" and not image.has_transparency_data)     # from Pillow 13.1.0 on, info does not say it
             image = image.convert("RGB" if opaque else "RGBA")
         elif "transparency" in image.info:  # one colour marked as clear
             image = image.convert("RGBA")

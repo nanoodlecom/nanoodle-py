@@ -3224,10 +3224,11 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
     if ntype == "facerig":
         _guess("Face Rig estimates one placement edit with a view of the face.")
         return chat_unit_usd(pricing, EST["craftLookIn"], EST["craftLookOut"])
-    if ntype in ("draw2d", "build3d", "animated"):
-        _guess("Animated estimates one motion edit. A longer plan or a correction can cost more."
-               if ntype == "animated" else "a drawing or a 3D model takes as many tokens as its model needs")
-        build = ntype != "animated" and not wiring.feeds(node, "drawing" if ntype == "draw2d" else "mesh")
+    if ntype in ("draw2d", "build3d", "trainnet", "animated"):
+        _guess("Animated estimates one motion edit. A longer plan or a correction can cost more." if ntype == "animated"
+               else "the program that makes the examples takes as many tokens as its model needs. The training itself is free"
+               if ntype == "trainnet" else "a drawing or a 3D model takes as many tokens as its model needs")
+        build = ntype != "animated" and not wiring.feeds(node, {"draw2d": "drawing", "trainnet": "network"}.get(ntype, "mesh"))
         look = not build or is_blank(f.get("rounds")) or js_number(f["rounds"]) != 0
         # At its own effort a model wrote about six times as much as at a low one.
         more = 1 if is_unset(f.get("reasoningEffort")) or f["reasoningEffort"] == "low" else 6

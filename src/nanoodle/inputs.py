@@ -14,7 +14,7 @@ from .documents import check_document, store_document
 from .errors import NanoodleError
 from .fields import (BOOLEAN_WORDS, color_of, is_blank, is_scalar, kind_name, known_word, number_of, shown,
                      safe_json, text_of, timeout_ms, wired_text)
-from .graph import ART_GENERATORS, GAME_NETWORKS, MOTION_FILMS, NETWORK_PORTS, NODE_TYPES
+from .graph import ART_GENERATORS, GAME_NETWORKS, MOTION_FILMS, NETWORK_PORTS, NODE_TYPES, TRAINED_PORT_RE
 from .iodef import INPUT_SPECS, SETTING_SPECS
 from .media import (MEDIA_INLINE_MAX, MediaRef, as_url, is_data_url, kind_of_file, make_data_url, media_from_file,
                     request_too_large)
@@ -63,7 +63,8 @@ _TEXT_KINDS = ("text", "textarea", "model")
 _READERS = {"number": (number_of, "a number"), "color": (color_of, "a color such as #efe6d2")}
 # Text arrives here, at every port called "text" and where a video step takes a list as JSON; every
 # other input port takes media. A document is always the file itself.
-_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode"), "llm": ("document",), "game": tuple(NETWORK_PORTS)}
+_TEXT_PORTS = {"join": ("a", "b"), "endpoint": ("url", "mode"), "llm": ("document",), "game": tuple(NETWORK_PORTS),
+               "trainnet": ("network",)}
 
 
 def _json_of(kind):
@@ -311,4 +312,5 @@ def wired_field(node, field, value):
 
 
 def takes_text(node, port):
-    return port == "text" or port in JSON_PORTS or port in _TEXT_PORTS.get(node.type, ())
+    return (port == "text" or port in JSON_PORTS or port in _TEXT_PORTS.get(node.type, ())
+            or node.type == "game" and bool(TRAINED_PORT_RE.fullmatch(port)))
