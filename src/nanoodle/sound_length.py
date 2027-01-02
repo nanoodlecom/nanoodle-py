@@ -164,7 +164,22 @@ def _track_seconds(data, track, clock, video):
     return ((ticks if last is None else min(ticks, last)) - first) / scale
 
 
-def _mp4_seconds(data, only_sound):
+def _track_size(data, track):
+    """The last two 16.16 fields of a complete track header are the display size."""
+    head = _box(data, track, b"tkhd")
+    if not head or head[0] >= head[1]:
+        return None
+    body, end = head
+    version = data[body]
+    if version > 1 or end - body != (96 if version else 84):
+        return None
+    width, height = struct.unpack_from(">II", data, end - 8)
+    if not width or not height or (width | height) & 0xffff:
+        return None
+    return {"width": width >> 16, "height": height >> 16}
+
+
+def _mp4_seconds(data, only_sound, video_info):
     movie, longest = None, 0
     for kind, _start, body, end in mp4cat.walk(data, 0, len(data)):
         if kind == b"moof":     # its times stand in many places
@@ -172,14 +187,19 @@ def _mp4_seconds(data, only_sound):
         if kind == b"moov":
             movie = movie or (body, end)
     clock = _box(data, movie, b"mvhd")
+    picture, pictures = None, 0
     for kind, _start, body, end in mp4cat.walk(data, *movie):
         handler = _box(data, (body, end), b"mdia", b"hdlr") if kind == b"trak" else None
         media = handler and data[handler[0] + 8:handler[0] + 12]
         if not media or (only_sound and media != b"soun"):
             continue
+        if video_info is not None and media == b"vide":
+            picture, pictures = (body, end), pictures + 1
         longest = max(longest, _track_seconds(data, (body, end), clock, media == b"vide"))
         if only_sound:
             break
+    if pictures == 1 and longest > 0:
+        video_info["size"] = _track_size(data, picture)
     return longest or None
 
 
@@ -207,14 +227,14 @@ def _flac_seconds(data):
     return ((data[21] & 15) * 2 ** 32 + int.from_bytes(data[22:26], "big")) / rate or None
 
 
-def stated_seconds(data, only_sound=False):
+def stated_seconds(data, only_sound=False, *, video_info=None):
     """How long a WAV, an MP3, an MP4, a FLAC, an OGG or a bare AAC plays, as its own bytes say. None when they do not, and
     for any other file. An MP4 plays as long as its longest track; ``only_sound``: its first sound, however long the
     picture is."""
     kind = sniff_mime(data)
     try:
         if mp4cat.is_mp4(data):
-            return _mp4_seconds(data, only_sound)
+            return _mp4_seconds(data, only_sound, video_info)
         if kind == "audio/flac":
             return _flac_seconds(data)
         if kind == "audio/ogg":
@@ -234,9 +254,9 @@ def heard_seconds(data):
     return math.inf if seconds is None else seconds
 
 
-def held_seconds(url):
+def held_seconds(url, *, video_info=None):
     """stated_seconds of a data: URL. What is wrong with a damaged one, its step says."""
     try:
-        return stated_seconds(media_bytes(url))
+        return stated_seconds(media_bytes(url), video_info=video_info)
     except NanoodleError:
         return None

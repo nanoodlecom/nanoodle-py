@@ -2740,7 +2740,8 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         if source_job:
             if source_job == "with_video_reference" and not _single_reference_clip(node, wiring, run.job_opts):
                 return None
-            seconds, certain = length_of(wiring.before(node, "video"), wiring, _num)
+            video_info = {"size": _fields(source)} if source_job == "veed/subtitles" else None
+            seconds, certain = length_of(wiring.before(node, "video"), wiring, _num, video_info=video_info)
             if not _gt(seconds, 0) or not math.isfinite(seconds):
                 return None
             if not certain:
@@ -2748,8 +2749,8 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             quote["inputVideoSeconds"] = seconds
             if source_job == "openjutsu":
                 quote["sourceImage"] = "image" in run.ports
-            if source_job == "veed/subtitles":
-                quote["inputVideoSize"] = _fields(source)
+            if video_info is not None:
+                quote["inputVideoSize"] = video_info["size"]
         # An avatar lasts as long as its voice, a lip-sync model on a clip bills that too, and an edit that is
         # sent no length lasts as long as its clip.
         by_source = lp.get("unit") == "input_video_second"
