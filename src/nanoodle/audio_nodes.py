@@ -9,7 +9,7 @@ from .billing import cost_from_headers, cost_from_json, cost_of
 from .catalog import catalog_item, supported
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL, clean_voice_error, clean_voice_extra, clean_voice_source
 from .errors import NanoodleError
-from .fields import is_blank, is_scalar, safe_json
+from .fields import is_blank, is_scalar, number_of, safe_json
 from .http_pool import origin_of
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, split_song, video_sound
 from .long_recording import limits_matter, sound_type, transcribe_in_parts
@@ -20,9 +20,10 @@ from .models import AUDIO_URL_MODELS, SONG_COUNT_RE, audio_dropped_keys
 from .music_files import with_music_files
 from .prompt_caps import SHORTEST_SPEECH, utf16_len
 from .reply import first_link
-from .speech_parts import speak_in_parts, texts_to_speak
+from .speech_parts import speak_in_parts, speech_input, texts_to_speak
 from .steps import DONE, FAILED, as_dict, failure_reason, job_status, model_of, prompt_of, text_field
-from .transcript import output_of, transcript_fields, transcript_job, transcript_source, transcript_text
+from .transcript import (QWEN_ASR, output_of, transcript_fields, transcript_job, transcript_language, transcript_source,
+                         transcript_text)
 from .transport import encode_multipart
 from .unset import js_parse_float, js_string, js_trim, js_truthy, well_formed
 from .voice_sample import with_voice_sample
@@ -58,10 +59,40 @@ def extra_json(node):
     return parsed
 
 
-def audio_params(node, row):
+def needs_speech_options(node, extra):
+    """Ask for a missing row only for models known to declare these options."""
+    if model_of(node) not in ("qwen-audio-4-tts", "qwen-audio-3.1-tts-plus", "qwen-audio-3.1-tts-flash",
+                              "heygen/heygen-voice", "heygen/heygen-voice/turbo"):
+        return False
+    fields = node.fields
+    return (("response_format" not in extra and fields.get("response_format") == "mp3")
+            or ("speed" not in extra and number_of(fields.get("speed")) not in (None, 1))
+            or ("instructions" not in extra and not is_blank(fields.get("instructions")))
+            or any(isinstance(extra.get(key), str) and extra[key] for key in ("instructions", "instruction")))
+
+
+def check_instructions(node, row, extra, wired_fields=()):
+    """Check the final instructions in Unicode code points, including any spaces sent to the model."""
+    rule = as_dict(as_dict(supported(row)).get("instructions"))
+    limit = number_of(rule.get("max_length"))
+    if not isinstance(limit, int) or not 0 < limit < 2 ** 53:
+        return
+    own = node.fields.get("instructions")
+    if "instructions" in wired_fields or is_blank(own):
+        own = None
+    values = [extra.get("instructions", own)]
+    if rule.get("alias") == "instruction":
+        values.append(extra.get("instruction"))
+    if any(isinstance(value, str) and len(value) > limit for value in values):
+        raise NanoodleError("Voice instructions can be at most %d character%s. Shorten them or choose another model."
+                            % (limit, "" if limit == 1 else "s"), code="invalid-setting")
+
+
+def audio_params(node, row, extra=None):
     """(what a Music, Speech or Remix request sends: the step's own settings, and the advanced parameters over them;
     the entries of not_sent)."""
-    extra, (send, not_sent) = extra_json(node), audio_settings(node, row)
+    extra = extra_json(node) if extra is None else extra
+    send, not_sent = audio_settings(node, row)
     body, dropped = {**send, **extra}, ()
     if node.type != "tts":
         # The step keeps one track, so more must never be ordered: without a count
@@ -76,11 +107,6 @@ def audio_params(node, row):
             dropped = ("repainting_start", "repainting_end")
     return {k: v for k, v in body.items() if k not in dropped}, [
         entry for entry in not_sent if entry.get("key", entry["field"]) not in (*extra, *dropped)]
-
-
-def _audio_params(engine, node):
-    """The request keys of a Speech or Remix step."""
-    return engine.own_settings(node, audio_params(node, catalog_item(engine.catalog, "audio", model_of(node))))
 
 
 def opens_track(node, row):
@@ -184,22 +210,33 @@ def run_music(engine, node, inp, on_cost):
 
 def run_tts(engine, node, inp, on_cost):
     text = prompt_of(node, "no text")
-    body = with_voice_sample(engine, node, as_url(inp.get("audio")), _audio_params(engine, node))
-    row = (engine.find_row(node) if utf16_len(text) > SHORTEST_SPEECH
-           else catalog_item(engine.catalog, "audio", model_of(node)))
+    advanced = extra_json(node)
+    override = speech_input(node, advanced)
+    row = catalog_item(engine.catalog, "audio", model_of(node))
+    if not row and (utf16_len(override or text) > SHORTEST_SPEECH or needs_speech_options(node, advanced)):
+        # A wire may have supplied the model or its settings only after preflight.
+        row = engine.find_row(node)
+        check_instructions(node, row, advanced)
+    body = engine.own_settings(node, audio_params(node, row, advanced))
+    body = with_voice_sample(engine, node, as_url(inp.get("audio")), body)
+    if override is not None:
+        # Otherwise the full input replaces each part in _request_body.
+        del body["input"]
 
     def speak(part, job=None):
         return _generate(engine, node, on_cost, part, body, job)
-    texts = texts_to_speak(node, text, {"audio": [row] if row else []}, engine.prompt_caps)
-    return {"audio": engine._media_ref(
-        speak(text) if len(texts) < 2 else speak_in_parts(engine, node, texts, [model_of(node), body], speak))}
+    texts = texts_to_speak(node, text, {"audio": [row] if row else []}, engine.prompt_caps, override=override)
+    sound = (speak(texts[0]) if texts is not None and len(texts) == 1
+             else speak_in_parts(engine, node, texts, [model_of(node), body], speak, row))
+    return {"audio": engine._media_ref(sound)}
 
 
 def run_remix(engine, node, inp, on_cost):
     text = prompt_of(node, "no prompt — describe the cover / extension first")
-    body = _audio_params(engine, node)
+    row = catalog_item(engine.catalog, "audio", model_of(node))
+    body = engine.own_settings(node, audio_params(node, row))
     body.pop("audio", None)
-    body.update(remix_track(node, as_url(inp["audio"]), catalog_item(engine.catalog, "audio", model_of(node))))
+    body.update(remix_track(node, as_url(inp["audio"]), row))
     return {"audio": engine._media_ref(_generate(engine, node, on_cost, text, body))}
 
 
@@ -256,9 +293,13 @@ def _transcription(engine, node, on_cost, params, source, as_link):
             params, "file", "audio." + (mime.partition("/")[2].partition("/")[0] or "mp3"), data, mime or "audio/mpeg")))
 
     def upload(mime, data):
-        row = engine.find_row(node) if limits_matter(params["model"], len(data)) else None
+        model = params["model"]
+        row = (engine.find_row(node) if limits_matter(model, len(data))
+               else catalog_item(engine.catalog, "audio", model))
         parts = transcribe_in_parts(engine, node, data, mime, source, row, params, ask)
-        return ask(data, mime) if parts is None else parts
+        if parts is not None:
+            return parts
+        return ask(data, "audio/wav" if model == QWEN_ASR else mime)
     if not as_link:
         return upload(*_sound_file(engine, source))
     try:
@@ -314,11 +355,12 @@ def _poll_transcription(engine, node, on_cost, job):
 
 
 def run_transcribe(engine, node, inp, on_cost):
-    row, output = catalog_item(engine.catalog, "audio", model_of(node)), output_of(node)
+    model, output = model_of(node), output_of(node)
+    row = catalog_item(engine.catalog, "audio", model)
     source = transcript_source(as_url(inp.get("audio")), node.fields.get("url"))
-    params = {"model": model_of(node), "language": js_trim(text_field(node, "language")) or "auto",
-              **transcript_fields(output, row)}
-    as_link = as_dict(supported(row)).get("supports_remote_url") is not False and re.match("https:", source, re.I)
+    params = {"model": model, "language": transcript_language(node), **transcript_fields(output, row, model)}
+    as_link = (model != QWEN_ASR and as_dict(supported(row)).get("supports_remote_url") is not False
+               and re.match("https:", source, re.I))
     text, missing = transcript_text(_transcription(engine, node, on_cost, params, source, as_link), output)
     if missing:
         engine.sent_changed(node, "output-missing", "the model sent no %s, so this is the plain text" % missing)

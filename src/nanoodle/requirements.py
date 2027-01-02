@@ -9,7 +9,7 @@ import re
 from functools import partial
 
 from .atelier import check_design_settings
-from .audio_nodes import extra_json, remix_track
+from .audio_nodes import check_instructions, extra_json, remix_track
 from .catalog import (MODEL3D_IMAGE_DEFAULT, catalog_item, chat_model_can, image_limit, model3d_input_mods, no_entry,
                       takes_no_prompt)
 from .chat_nodes import decide_limits
@@ -32,7 +32,7 @@ from .linked_sound import NO_CLIP, NO_SONG
 from .long_recording import check_held_recording
 from .lora import air_params, lora_params
 from .mask import check_mask_source
-from .media import MEDIA_INLINE_MAX, as_url, check_inline_clip, is_data_url, is_svg_url
+from .media import MEDIA_INLINE_MAX, as_url, check_inline_clip, is_data_url, is_svg_url, media_bytes
 from .model3d_request import (check_json_settings, check_meshes, check_paint_model, place_pictures, plan_pictures,
                               settings_in_use)
 from .model_needs import check_needs, check_port_cap
@@ -46,15 +46,16 @@ from .qr_code import check_qr_picture, check_sides, own_sides, qr_contents
 from .saved_drawing import check_drawing
 from .sound_files import least_sound
 from .sound_limit import check_held_length
-from .speech_parts import check_speech_texts, texts_to_speak
+from .speech_parts import check_speech_texts, planned_speech, speech_input
 from .split_text import check_names, split_text
 from .steps import as_dict, model_of, port_number
-from .transcript import output_of, transcript_fields, transcript_source
+from .transcript import QWEN_ASR, output_of, transcript_fields, transcript_language, transcript_source
 from .unset import _JS_SPACE, js_string, js_trim
 from .video_jobs import needs_video_list
 from .video_reference import (VIDEO_STEPS, check_quote, check_video_ports, check_video_wires, shots_for_prompt,
                               video_entry)
 from .voice_sample import check_voice_sample, needs_converting
+from .wav import about as wav_about
 
 # Steps that send fields.model as it stands. The others have a default.
 MODEL_STEPS = frozenset(t for t, spec in NODE_TYPES.items()
@@ -647,7 +648,7 @@ def _check_animation(fields, wired):
 
 def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(), lists=None, picture=None,
                text_wired=False, spoken="", link=lambda port: None, meshes=lambda port: (), sources=lambda port: (),
-               sure_motion_port=lambda port: True, taken=()):
+               sure_motion_port=lambda port: True, taken=(), prompt_caps=None):
     """Raise the first reason ``node`` cannot run.
 
     ``ports``: the input ports that have a value. ``wired_fields``: fields whose
@@ -712,8 +713,12 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     if node.type == "transcribe":
         if "audio" not in ports and "url" not in wired_fields:
             transcript_source(None, node.fields.get("url"))
-        if not wired_fields & {"model", "output"}:
-            transcript_fields(output_of(node), catalog_item(catalog, "audio", model_of(node)))
+        if "model" not in wired_fields:
+            model = model_of(node)
+            if model == QWEN_ASR and "language" not in wired_fields:
+                transcript_language(node)
+            if "output" not in wired_fields:
+                transcript_fields(output_of(node), catalog_item(catalog, "audio", model), model)
     if node.type == "image" and "model" not in wired_fields and (row := catalog_item(catalog, "image", model_of(node))):
         check_needs("image", row)
     if node.type == "edit":
@@ -725,7 +730,11 @@ def check_step(node, ports, wired_fields=(), catalog=None, media=None, blank=(),
     if node.type == "music" and "model" not in wired_fields:
         check_music_files(node, catalog, ports, lambda port: link(port) or text_kind(media.get(port)), extra)
     if node.type == "tts" and "model" not in wired_fields:
-        check_speech_texts(texts_to_speak(node, spoken, catalog))
+        if extra is not None:
+            advanced, row = extra(), catalog_item(catalog, "audio", model_of(node))
+            check_instructions(node, row, advanced, wired_fields)
+            texts = planned_speech(node, spoken, catalog, prompt_caps, speech_input(node, advanced))
+            check_speech_texts(texts, row)
         check_voice_sample(model_of(node), catalog, "audio" in ports, link("audio"), extra)
     message = _missing_text(node, ports, wired_fields, catalog)
     if message:
@@ -803,6 +812,9 @@ def needed_tools(node, ports, wired_fields, svg, blank, sound, catalog, taken=()
 
 def _own_tools(node, ports, wired_fields, sound, catalog):
     fields = node.fields
+    if node.type == "transcribe" and "model" not in wired_fields and model_of(node) == QWEN_ASR:
+        # Our own WAV reader also handles float samples. Other formats require a decoder before any paid step.
+        return ("ffmpeg",) if is_data_url(sound) and not wav_about(media_bytes(sound)) else ()
     if node.type == "tts":
         converts = "model" not in wired_fields and needs_converting(model_of(node), sound, catalog)
         return ("ffmpeg",) if converts else ()

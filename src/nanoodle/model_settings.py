@@ -464,7 +464,7 @@ def word_list(values):
     return values if isinstance(values, list) and values and all(isinstance(v, str) for v in values) else None
 
 
-def catalog_format(params):
+def catalog_format(params, *, speech=False):
     """The file types a catalog row lists, and the request key they go out under."""
     upload = as_dict(params.get("upload_audio_format"))
     options = upload.get("options") if isinstance(upload.get("options"), list) else ()
@@ -478,7 +478,25 @@ def catalog_format(params):
     # flac choice came back as mp3.
     listed = as_dict(params.get("output_format"))
     values, default = word_list(listed.get("values")), listed.get("default")
-    return values and {"key": "output_format", "values": values, "default": "mp3" if default is None else default}
+    if values:
+        return {"key": "output_format", "values": values, "default": "mp3" if default is None else default}
+    if speech:
+        listed = as_dict(params.get("response_format"))
+        values, default = word_list(listed.get("values")), listed.get("default")
+        if values and all(js_trim(v) for v in values):
+            return {"key": "response_format", "values": values, "default": default if default in values else None}
+    return None
+
+
+def speech_speed(params):
+    """The speed range and default, only for a complete pair of positive numbers."""
+    speed = as_dict(params.get("speed"))
+    limits = range_of(speed)
+    if not limits or limits[0] <= 0:
+        return None
+    low, high = limits
+    default = number_of(speed.get("default"))
+    return low, high, default if default is not None and low <= default <= high else 1
 
 
 def track_modes(row):
@@ -499,7 +517,7 @@ def audio_settings(node, row):
     has_range = unlisted or None not in (known.get("min_duration"), known.get("max_duration"))
     billed_by_second = unlisted or js_number(as_dict(row.get("pricing")).get("per_second")) > 0
     voices = known.get("voices")
-    file_type = _rule_for(AUDIO_FORMAT_MODELS, model) if unlisted else catalog_format(params)
+    file_type = _rule_for(AUDIO_FORMAT_MODELS, model) if unlisted else catalog_format(params, speech=node.type == "tts")
 
     def put_text(field):
         if is_filled(fields.get(field)):
@@ -604,8 +622,13 @@ def audio_settings(node, row):
             put_text("voice")
         put_language()
         speed = number_of(fields.get("speed"))
-        if speed not in (None, 1):
-            send["speed"] = speed
+        if speed is not None:
+            limits = speech_speed(known)
+            used = _clamp(speed, *limits[:2]) if limits else speed
+            if used != speed:
+                not_sent.append({"field": "speed", "value": speed, "used": used})
+            if used != (limits[2] if limits else 1):
+                send["speed"] = used
         put_text("instructions")
         put_format()
     elif node.type == "remix":

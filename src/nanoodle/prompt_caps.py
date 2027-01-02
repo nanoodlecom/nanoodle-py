@@ -25,7 +25,7 @@ llm node's system prompt goes to the model exactly as its author wrote it. To in
 workflow produces.
 
 The image/video catalogs advertise no prompt limit at all (checked live 2026-07-26), hence
-the probed table below. Audio caps ARE catalog metadata (supported_parameters.max_chars)
+the probed table below. Audio caps ARE catalog metadata (max_chars or a billed max_input_bytes)
 and are read from the opt-in catalog instead — never listed here. An absent id means no cap
 found, or never probed: unknown stays unconstrained, which matches this library's
 permissive-gate rule everywhere else.
@@ -38,6 +38,8 @@ import re
 from collections.abc import Mapping
 from typing import Any, Optional
 
+from .catalog import catalog_item, supported
+from .fields import number_of
 from .unset import js_string, js_trim
 
 # Character caps by model id. Mirrors nanoodle-js PROMPT_CAPS verbatim.
@@ -123,22 +125,26 @@ def _node_fields(node):
     return getattr(node, "fields", None) or {}
 
 
-def _catalog_max_chars(catalog, model_id):
-    """audio catalog metadata: supported_parameters.max_chars (nanoodle-js catItem)."""
-    if not catalog or not model_id:
+def weights_han(row):
+    return (supported(row) or {}).get("character_weighting") == (
+        "Han characters count twice. Other Unicode code points count once.")
+
+
+def utf8_speech_cap(row):
+    """A byte limit applies only alongside byte pricing and without a character limit."""
+    params = supported(row) or {}
+    cap = number_of(params.get("max_input_bytes"))
+    if (not isinstance(cap, int) or not 0 < cap < 2 ** 53 or (number_of(params.get("max_chars")) or 0) > 0
+            or weights_han(row) or "voice-design" in js_string(row.get("id")).lower()):
         return None
-    items = catalog.get("audio") if isinstance(catalog, dict) else None
-    for item in items or []:
-        if isinstance(item, dict) and item.get("id") == model_id:
-            params = item.get("supported_parameters") or {}
-            cap = params.get("max_chars")
-            return cap or None
-    return None
+    pricing = row.get("pricing")
+    rate = number_of(pricing.get("per_thousand_utf8_bytes")) if isinstance(pricing, dict) else None
+    return cap if rate is not None and rate > 0 else None
 
 
 def prompt_cap(node: Any, catalog: Optional[Mapping[str, list]] = None, learned: Optional[Mapping[str, int]] = None,
                fields: Optional[Mapping[str, Any]] = None) -> Optional[int]:
-    """The prompt character cap for a node, or None when the model has none / we know none.
+    """The prompt cap in the model's units, or None when the model has none / we know none.
 
     ``learned`` (a dict of "kind:id" -> cap) wins over the table: it came from this account
     hitting this model today, and the table is a snapshot. ``fields`` overrides the node's
@@ -153,7 +159,13 @@ def prompt_cap(node: Any, catalog: Optional[Mapping[str, list]] = None, learned:
     if hit:
         return hit
     if kind == "audio":
-        return _catalog_max_chars(catalog, model_id)
+        row = catalog_item(catalog, kind, model_id)
+        cap = number_of((supported(row) or {}).get("max_chars"))
+        if isinstance(cap, int) and cap > 0:
+            return cap
+        if speaks_in_parts({"type": _node_type(node), "fields": src}):
+            return utf8_speech_cap(row)
+        return None
     return (PROMPT_CAPS.get(kind) or {}).get(model_id) or None
 
 

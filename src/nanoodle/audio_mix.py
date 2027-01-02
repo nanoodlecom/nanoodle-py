@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from .errors import NanoodleError
 from .fields import number_of, round_half_up
-from .local_media import _data_url_from_file, _failed, _ffmpeg, _run_args, _write_bytes, work_folder
+from .local_media import _NoAudioStream, _data_url_from_file, _failed, _ffmpeg, _run_args, _write_bytes, work_folder
 from .media import media_bytes
 from .sound_length import heard_seconds
 from .unset import js_string
@@ -19,7 +19,6 @@ LONGEST_MIX = 20 * 60       # seconds
 NO_SOUND = "Connect at least one sound."
 MIX_TOO_LONG = "The result would be longer than 20 minutes. Use shorter sounds."
 _NO_SOUND = "the audio input has no sound in it"
-_SILENT = "matches no streams"      # what ffmpeg says of a file without a sound track
 _MIX_RATE, _VIDEO_RATE = 44100, 48000
 # A video's sound may start late or have holes. Silence fills them, so that it stays with the pictures.
 _WITH_PICTURES = "aresample=async=1:first_pts=0"
@@ -160,18 +159,19 @@ def mix_soundtrack(video, audio, seconds, loop, volumes, folder, ra):
         if not own.frames:
             raise _failed("the sound track is empty")
         parts.append((own, 0, volumes[0]))
+    except _NoAudioStream:
+        pass  # A silent video gets the new sound alone.
     except NanoodleError as error:
         if error.code != "media-failed":
             raise
-        if _SILENT not in str(error):
-            raise _failed("Couldn’t read the video’s own sound. Turn off “keep the video’s own sound”, "
-                          "or use an MP4 file.") from None
+        raise _failed("Couldn’t read the video’s own sound. Turn off “keep the video’s own sound”, "
+                      "or use an MP4 file.") from None
     with open(audio, "rb") as f:
         length = min(seconds, heard_seconds(f.read()))
     try:
         added = _decode(audio, _VIDEO_RATE, length, ra)
-    except NanoodleError as error:
-        raise _failed(_NO_SOUND) if _SILENT in str(error) else error
+    except _NoAudioStream:
+        raise _failed(_NO_SOUND) from None
     if not added.frames:
         raise _failed(_NO_SOUND)
     parts.append((_repeated(added, frames) if loop else added, 0, volumes[1]))

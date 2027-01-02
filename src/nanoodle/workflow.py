@@ -209,7 +209,8 @@ class Workflow(object):
         deadline = None if limit is None else time.monotonic() + limit
         catalog, engine = self.catalog, self._make_engine(None)
         values = {"specs": self.inputs, "unlisted": self._unlisted_inputs, "setting_specs": self.settings,
-                  "inputs": self._normalize_inputs(inputs), "settings": settings, "base_url": engine.base_url}
+                  "inputs": self._normalize_inputs(inputs), "settings": settings, "base_url": engine.base_url,
+                  "prompt_caps": self._prompt_caps}
         plan = plan_run(self._copy_graph(), catalog=catalog, **values)
         check_access(plan.graph, bool(self._api_key) or self._payment is not None, self._api_key, engine.base_url)
         check_programs(plan.steps, catalog, deadline, cancel)

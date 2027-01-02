@@ -168,13 +168,32 @@ def _end(p):
     _forget_child(p)
 
 
+class _NoAudioStream(NanoodleError):
+    """ffmpeg could open the file, but could not select its first sound track."""
+
+    code = "media-failed"
+
+
+_LOG_PREFIX = r"^(?:\[[^\]\r\n]+\][ \t]*)*"
+_NO_AUDIO_MAP = re.compile(rf"{_LOG_PREFIX}Stream map '([01]:a:0)' matches no streams\.?\r?$", re.I | re.M)
+# FFmpeg 8 can omit the selector. Only its adjacent option error identifies the missing stream.
+_EMPTY_AUDIO_MAP = re.compile(
+    rf"{_LOG_PREFIX}Stream map '' matches no streams\.?\r?\n"
+    rf"(?:{_LOG_PREFIX}To ignore this, add a trailing '\?' to the map\.?\r?\n)?"
+    rf"{_LOG_PREFIX}Failed to set value '([01]:a:0)' for option 'map': Invalid argument\.?\r?$", re.I | re.M)
+
+
 def _exit_error(bin_name, p, said):
-    message = "%s failed (exit %s): %s" % (
-        bin_name, p.returncode, _TEMP_PATH.sub("", said)[-400:] or "no message")
+    # A long output path can push the diagnostic out of the last 400 characters. Keep only the map.
+    missing = (_NO_AUDIO_MAP.search(said) or _EMPTY_AUDIO_MAP.search(said)) if bin_name == "ffmpeg" else None
+    detail = "Stream map '%s' matches no streams." % missing[1].lower() if missing else _TEMP_PATH.sub("", said)[-400:]
+    message = "%s failed (exit %s): %s" % (bin_name, p.returncode, detail or "no message")
     # Popen reports a negative signal number. ffmpeg handles Ctrl-C and SIGTERM itself and exits with 255.
     if p.returncode == 255 or any(-p.returncode == getattr(signal, name, None)
                                   for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")):
         return MediaProgramStopped(message)
+    if missing:
+        return _NoAudioStream(message)
     return NanoodleError(message, code="media-failed")
 
 
@@ -518,7 +537,7 @@ def _cut_with_ffmpeg(data, url, start, length, sound, default, ra, on_reduced):
             else:
                 write("-ac", "1", "-ar", str(wav.SPEECH_RATE if isinstance(sound, str) else sound))
         except NanoodleError as error:
-            if re.search("does not contain any stream|no audio|matches no streams", str(error), re.I):
+            if isinstance(error, _NoAudioStream) or re.search("does not contain any stream|no audio", str(error), re.I):
                 raise _failed("this clip has no sound in it — pick one that has, or turn on audio in the step that "
                               "makes the video") from None
             if re.search("Invalid data|could not find codec", str(error), re.I):
@@ -1125,7 +1144,7 @@ def mux_soundtrack(video_url, audio_url, loop=False, fetcher=None,
         except NanoodleError as error:
             if error.code != "media-failed":
                 raise
-            if "matches no streams" in str(error):
+            if isinstance(error, _NoAudioStream):
                 raise _failed("the audio input has no sound in it") from None
             # MP4 cannot hold this picture format, so encode it. H.264 needs even sides.
             clip = _probe_clip(v_path, ra)

@@ -12,8 +12,9 @@ from functools import partial
 from typing import NamedTuple
 
 from .atelier import check_design_sources
+from .audio_nodes import extra_json
 from .branches import is_answer, is_run_if, plan_branches
-from .catalog import MODEL_KINDS
+from .catalog import MODEL_KINDS, catalog_item
 from .content import absolute_link
 from .errors import NanoodleError, UnsupportedNodeError
 from .fields import is_blank, timeout_ms
@@ -46,8 +47,9 @@ from .run_only_if import opens_run_if
 from .saved_settings import needs_entry
 from .setting_ports import is_setting_port
 from .shared_inputs import static_competing_input_issues
-from .speech_parts import texts_to_speak
+from .speech_parts import planned_speech, speech_input
 from .steps import as_dict, model_of, text_field, until
+from .transcript import QWEN_ASR
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 from .video_jobs import needs_video_list
@@ -269,7 +271,8 @@ def _brought_fields(node, links, text_of):
 
 
 class _Planner(object):
-    def __init__(self, graph, order, wires, certain, catalog, is_last, base_url):
+    def __init__(self, graph, order, wires, certain, catalog, is_last, base_url, prompt_caps=None):
+        self.prompt_caps = prompt_caps
         self.graph, self.order, self.wires, self.catalog, self.is_last = graph, order, wires, catalog, is_last
         self.certain, self.base_url = certain, base_url     # certain: the ids of the steps that are sure to run
         self.text_of = known_texts(graph, wires)
@@ -298,17 +301,35 @@ class _Planner(object):
     def _bringing(self, nid):
         return list(filter(self._brings, self.wires.inbound(nid)))
 
-    def _spoken(self, node):
-        """The text of a Speech step, or "" while only the run can tell. A blank optional input leaves the step's own."""
+    def _speech_source(self, node):
+        """The text known before the run, and whether it came from an explicit input."""
         if node.type != "tts":
-            return ""
-        brought = brought_to("prompt", self._fills(node), self.text_of)
-        return "" if brought is UNKNOWN else text_field(node, "prompt") if brought is None else brought
+            return "", False
+        fills = self._fills(node)
+        advanced = brought_to("extraJson", fills, self.text_of)
+        if advanced is UNKNOWN:
+            return "", False
+        if advanced is None:
+            advanced = node.fields.get("extraJson")
+        if advanced:
+            model = self._model(node)
+            if model is UNKNOWN:
+                return "", False
+            ready = Node(node.id, node.type, {"model": model, "extraJson": advanced})
+            try:
+                override = speech_input(ready, extra_json(ready))
+            except NanoodleError:
+                return "", False   # check_step reports invalid settings for steps that will run
+            if override is not None:
+                return override, True
+        brought = brought_to("prompt", fills, self.text_of)
+        text = "" if brought is UNKNOWN else text_field(node, "prompt") if brought is None else brought
+        return text, False
 
     def _is_long(self, node):
         """A long text or recording goes out in parts, and the list says how long they are."""
         if node.type == "tts":
-            return utf16_len(self._spoken(node)) > SHORTEST_SPEECH
+            return utf16_len(self._speech_source(node)[0]) > SHORTEST_SPEECH
         if node.type != "transcribe":
             return False
         model, sounds = self._model(node), (
@@ -320,8 +341,11 @@ class _Planner(object):
     def _is_joined(self, node):
         """Does this Speech step join the sounds of a text that it has to cut?"""
         model = self._model(node) if node.type == "tts" else UNKNOWN
-        return model is not UNKNOWN and len(texts_to_speak(
-            Node(node.id, node.type, {"model": model}), self._spoken(node), self.catalog)) > 1
+        if model is UNKNOWN:
+            return False
+        text, explicit = self._speech_source(node)
+        ready = Node(node.id, node.type, {"model": model})
+        return len(planned_speech(ready, text, self.catalog, self.prompt_caps, text if explicit else None) or []) > 1
 
     def _is_listed_job(self, node, model, fills):
         """Only the entry of a model says how to ask for some jobs of a video, what becomes of the prompt beside a list of
@@ -334,6 +358,9 @@ class _Planner(object):
 
     def lacks_list(self, node, planned=None):
         fills, model = self._fills(node), self._model(node)
+        if node.type == "transcribe" and model == QWEN_ASR:
+            # The only language is auto. A large file can still benefit from tighter published limits.
+            return not self.is_last and self._is_long(node) and not catalog_item(self.catalog, "audio", model)
         if planned is None:
             try:
                 fields = {**node.fields, **self._brings_early(node, fills)}
@@ -532,7 +559,7 @@ class _Planner(object):
         ports = [port for port, is_filled in filled.items() if is_filled]
         self._check_written_links(node, ports, links)
         return PlannedStep(ready, ports, filled.keys() - ports, later, media, svg, self._lists(ready, links),
-                           self._spoken(node),
+                           self._speech_source(node)[0],
                            {link.from_port for link in wires.outbound(node.id)}, None)
 
 
@@ -555,7 +582,8 @@ def check_steps(planner, steps):
             check_step(step.node, step.ports, step.later, planner.catalog, step.media, step.blank, step.lists, picture,
                        "text" in step.taken, step.spoken, planner.link_to(node), planner.meshes_to(node),
                        sources=partial(sources_of, graph, wires.inbound(node.id)),
-                       sure_motion_port=partial(planner.sure_motion_port, node.id), taken=step.taken)
+                       sure_motion_port=partial(planner.sure_motion_port, node.id), taken=step.taken,
+                       prompt_caps=planner.prompt_caps)
             planner.check_words(node)
             check_still_render(wires.inbound(node.id), planner.still_of, lambda link: True)
             _check_locked_inputs(step.node, {*step.ports, *step.blank, *step.later})
@@ -679,7 +707,7 @@ def _has_own_check(graph, wires, spec):
                                        or wires.fed(spec.node_id, "multi_prompt"))
 
 
-def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, base_url, is_last=False):
+def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog, base_url, is_last=False, prompt_caps=None):
     """Apply the caller's values to ``graph`` (a copy owned by this run) and check the whole run. Raises when it
     cannot work. ``is_last``: the model lists that were missing have been asked for."""
     check_structure(graph)
@@ -717,7 +745,7 @@ def plan_run(graph, *, specs, unlisted, setting_specs, inputs, settings, catalog
     # The steps that will run unless an earlier one fails, and whose failure ends the run.
     steps = [node for node in graph.nodes.values()
              if node.id not in may_skip and node.fields.get("onError") != "skip"]
-    planner = _Planner(graph, order, wires, {node.id for node in steps}, catalog, is_last, base_url)
+    planner = _Planner(graph, order, wires, {node.id for node in steps}, catalog, is_last, base_url, prompt_caps)
     planned = check_steps(planner, steps)
     check_avatar_sounds(graph, steps, wires, {spec.node_id for spec, _value in found})
     return Plan(graph, order, wires, planned, planner.missing())

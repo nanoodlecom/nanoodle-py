@@ -11,11 +11,12 @@ from .fields import number_of
 from .graph import Node
 from .image_options import row_options
 from .model_settings import (catalog_format, choices_of, image_lists, image_settings, range_of, range_values,
-                             sample_rule, temperature_limits, track_modes, video_settings, word_list)
+                             sample_rule, speech_speed, temperature_limits, track_modes, video_settings, word_list)
 from .models import SOUND_EFFECT_RE, TEMPERATURE_LOCKED_RE
 from .price_tables import video_lora_on
 from .source_shape import source_shape
 from .steps import as_dict, model_of
+from .transcript import QWEN_ASR
 from .unset import _JS_SPACE, js_number, js_string, js_truthy
 from .video_jobs import params_of, show_when_ok, video_job_row
 from .video_reference import Entry, video_entry, video_job
@@ -142,7 +143,7 @@ def _sound_settings(node, row, catalog):
         return out
     length = {"min": params.get("min_duration"), "max": params.get("max_duration")}
     has_length = None not in length.values()
-    file_type = catalog_format(params)
+    file_type = catalog_format(params, speech=node.type == "tts")
     types = _list(file_type["values"] if file_type else _SOUND_TYPES)
     if node.type == "music":
         if has_length:
@@ -161,7 +162,8 @@ def _sound_settings(node, row, catalog):
         spoken = as_dict(params.get("language"))
         if word_list(spoken.get("values")):
             add("language", "Language", _languages(spoken))
-        add("speed", "Speed", low=0.25, high=2)
+        low, high, _ = speech_speed(params) or (0.25, 2, 1)
+        add("speed", "Speed", low=low, high=high)
         add("response_format", "Format", types)
     elif node.type == "remix":
         if has_length and js_number(as_dict(row.get("pricing")).get("per_second")) > 0:
@@ -246,7 +248,9 @@ class SettingKit(object):
 
 def setting_kit(node, catalog):
     """The SettingKit of a step with its fields, its model among them. None when no list has the model, so that no
-    text can be read. A chat model needs none."""
+    text can be read. Chat and Qwen's automatic language setting need no list."""
     kind = MODEL_KINDS.get(node.type)
     row = kind and catalog_item(catalog, kind, model_of(node))
+    if node.type == "transcribe" and model_of(node) == QWEN_ASR:
+        row = {"supported_parameters": {"supported_languages": ["auto"]}}
     return None if kind and kind != "chat" and not row else SettingKit(node, catalog, row)

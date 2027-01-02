@@ -83,11 +83,11 @@ For chat models, the full estimated input selects the context tier. A catalog va
 | Other video as source | the length that is sent, else `duration` of the step before, or the longer one of the clip and the sound for its lips. The rate is the one for an edit, else the one for a reference video | the length is not sent and [not certain](#the-length-of-the-step-before), it is none that the model lists, the clip and the sound differ in length, the list has a price by the frame, or a price of its own for a clip and does not say that only the new seconds are billed, or it lists no clip among the inputs of the model. Models that bill by the second of source video are `unpriced` when the step before has no `duration`. A price that follows the size of the clip is the one for 1080p, as a guess |
 | Music, Remix | the length on the step, held to the range in the list as the run does, else the default in the list, else 30 seconds | the price depends on a length that nobody states |
 | Music for a video | the same with the default for a video, but not longer than the video and not below the least length for one. [The rule](SPEC-engine.md#a-picture-or-a-video-for-music) | the length of the video is [not certain](#the-length-of-the-step-before) and matters |
-| Speech | the text, else 600 characters. Each of its [parts](#steps-in-parts) on its own | — |
+| Speech | the text sent in each [part](#steps-in-parts), or 600 billing units when the text is unknown | the price depends on text that a wire will supply at run time |
 | Transcribe | the length of the recording, else 30 seconds. Each of its [parts](#steps-in-parts) on its own | the price depends on it and it is [not certain](#the-length-of-the-step-before) |
 | Split song, Sound for video | the seconds that [the run tells](SPEC-engine.md#split-song-and-sound-for-video) for a song or a clip of that length, else for 180 and for 5 seconds | the length is [not certain](#the-length-of-the-step-before) |
 | Clean voice | the length of the recording, else 30 seconds. With a sound and a clip wired, Clean voice sends the sound | the price depends on it and it is [not certain](#the-length-of-the-step-before) |
-| Price per minute | every started minute | — |
+| Price per minute | every started minute unless the transcription terms specify a different rule | — |
 | Per song or per sample | the number that is sent, else the default in the list, else the most it allows | the list has no default |
 | Price per block of megapixels (Topaz) | the rate of the algorithm for every started block, by the size of the picture and the factor, or by the target size | no algorithm is named and their prices differ, or the size of the picture is not known |
 | Price per megapixel of the source (MoGe) | every started megapixel, after the picture is made smaller for the model | the size of the picture is not known |
@@ -104,8 +104,16 @@ For a few video models the list gives only a minimum, and this package has the m
 A long text for `tts` and a long recording for `transcribe` go out [in parts](SPEC-engine.md#paid-parts), each a request with a price of its own. Minimum charges and started minutes count for each.
 
 - `requests` is their number when it is above 1, and `note` says it in words, or why the run refuses the step.
-- `requests_at_most` stands there for a recording by link: the number when NanoGPT cannot open the link. `usd` is then for one request.
-- The number for `transcribe` takes for granted that ffmpeg can write Opus. A computer where it cannot needs more parts.
+- On models that accept links, `requests_at_most` gives the number of requests if NanoGPT cannot open the link. `usd` is then for one request.
+- For models that accept Opus, the estimate assumes ffmpeg can write it. A computer where it cannot may need more parts.
+
+For `transcribe`, a reservation of `ceil(verified_input_audio_seconds)` or a `rounding` of `ceil` with a one-second billing increment counts each started second. A 1.2-second recording reserves two seconds, including silence. Multiple uploads use their average length and carry a guess because the cuts can move. A `proportional` rate uses fractional seconds within the minimum and maximum billable limits. For instance, Scribe v3 has a ten-second minimum. These rules apply per request. The final charge comes from the provider's response.
+
+For Speech, a known text wire replaces the saved prompt in the estimate. For models that accept `input` and can speak in parts, `extraJson.input` replaces that text before splitting. A short override goes out verbatim, once.
+
+The same units determine the request limit and the price. A row can specify that each Han character counts twice and each other Unicode code point counts once. A row with both `max_input_bytes` and `per_thousand_utf8_bytes` and no character limit or Han weighting counts UTF-8 bytes. For example, `A日😀` takes eight bytes. Each character stays intact when the executor splits the text.
+
+Qwen Audio 4 ASR accepts only uploaded PCM WAV files. The executor downloads a link itself and converts or splits the recording as needed. Each upload must last 1 to 300 seconds and the whole request must fit in 4 MiB. The estimate never downloads a link.
 
 ### The length of the step before
 
@@ -139,6 +147,8 @@ It is a guess when a wire sets the `duration`, `model`, `modelOpts`, one of its 
 - Keys that look like they change the price make it a guess: another model, a number of outputs, media, a LoRA, a length or size under another name.
 - Other keys are not looked at, except with `strict`.
 - When a length is in both places, the dearer one counts.
+
+When audio has no explicit length, the estimate can use `supported_parameters.duration.default` if the model leaves the length fixed and lists no other default. For a Speech request that sends `extraJson.duration`, the estimate keeps the higher of the model's default price and the price for the requested duration. With a five-second default at $0.0025 per second, a wire asking for two seconds sends two seconds and estimates $0.0125. A wire asking for eight seconds sends eight seconds and estimates $0.02. Both estimates are guesses, so strict mode leaves them unpriced.
 
 ### Always a guess
 
