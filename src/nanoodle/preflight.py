@@ -217,6 +217,13 @@ def _check_locked_inputs(node, wired):
             raise NanoodleError("%s is empty" % label, code="missing-input")
 
 
+# The Avatar jobs whose audio limits and prices recognize a recording in a known Text or Choice.
+_INLINE_AVATAR_AUDIO = {
+    FABRIC, "pixverse/music-video/vibemv", "davinci-magihuman", "pruna-ai/p-video-2-pro/text-to-video",
+    "lightricks/ltx-2.5/fast", "lightricks/ltx-2.5/pro", "heygen/avatar-6", "heygen/avatar-6/turbo",
+}
+
+
 def _held_media(graph, wires, source, port=None):
     """What a wire to ``port`` will bring, when that is known now: the clip or picture an upload step
     already holds, or the list a Text step holds for a video step. None when only the run can tell."""
@@ -576,9 +583,11 @@ class _Planner(object):
         if node.type == "model3d":      # the ports show the sides of the saved model
             filled = move_views(filled, model_of(node), model_of(ready), self.catalog)
         ports = [port for port, is_filled in filled.items() if is_filled]
-        if node.type == "lipsync" and "model" not in later and model_of(ready) == FABRIC and "audio" in ports:
-            # A known text wire can carry the complete recording, just like an upload.
-            media["audio"] = media.get("audio") or self._written_to("audio", links)
+        if (node.type == "lipsync" and "model" not in later and model_of(ready) in _INLINE_AVATAR_AUDIO
+                and "audio" in ports and not media.get("audio")):
+            recording = self._written_to("audio", links)
+            if is_data_url(recording):
+                media["audio"] = recording
         if node.type in ("tvideo", "ivideo", "vedit") and "model" not in later and model_of(ready) == magixx.MODEL:
             # A text step can provide a known URL just as an upload can.
             magixx.check_references(ports, lambda port: media.get(port) or self._written_to(port, links))

@@ -117,7 +117,7 @@ class FabricTest(unittest.TestCase):
             node = Node("job", "lipsync", {"model": MODEL, "modelOpts": {"version": version}})
             held = {"audio": make_data_url(wav(limit + .2, 1000), "audio/wav")}
             check_held_length(node, held, {"video": [ROW]})
-            with self.assertRaisesRegex(NanoodleError, "takes up to %d s" % limit):
+            with self.assertRaisesRegex(NanoodleError, f"takes up to {limit} s"):
                 held = {"audio": make_data_url(wav(limit + .21, 1000), "audio/wav")}
                 check_held_length(node, held, {"video": [ROW]})
         url = "https://files.example/sound.wav"
@@ -138,3 +138,5 @@ class FabricTest(unittest.TestCase):
                     self.assertIsNone(avatar(ROW, seconds, **fields)["usd"])
         self.assertIsNone(avatar(ROW, 4, modelOpts={"version": "2.0"}, resolution="480p")["usd"])
         self.assertIsNone(avatar(ROW, 4, modelOpts={"resolution": "1080p"})["usd"])
+        conflict = dict(ROW, pricing=dict(ROW["pricing"], per_second_by_resolution={"480p": .50}))
+        self.assertIsNone(avatar(conflict, 4)["usd"])

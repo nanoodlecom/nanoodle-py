@@ -59,9 +59,10 @@ from .image_options import image_model_opts, option_cost, row_options
 from .inputs import wired_field
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
 from .lora import takes_lora
+from .media import is_data_url
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views, settings_in_use
 from .model_needs import incompatible_video_input
-from .model_settings import FABRIC, audio_settings, fabric_version, image_settings, video_settings
+from .model_settings import audio_settings, fabric_version, image_settings, video_settings
 from .models import LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys, current_model
 from .motion_plan import director_target
 from .music_files import least_for_video, music_file_key
@@ -73,6 +74,7 @@ from .price_tables import (_dict, _first, _guess, _jmax, _js_keys, _key, _num, _
                            _truthy, pick_by_res, pick_obj_by_res, video_lora_on)
 from .prompt_caps import speaks_in_parts, utf8_speech_cap, utf16_len
 from .setting_ports import option_key
+from .sound_length import held_seconds
 from .speech_parts import speech_counter
 from .steps import port_number, text_field
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
@@ -80,8 +82,8 @@ from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk
 from .video_price import (FRAME_LIMIT_BILLING, LTX_SOURCES, OPENJUTSU_IMAGES, frame_limited_billing, guess_clip_length,
                           ltx_second_rate, output_seconds_only, video_input_job, video_job_usd,
                           video_listed_usd, video_ref_fee_usd, video_source_job, video_source_usd)
-from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
-                              video_sent_keys, with_shot_secs)
+from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_lost_mode,
+                              video_ref_counts, video_sent_keys, with_shot_secs)
 
 # Fallback assumptions when a run's real quantity isn't knowable up front.
 EST = {"llmInTokens": 1000, "llmOutTokens": 500, "motionIn": 950, "ttsChars": 600,
@@ -2241,6 +2243,15 @@ def _lipsync_audio_seconds(node, wiring, port="audio", *, measured=None):
     return Length(avatar_audio_est_seconds(src, txt, seconds), known)
 
 
+def _avatar_track(node, wiring):
+    """Measured audio, including an inline file sent by a known Text or Choice."""
+    voice = known_text(node, wiring, "audio")
+    if is_data_url(voice):
+        seconds = held_seconds(voice)
+        return Length(seconds, seconds is not None)
+    return length_of(wiring.before(node, "audio"), wiring)
+
+
 def _vibemv_usd(pricing, params, resolution, track):
     """VibeMV publishes the rates in resolution labels and its time window on audio_url.
     The reduced catalog keeps only the choices and minimum, so check that shape before
@@ -2259,7 +2270,7 @@ def _vibemv_usd(pricing, params, resolution, track):
     if rate is None or not isinstance(options, list):
         return None
     selected = next((o for o in options if _dict(o).get("value") == resolution), None)
-    if not selected or selected.get("label") not in (None, "%s ($%.2f/second)" % (resolution, rate)):
+    if not selected or selected.get("label") not in (None, f"{resolution} (${rate:.2f}/second)"):
         return None
     return math.ceil(track.seconds) * rate
 
@@ -2273,11 +2284,11 @@ def _fabric_usd(node, wiring, pricing, version, resolution):
             or pricing.get("unit") != "USD/input_audio_second"):
         return None
     # The model-wide rates duplicate the default version's table.
-    base = _dict(pricing.get("versions")).get(js_string(pricing.get("default_version") or "1.0"))
-    listed = pricing.get("per_second_by_resolution")
-    if listed is not None and listed != _dict(base).get("per_second_by_resolution"):
+    base = _dict(pricing.get("versions")).get(js_string(pricing.get("default_version")))
+    default_rates, listed = _dict(base).get("per_second_by_resolution"), pricing.get("per_second_by_resolution")
+    if listed is not None and default_rates and listed != default_rates:
         return None
-    actual = length_of(wiring.before(node, "audio"), wiring)
+    actual = _avatar_track(node, wiring)
     seconds = actual.seconds
     if not actual.known:
         seconds = _lipsync_audio_seconds(node, wiring, measured=actual).seconds
@@ -2858,7 +2869,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             free_form(False)
             resolution = _first(sent.get("resolution"), opts.get("resolution"),
                                 _dict(pp.get("resolution")).get("default"))
-            return _vibemv_usd(pg, pp, resolution, length_of(wiring.before(node, "audio"), wiring))
+            return _vibemv_usd(pg, pp, resolution, _avatar_track(node, wiring))
         if (version := fabric_version(node, m, opts)) is not None:
             free_form(False)
             resolution = _first(sent.get("resolution"), opts.get("resolution"), version.get("default_resolution"))
@@ -2937,13 +2948,32 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             # LTX 2.5's duration and resolution controls apply to text and image jobs.
             # The audio job follows the voice at 1080p even when other settings go out.
             ltx_audio = ntype == "lipsync" and model_id in ("lightricks/ltx-2.5/fast", "lightricks/ltx-2.5/pro")
-            measured = length_of(wiring.before(node, "audio"), wiring) if ltx_audio else None
+            heygen = (ntype == "lipsync" and model_id in ("heygen/avatar-6", "heygen/avatar-6/turbo")
+                      and pg.get("unit") == "generated_video_second"
+                      and _gt(_num(pg.get("maximum_input_audio_seconds")), 0))
+            pruna = (ntype == "lipsync" and model_id == "pruna-ai/p-video-2-pro/text-to-video"
+                     and run.job_opts.get("generation_mode") == "talking-avatar")
+            measured = _avatar_track(node, wiring) if ltx_audio or heygen or pruna else None
             secs, known = _lipsync_audio_seconds(node, wiring, measured=measured)
-            if ltx_audio:
-                if secs is None or not _gt(_num(_dict(pg.get("per_second_by_resolution")).get("1080p")), 0):
+            if measured is not None:
+                # Input limits apply before rounding. These rows do not say how
+                # fractions are billed, so price the started second as a guess.
+                raw = measured.seconds if known else secs
+                if not _gt(raw, 0) or not math.isfinite(raw):
                     return None
-                if known and not float(measured.seconds).is_integer():
+                if heygen:
+                    if raw > _num(pg["maximum_input_audio_seconds"]):
+                        return None
+                    _guess("the model bills generated video seconds, which can differ from the voice length")
+                if pruna and not 1 <= raw <= 180:
+                    return None
+                if known and not heygen and not float(raw).is_integer():
                     _guess("the catalog does not say how fractional input seconds are rounded")
+                secs = math.ceil(raw)
+            if ltx_audio:
+                rate = _num(_dict(pg.get("per_second_by_resolution")).get("1080p"))
+                if pg.get("currency") != "USD" or not _gt(rate, 0):
+                    return None
                 quote["resolution"] = "1080p"
             if dubs:
                 follows, (clip_seconds, clip_known) = "clip or its sound", _source_seconds(node, wiring, "video")
@@ -3494,10 +3524,15 @@ def _priced_node(node, model, wiring):
     if MODEL_KINDS.get(node.type) == "video":
         if incompatible_video_input(node.type, model):
             return None, []
-        if node.fields.get("model") in (pixverse.MODEL, FABRIC):
+        if node.fields.get("model") == pixverse.MODEL or node.type == "lipsync":
             try:
                 node = _video_options_for_quote(node, model, wiring)
             except NanoodleError:
+                return None, []
+        if node.type == "lipsync":
+            # Check the actual choice before video_job_row narrows the row to talking-avatar.
+            entry = video_entry({"video": [model]}, model.get("id"))
+            if entry.params and video_lost_mode(node.type, entry, _opts(node.fields)):
                 return None, []
         node, model, open_shots = _video_job_of(node, model, wiring)
     if not takes_lora(node, model):
