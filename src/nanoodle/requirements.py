@@ -568,7 +568,7 @@ def _check_held_media(node, ports, media, wired_fields, catalog):
         from .video_overlay import check_overlay_start
         check_overlay_start(node.fields.get("start"), held("video"))
     if "model" not in wired_fields:
-        check_held_length(node, media, catalog)
+        check_held_length(node, media, catalog, wired_fields)
         if node.type == "transcribe":
             check_held_recording(sound, model_of(node), catalog_item(catalog, "audio", model_of(node)))
     if node.type == "inpaint":      # other steps make a picture smaller; this one has to fit its mask

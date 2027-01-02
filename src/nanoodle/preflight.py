@@ -576,6 +576,9 @@ class _Planner(object):
         if node.type == "model3d":      # the ports show the sides of the saved model
             filled = move_views(filled, model_of(node), model_of(ready), self.catalog)
         ports = [port for port, is_filled in filled.items() if is_filled]
+        if node.type == "lipsync" and "model" not in later and model_of(ready) == FABRIC and "audio" in ports:
+            # A known text wire can carry the complete recording, just like an upload.
+            media["audio"] = media.get("audio") or self._written_to("audio", links)
         if node.type in ("tvideo", "ivideo", "vedit") and "model" not in later and model_of(ready) == magixx.MODEL:
             # A text step can provide a known URL just as an upload can.
             magixx.check_references(ports, lambda port: media.get(port) or self._written_to(port, links))

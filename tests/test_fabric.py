@@ -4,9 +4,12 @@ import json
 import unittest
 
 from nanoodle import NanoodleError, Workflow
+from nanoodle.graph import Node
+from nanoodle.media import make_data_url
+from nanoodle.sound_limit import check_held_length
 from nanoodle.transport import HttpResponse
 from tests.test_avatar_prices import avatar, menu
-from tests.test_video_modes import wav
+from tests.test_video_jobs import wav
 
 MODEL = "veed-fabric-1.0"
 V1 = {"default_resolution": "480p", "per_second_by_resolution": {"480p": .10, "720p": .20},
@@ -21,20 +24,28 @@ ROW = {"id": MODEL, "capabilities": {"image_to_video": True, "audio_input": True
 
 
 class FabricTest(unittest.TestCase):
-    def run_job(self, *, options=None, resolution=None, wires=None, writers=None, row=ROW, seconds=4):
+    def run_job(self, *, options=None, resolution=None, wires=None, writers=None, row=ROW, seconds=4, source="text"):
         nodes = [{"id": "job", "type": "lipsync", "fields": {
             "model": MODEL, "modelOpts": options or {}, "resolution": resolution}}]
         links = []
-        texts = {"audio": wav(seconds), "image": "https://files.example/f.png", **(wires or {}), **(writers or {})}
+        voice = make_data_url(wav(seconds, 1000), "audio/wav")
+        texts = {"audio": voice, "image": "https://files.example/f.png", **(wires or {}), **(writers or {})}
         for port, value in texts.items():
-            source = ({"type": "llm", "fields": {"model": "chat", "prompt": port}} if port in (writers or {})
-                      else {"type": "text", "fields": {"text": value}})
-            nodes.append({"id": port, **source})
-            links.append({"from": {"node": port, "port": "text"}, "to": {"node": "job", "port": port}})
+            kind, fields, out = "text", {"text": value}, "text"
+            if port in (writers or {}):
+                kind, fields = "llm", {"model": "chat", "prompt": port}
+            elif port == "audio" and source == "aupload":
+                kind, fields, out = "aupload", {"audio": value}, "audio"
+            elif port == "audio" and source == "choice":
+                kind, fields = "choice", {"options": value}
+            nodes.append({"id": port, "type": kind, "fields": fields})
+            links.append({"from": {"node": port, "port": out}, "to": {"node": "job", "port": port}})
         self.requests, self.jobs = [], []
 
         def http(method, url, body=None, **kwargs):
             self.requests.append(url)
+            if url.endswith("/sound.wav"):
+                return HttpResponse(200, {"content-type": "audio/wav"}, wav(seconds))
             if url.endswith("/chat/completions"):
                 port = json.loads(body)["messages"][-1]["content"]
                 reply = {"choices": [{"message": {"content": writers[port]}}]}
@@ -82,6 +93,37 @@ class FabricTest(unittest.TestCase):
         with self.assertRaises(NanoodleError):
             self.run_job(resolution="480p", writers={"modelOpts.version": "2.0"})
         self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.jobs, [])
+
+    def test_known_tracks_fail_before_a_writer_but_pending_versions_can_make_them_fit(self):
+        for source in ("text", "choice", "aupload"):
+            with self.subTest(source=source), self.assertRaises(NanoodleError) as caught:
+                self.run_job(seconds=121, source=source, writers={"resolution": "720p"})
+            self.assertEqual(caught.exception.code, "unsupported-model-input")
+            self.assertEqual(self.requests, [])
+        for writers in ({"modelOpts.version": "2.0"}, {"modelOpts": '{"version":"2.0"}'}):
+            job = self.run_job(seconds=121, options={"version": "1.0"}, writers=writers)
+            self.assertEqual(job["version"], "2.0")
+        with self.assertRaisesRegex(NanoodleError, "takes up to 120 s"):
+            self.run_job(seconds=121, wires={"modelOpts.version": "1.0"}, writers={"modelOpts": '{"version":"2.0"}'})
+        self.assertEqual(self.requests, [])
+        with self.assertRaises(NanoodleError):
+            self.run_job(seconds=121, options={"version": "2.0"}, writers={"modelOpts.version": "1.0"})
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.jobs, [])
+
+    def test_audio_limit_keeps_encoder_tolerance_and_checks_linked_recordings_before_submit(self):
+        for version, limit in (("1.0", 120), ("2.0", 300)):
+            node = Node("job", "lipsync", {"model": MODEL, "modelOpts": {"version": version}})
+            held = {"audio": make_data_url(wav(limit + .2, 1000), "audio/wav")}
+            check_held_length(node, held, {"video": [ROW]})
+            with self.assertRaisesRegex(NanoodleError, "takes up to %d s" % limit):
+                held = {"audio": make_data_url(wav(limit + .21, 1000), "audio/wav")}
+                check_held_length(node, held, {"video": [ROW]})
+        url = "https://files.example/sound.wav"
+        with self.assertRaisesRegex(NanoodleError, "takes up to 120 s"):
+            self.run_job(seconds=121, wires={"audio": url})
+        self.assertEqual(self.requests, [url])
         self.assertEqual(self.jobs, [])
 
     def test_rate_minimum_and_measured_ceiling_belong_to_the_selected_version(self):
