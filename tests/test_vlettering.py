@@ -27,7 +27,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qsl
 
 from nanoodle import NanoodleError, RunError, Workflow
-from nanoodle.chromium import PageServer, _PageRequest
+from nanoodle.chromium import LIMIT_S, PageServer, _PageRequest
 from nanoodle.engine import Engine
 from nanoodle.iodef import SETTING_SPECS
 from nanoodle.media import make_data_url
@@ -321,6 +321,23 @@ class DrawnFilmTest(unittest.TestCase):
         failed = caught.exception.result.nodes["x"]
         self.assertEqual((failed.code, str(failed.error)), (code, message))
 
+    @contextlib.contextmanager
+    def picture_limit(self, name, handler, seconds):
+        """Shorten the picture deadline only after the browser reaches the chosen request."""
+        step_limit, arrivals = Engine._step_limit_now, []
+
+        def shortened(engine):
+            limit = step_limit(engine)
+            return (limit[0] - LIMIT_S + seconds, limit[1]) if limit and arrivals else limit
+
+        def receive(*args):
+            arrivals.append(time.monotonic())
+            return handler(*args)
+
+        with patch.object(Engine, "_step_limit_now", shortened), patch.object(_Film, name, receive):
+            yield arrivals
+        self.assertTrue(arrivals)
+
     def test_a_film_that_takes_longer_than_the_limit(self):
         real = _Film.film
 
@@ -328,21 +345,22 @@ class DrawnFilmTest(unittest.TestCase):
             time.sleep(1)
             real(self, query, pieces)
         events = []
-        with patch.object(_Film, "film", slow), patch("nanoodle.chromium.LIMIT_S", 9):
-            began = time.monotonic()
+        with self.picture_limit("film", slow, 9) as arrivals:
             result = film(duration="0.4").run(on_progress=events.append)
-        self.assertGreater(time.monotonic() - began, 12)
+        self.assertGreater(arrivals[-1] - arrivals[0], 9)
+        self.assertGreater(time.monotonic() - arrivals[0], 12)
         self.assertEqual(result["Film"].bytes()[4:8], b"ftyp")
         self.assertTrue(all(event["message"] == "drawing… %d%%" % event["percent"]
                             for event in events if event["type"] == "node-note"))
 
     def test_a_stuck_film_ends(self):
+        def block(page, *_):
+            end = time.monotonic() + 60  # Bound cleanup even if closing the film breaks.
+            while not page._closed and time.monotonic() < end:
+                time.sleep(0.02)
+
         for name in ("film", "clip"):
-            stuck = threading.Event()
-            self.addCleanup(stuck.set)
-            with (self.subTest(name), patch("nanoodle.chromium.LIMIT_S", 9),
-                  patch.object(_Film, name, lambda *_: stuck.wait(60))):
-                threading.Timer(25, stuck.set).start()
+            with self.subTest(name), self.picture_limit(name, block, 0):
                 self.ends(film(video=clip() if name == "clip" else None, duration="1"), "timeout",
                           "Video lettering: no new picture for two minutes")
 
