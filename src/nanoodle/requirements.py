@@ -37,6 +37,7 @@ from .media import MEDIA_INLINE_MAX, as_url, check_inline_clip, is_data_url, is_
 from .model3d_request import (check_json_settings, check_meshes, check_paint_model, place_pictures, plan_pictures,
                               settings_in_use)
 from .model_needs import check_needs, check_port_cap
+from .model_settings import FABRIC, fabric_version, video_settings
 from .models import AUDIO_LYRICS_MODEL_RE, IMG_INPUT_ROLES, MESH_MODE_MODELS, PROMPT_OPTIONAL_RE
 from .motion_director import check_director
 from .music_files import check_music_files
@@ -449,6 +450,22 @@ def _check_compare(node, ports, wired_fields, media):
             compare_text(node.fields, media["text"])
 
 
+def _check_fabric(node, row, options, wired_fields):
+    """A Fabric version has its own resolutions within the model's shared menu."""
+    version = fabric_version(node, row, options)
+    if version is None:
+        return
+    if not version:
+        raise NanoodleError("Choose a listed Fabric version.", code="invalid-setting")
+    if "resolution" in wired_fields:
+        return
+    sent, _ = video_settings(node, row, options)
+    resolution = sent.get("resolution", options.get("resolution"))
+    rates = as_dict(version.get("per_second_by_resolution"))
+    if rates and resolution is not None and (not isinstance(resolution, str) or resolution not in rates):
+        raise NanoodleError("Choose a resolution supported by this Fabric version.", code="invalid-setting")
+
+
 def _check_video(node, in_order, wired_fields, media, link, catalog):
     """Refuse a video step whose model lacks something, or cannot take what is wired. ``in_order`` are its ports."""
     model = model_of(node)
@@ -465,6 +482,8 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
         if row:
             check_needs(node.type, row)
         check_magixx_job(node.type, entry, None, in_order, has_prompt)
+        if model == FABRIC and "version" in as_dict(node.fields.get("modelOpts")):
+            _check_fabric(node, row, node.fields["modelOpts"], wired_fields)
         return
 
     def check(options):
@@ -473,6 +492,7 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
         check_video_ports(node.type, entry, options, in_order)
         if row:
             check_needs(node.type, row)
+            _check_fabric(node, row, options, wired_fields)
         check_quote(entry, options)
         check_video_wires(node.type, entry, options, in_order, media, node.fields, has_prompt)
         check_video_links(node, entry, options, in_order, link)

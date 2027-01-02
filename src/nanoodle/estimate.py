@@ -61,7 +61,7 @@ from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_
 from .lora import takes_lora
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views, settings_in_use
 from .model_needs import incompatible_video_input
-from .model_settings import audio_settings, image_settings, video_settings
+from .model_settings import FABRIC, audio_settings, fabric_version, image_settings, video_settings
 from .models import LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys, current_model
 from .motion_plan import director_target
 from .music_files import least_for_video, music_file_key
@@ -2264,6 +2264,29 @@ def _vibemv_usd(pricing, params, resolution, track):
     return math.ceil(track.seconds) * rate
 
 
+def _fabric_usd(node, wiring, pricing, version, resolution):
+    """Fabric bills started audio seconds at the selected version's rates."""
+    rates = _dict(version.get("per_second_by_resolution"))
+    rate = _num(rates.get(resolution)) if isinstance(resolution, str) else None
+    least, most = _num(version.get("minimum_billable_duration")), _num(version.get("maximum_duration"))
+    if (not _gt(rate, 0) or not _gt(least, 0) or not _gt(most, 0) or most < least
+            or pricing.get("unit") != "USD/input_audio_second"):
+        return None
+    # The model-wide rates duplicate the default version's table.
+    base = _dict(pricing.get("versions")).get(js_string(pricing.get("default_version") or "1.0"))
+    listed = pricing.get("per_second_by_resolution")
+    if listed is not None and listed != _dict(base).get("per_second_by_resolution"):
+        return None
+    actual = length_of(wiring.before(node, "audio"), wiring)
+    seconds = actual.seconds
+    if not actual.known:
+        seconds = _lipsync_audio_seconds(node, wiring, measured=actual).seconds
+        _guess("the price follows the length of the voice, which is not known")
+    if seconds is None or not 0 < seconds <= most:
+        return None
+    return max(least, math.ceil(seconds)) * rate
+
+
 def _source_seconds(node, wiring, *ports):
     """(length, known) of the sound or the clip that the step before hands on. The length is
     None when that step has none. The first port with a wire counts, as in the run."""
@@ -2342,20 +2365,20 @@ def _saved_video_media(value):
     return value is not None and value != [] and not (isinstance(value, str) and _NO_REFS_TEXT_RE.fullmatch(value))
 
 
-def _pixverse_for_quote(node, model, wiring):
-    """A known options object replaces the saved one before individual option wires select the provider."""
+def _video_options_for_quote(node, model, wiring):
+    """A known options object replaces the saved one before individual option wires apply."""
     supplied = known_text(node, wiring, "modelOpts")
     if supplied not in (None, UNKNOWN):
         try:
             ready = _as_step(node, modelOpts=wired_field(node, "modelOpts", supplied))
             links = [wire for wire in wiring.wires(node) if option_key(wire.to_port)]
-            ready.fields, _ = planned_settings(ready, pixverse.MODEL, links,
+            ready.fields, _ = planned_settings(ready, model["id"], links,
                                                lambda wire: known_text(node, wiring, wire.to_port), {"video": [model]})
             node = ready
         except NanoodleError:
             pass  # As in with_known_settings, leave an unreadable wire to the run.
     opts = _opts(node.fields)
-    if pixverse.uses_fal(pixverse.MODEL, opts):
+    if pixverse.uses_fal(model["id"], opts):
         prompt = known_text(node, wiring, "prompt")
         if prompt is None:
             prompt = text_field(node, "prompt")
@@ -2836,6 +2859,10 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             resolution = _first(sent.get("resolution"), opts.get("resolution"),
                                 _dict(pp.get("resolution")).get("default"))
             return _vibemv_usd(pg, pp, resolution, length_of(wiring.before(node, "audio"), wiring))
+        if (version := fabric_version(node, m, opts)) is not None:
+            free_form(False)
+            resolution = _first(sent.get("resolution"), opts.get("resolution"), version.get("default_resolution"))
+            return _fabric_usd(node, wiring, pg, version, resolution)
         mode = _first(run.job_opts.get("mode"), _dict(sp.get("defaults")).get("mode"), _dict(pp.get("mode")).get("default"), "auto")
         if (pg.get("duration_meter") == "requested_whole_seconds"
                 and (_truthy(pg.get("text_to_video_per_duration")) or _truthy(pg.get("image_to_video_per_duration")))
@@ -3467,9 +3494,9 @@ def _priced_node(node, model, wiring):
     if MODEL_KINDS.get(node.type) == "video":
         if incompatible_video_input(node.type, model):
             return None, []
-        if node.fields.get("model") == pixverse.MODEL:
+        if node.fields.get("model") in (pixverse.MODEL, FABRIC):
             try:
-                node = _pixverse_for_quote(node, model, wiring)
+                node = _video_options_for_quote(node, model, wiring)
             except NanoodleError:
                 return None, []
         node, model, open_shots = _video_job_of(node, model, wiring)

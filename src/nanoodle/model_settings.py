@@ -351,6 +351,21 @@ _VIDEO_KEYS = (
 
 
 _VIDEO_SHAPES = {"landscape": "16:9", "portrait": "9:16", "square": "1:1"}
+FABRIC = "veed-fabric-1.0"
+
+
+def fabric_version(node, row, copies):
+    """The selected Fabric price row. None means no version table, {} an unknown version."""
+    if node.type != "lipsync" or model_of(node) != FABRIC:
+        return None
+    pricing = as_dict(as_dict(row).get("pricing"))
+    versions = as_dict(pricing.get("versions"))
+    if not versions:
+        return None
+    params = as_dict(as_dict(supported(row)).get("parameters"))
+    default = pricing.get("default_version") or as_dict(params.get("version")).get("default") or "1.0"
+    version = copies.get("version", default)
+    return as_dict(versions.get(version)) if isinstance(version, str) else {}
 
 
 def _size_parts(text):
@@ -395,7 +410,12 @@ def video_settings(node, row, copies=None):
     for field, keys in _VIDEO_KEYS:
         value, always = fields.get(field), field in ("aspect", "duration")
         key = next((key for key in keys if js_truthy(params.get(key))), None)
-        default, fit = _choice_of(params[key], send.get("size", copies.get("size"))) if key else (None, None)
+        param = params[key] if key else None
+        if key == "resolution" and (version := fabric_version(node, row, copies)):
+            # Fabric's shared selector lists both versions. Only its default changes with the version.
+            if version.get("default_resolution"):
+                param = dict(as_dict(param), default=version["default_resolution"])
+        default, fit = _choice_of(param, send.get("size", copies.get("size"))) if key else (None, None)
         if is_unset(value):
             if not is_unset(default) and (always or is_unset(copies.get(key))):
                 send[key] = default

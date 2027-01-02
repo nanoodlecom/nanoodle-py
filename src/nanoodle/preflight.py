@@ -33,6 +33,7 @@ from .long_recording import limits_matter
 from .media import MEDIA_INLINE_MAX, as_url, is_data_url, is_media_link, is_svg_url
 from .missing_outputs import check_still_render, is_still_render
 from .model3d_request import is_mesh_link, move_views, needs_model3d_entry, wired_meshes
+from .model_settings import FABRIC
 from .models import SVG_MODELS
 from .motion_director import check_motion_targets
 from .own_links import LINKED_SOUND_STEPS, check_written_link
@@ -451,14 +452,20 @@ class _Planner(object):
             fields, known = planned_settings(planned, model, fills, self._setting_text, self.catalog)
         later = {port for port in self._pending(node) - brought.keys() - known
                  if brought_to(port, fills, self.text_of) is not None}
-        if MODEL_KINDS.get(node.type) == "video" and model == pixverse.MODEL:
-            # A writer replaces the saved options. The provider wire is applied after that JSON.
+        if MODEL_KINDS.get(node.type) == "video" and model in (pixverse.MODEL, FABRIC):
+            # A writer replaces the saved options. An individual setting wire wins over that JSON.
+            key = "provider" if model == pixverse.MODEL else "version"
+            port = "modelOpts." + key
             if "modelOpts" in later:
                 brought["modelOpts"] = {}
-            if ("modelOpts" in brought and "modelOpts.provider" in known
-                    and brought_to("modelOpts.provider", fills, self._setting_text) not in (UNKNOWN, None)):
-                provider = as_dict(fields.get("modelOpts")).get("provider")
-                brought["modelOpts"] = {**as_dict(brought["modelOpts"]), "provider": provider}
+            if ("modelOpts" in brought and port in known
+                    and brought_to(port, fills, self._setting_text) not in (UNKNOWN, None)):
+                chosen = as_dict(fields.get("modelOpts"))
+                brought["modelOpts"] = {**as_dict(brought["modelOpts"])}
+                if key in chosen:
+                    brought["modelOpts"][key] = chosen[key]
+                else:
+                    brought["modelOpts"].pop(key, None)
         # The list is asked for next, and then all this is checked again.
         return {**fields, **brought}, later | {"model"} if waits else later
 
