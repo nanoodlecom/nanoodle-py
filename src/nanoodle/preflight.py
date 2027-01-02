@@ -43,7 +43,7 @@ from .planned_settings import (UNKNOWN, brought_to, known_texts, lacks_list, pla
                                refuse_answers, refuse_unread)
 from .prompt_caps import SHORTEST_SPEECH, utf16_len
 from .qr_code import or_plain, own_sides
-from .requirements import (PORTRAIT_SHARE, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
+from .requirements import (PORTRAIT_SHARE, SANDBOX, UPLOAD_FIELDS, check_step, check_tool, mesh_source, needed_tools,
                            portrait_room, sound_too_long)
 from .run_only_if import opens_run_if
 from .saved_settings import needs_entry
@@ -51,7 +51,7 @@ from .setting_ports import is_setting_port
 from .shared_inputs import static_competing_input_issues
 from .speech_parts import planned_speech, speech_input
 from .steps import as_dict, model_of, text_field, until
-from .trained_network import FROM_TRAINER, check_trained, trained_port
+from .trained_network import FROM_TRAINER, check_trained, has_saved_networks, trained_port
 from .transcript import QWEN_ASR
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
@@ -255,6 +255,7 @@ class PlannedStep(NamedTuple):
     spoken: str         # the text of a Speech step, as far as it is known
     taken: set          # the outputs that lead to another step
     held: Held | None   # what is too large for its request, unless a smaller copy of its sound can go out
+    saved_game: tuple[str, list[str]] | None = None  # the page and trained ports to check together
 
 
 class Plan(NamedTuple):
@@ -562,11 +563,23 @@ class _Planner(object):
                 lists[link.to_port] = count(self.settled[link.from_node], self.catalog)
         return lists
 
+    def _saved_game(self, node, links, trained):
+        """An unknown page can replace the saved one, so only check a definite page and definite new wires."""
+        ports = [port for port, text in trained.items() if text]
+        if not ports or any(link.to_port == "game" and not self._is_sure(link) for link in links):
+            return None
+        page = brought_to("game", links, self.text_of)
+        if page is UNKNOWN:
+            return None
+        start = as_url(node.fields.get("game")) if is_blank(page) else js_trim(page)
+        return (start, ports) if has_saved_networks(start) else None
+
     def step(self, node):
         """What is known of a step, once the settings of all of them are."""
         graph, wires, (ready, later) = self.graph, self.wires, self.settled[node.id]
         fills = self._fills(node)
         links = [link for link in wires.inbound(node.id) if link not in fills]
+        saved_game = None
         if node.type in ("game", "trainnet"):
             trained = {}
             for link in links:
@@ -579,6 +592,8 @@ class _Planner(object):
                     # A data input keeps spaces, even from an optional Text step.
                     trained[link.to_port] = text_field(source, "text")
             check_trained(node.type, trained)
+            if node.type == "game":
+                saved_game = self._saved_game(ready, links, trained)
         sources = {link.to_port: link for link in links}
         svg, media = {}, {}
         for port, link in sources.items():
@@ -609,7 +624,7 @@ class _Planner(object):
         self._check_written_links(node, ports, links)
         return PlannedStep(ready, ports, filled.keys() - ports, later, media, svg, self._lists(ready, links),
                            self._speech_source(node)[0],
-                           {link.from_port for link in wires.outbound(node.id)}, None)
+                           {link.from_port for link in wires.outbound(node.id)}, None, saved_game)
 
 
 def check_steps(planner, steps):
@@ -683,6 +698,15 @@ def _svg_from(graph, wires, source):
 def check_programs(steps, catalog, deadline, cancel):
     """Refuse the run when a step that will run lacks a program. ``deadline`` and ``cancel`` as for check_films."""
     checked, stopped = set(), until(deadline, cancel)[0]
+    games = [step for step in steps if step.saved_game]
+
+    async def check_games(browser):
+        from .makers import game_network_checker
+        check = await game_network_checker(browser)
+        for game in games:
+            with blamed(game.node):
+                await check(*game.saved_game)
+
     for step in steps:
         node = step.node
         shrinks = ("ffmpeg",) if step.held else ()
@@ -692,8 +716,13 @@ def check_programs(steps, catalog, deadline, cancel):
                 continue
             checked.add(tool)
             try:
-                check_tool(tool, display_name(node), stopped)
+                if tool == SANDBOX and games:
+                    check_tool(tool, display_name(node), stopped, probe=check_games)
+                else:
+                    check_tool(tool, display_name(node), stopped)
             except NanoodleError as error:
+                if error.node_id is not None:
+                    raise  # The browser may have checked several games.
                 error = or_plain(error) if node.type == "qr" and not own_sides(node.fields, step.ports) else error
                 raise NanoodleError("%s (node %s, %s)" % (error, node.id, display_name(node)), code=error.code,
                                     node_id=node.id, node_name=display_name(node)) from None

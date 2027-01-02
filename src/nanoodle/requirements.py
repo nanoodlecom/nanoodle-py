@@ -874,7 +874,7 @@ def _own_tools(node, ports, wired_fields, sound, catalog):
     return _TOOLS.get(node.type, ())
 
 
-def check_tool(tool, step, stopped):
+def check_tool(tool, step, stopped, *, probe=None):
     """Raise when a program is not installed, or cannot do what is asked of it. ``step`` is the name of the step that needs
     it. Nothing is said when ``stopped()`` came first."""
     if tool in (CHROMIUM, SANDBOX):
@@ -891,8 +891,8 @@ def check_tool(tool, step, stopped):
             h264_args()
         else:
             from .sealed_browser import check_start
-            check_start(step, stopped)
+            check_start(step, stopped, probe=probe)
     except NanoodleError as error:
-        if error.code == "missing-tool":
+        if error.code == "missing-tool" or (probe is not None and not stopped()):
             raise
         # No answer in time: let the step find out.

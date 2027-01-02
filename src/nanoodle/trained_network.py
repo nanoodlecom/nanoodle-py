@@ -11,6 +11,7 @@ import struct
 from .errors import NanoodleError
 from .fields import strict_json
 from .graph import TRAINED_PORT_RE
+from .media import as_url, is_data_url, parse_data_url
 from .prompt_caps import utf16_len
 from .unset import _JS_SPACE
 
@@ -20,6 +21,7 @@ _INVALID = ("this is not a network from Train Network, or it was changed. "
             "Connect the network output of Train Network")
 _NAME = re.compile("[a-z][a-z0-9_]{0,19}")
 _COLOR = re.compile("#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})", re.I | re.ASCII)
+_SAVED_MARKERS = ('<script id="nanoodle-files-networks">', ";const trained=")
 _UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069<>\x60"
                      + re.escape(_JS_SPACE.replace(" ", "")) + r"]|  ")
 
@@ -120,3 +122,16 @@ def check_trained(kind, inputs):
 
 def trained_port(kind, port):
     return port == "network" if kind == "trainnet" else bool(TRAINED_PORT_RE.fullmatch(port))
+
+
+def has_saved_networks(value):
+    """A cheap filter for local pages. Only the shared Game unpacker reads the records."""
+    page = as_url(value)
+    if is_data_url(page):
+        try:
+            data = parse_data_url(page)[1]
+        except (NanoodleError, UnicodeError):
+            return False
+        return all(marker.encode() in data for marker in _SAVED_MARKERS)
+    return (isinstance(page, str) and page.lstrip(_JS_SPACE).startswith("<")
+            and all(marker in page for marker in _SAVED_MARKERS))

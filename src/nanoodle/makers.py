@@ -36,6 +36,7 @@ from .unset import js_string, js_trim
 
 _PAGE = Path(__file__).parent / "page_assets" / "makers" / "page.html"
 _LOOP, _GAME = "http://makers.invalid/", "http://game.invalid/"
+_READY = "location.href === %s && !!window.__makers" % json.dumps(_LOOP)
 # Characters of an answer in one message, and the most that is taken as one text. More than FILES_MAX in a played page
 # does not reach Chromium, which gets it in base64 and in one message.
 _PIECE, _MOST_TEXT, _FILES_MAX = 1_000_000, 512 * 1024 * 1024, 78_000_000
@@ -134,6 +135,45 @@ def _chat_fault(message, own):
         content = one.get("content")
         return isinstance(content, str) or (isinstance(content, list) and all(map(good_part, content)))
     return None if all(map(good, messages)) else "a chat message of another shape"
+
+
+@contextlib.asynccontextmanager
+async def _checking_game():
+    try:
+        async with asyncio.timeout(_COMPUTE_S):
+            yield
+    except (PageError, TimeoutError):
+        raise _LoopError("The maker page could not check the saved Game networks.") from None
+
+
+async def game_network_checker(browser):
+    """Use only the bundled unpacker in the preflight browser. Never navigate to or play a saved page."""
+    async with _checking_game():
+        profile = await browser.new_profile()
+        trusted = await browser.hold(_PAGE.read_bytes())
+        evaluate = await browser.open(profile, _LOOP, trusted, once=True)
+
+        async def call(expression):
+            return await evaluate(expression, allowUnsafeEvalBlockedByCSP=False)
+
+        while not await call(_READY):
+            await asyncio.sleep(.02)
+
+    async def check(start, ports):
+        async with _checking_game():
+            # A Game can be larger than Chromium's message limit. Pass the page only as JSON string data.
+            await call("window.__heldGame = []")
+            for offset in range(0, len(start), _PIECE):
+                await call("window.__heldGame.push(%s)" % json.dumps(start[offset:offset + _PIECE]))
+            result = await call("__makers.checkGameNetworks(window.__heldGame.join(''), %s)" % json.dumps(ports))
+        if result == {}:
+            return
+        error = result.get("error") if isinstance(result, dict) else None
+        if isinstance(error, dict) and error.get("code") == "invalid-input" and isinstance(error.get("message"), str):
+            raise NanoodleError(error["message"], code="invalid-input")
+        raise _LoopError("The maker page returned an unexpected Game network check.")
+
+    return check
 
 
 class _Host(object):
@@ -334,9 +374,8 @@ class _Step(object):
                 number, json.dumps(text[at:at + _PIECE]), "false" if at + _PIECE < len(text) else "true"))
 
     async def _talk(self):
-        ready = "location.href === %s && !!window.__makers" % json.dumps(_LOOP)
         until = time.monotonic() + _COMPUTE_S
-        while not await self._call(ready):
+        while not await self._call(_READY):
             if time.monotonic() > until:
                 raise _LoopError("the loop page stopped answering")
             await self._first(asyncio.sleep(0.02))
