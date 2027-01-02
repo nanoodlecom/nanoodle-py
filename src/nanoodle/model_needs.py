@@ -128,9 +128,9 @@ _NO_PORT = {"tvideo": ("audio", "video", "picture"), "ivideo": ("audio", "video"
 
 
 def incompatible_video_input(ntype, row):
-    """Do not quote jobs that lack a required clip or send media to a text-only model."""
+    """Do not quote a video job that check_needs would refuse before the run."""
     video = _VideoRow(row)
-    return ("video" in _NO_PORT.get(ntype, ()) and "video" in _video_needs(video)) or _text_only(ntype, row, video)
+    return bool(_video_lack(ntype, _video_needs(video))) or _text_only(ntype, row, video)
 
 
 def _video_lack(ntype, needs):

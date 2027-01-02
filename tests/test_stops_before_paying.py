@@ -190,7 +190,18 @@ class ModelNeedsTest(unittest.TestCase):
             self.assertIsNone(price(ntype, text))
         self.assertEqual(price("tvideo", text), .05)
         self.assertEqual(price("ivideo", {**text, "tags": ["reference-to-video"]}), .05)
-        self.assertEqual(price("lipsync", {"architecture": {"modality": "image+audio->video"}}), .05)
+        voice = {"architecture": {"modality": "image+audio->video"}}
+        for ntype in ("tvideo", "ivideo", "vedit"):
+            self.assertIsNone(price(ntype, voice))
+        self.assertEqual(price("lipsync", voice), .05)
+        image = {"architecture": {"modality": "image->video"},
+                 "capabilities": {"text_to_video": False, "image_to_video": True}}
+        self.assertIsNone(price("tvideo", image))
+        self.assertEqual(price("ivideo", image), .05)
+        photo = {"description": "Animate a subject using a reference photo."}
+        for ntype in ("tvideo", "ivideo", "vedit", "lipsync"):
+            self.assertIsNone(price(ntype, photo))
+        self.assertEqual(price("tvideo", {**photo, "supported_parameters": {"photoUrl": {}}}), .05)
 
     def test_wires_count_and_not_the_numbers_of_their_ports(self):
         def over(cap, *wired):
