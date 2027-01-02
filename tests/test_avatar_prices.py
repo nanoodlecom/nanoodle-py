@@ -13,7 +13,7 @@ def menu(*values):
     return {"type": "select", "default": values[0], "options": [{"value": v} for v in values]}
 
 
-def avatar(row, seconds, *, strict=False, audio=None, source="aupload", **fields):
+def avatar(row, seconds, *, strict=False, audio=None, source="aupload", options_json=None, **fields):
     sound = {"duration": seconds, "audio": audio}
     if source in ("text", "choice"):
         sound = {"text" if source == "text" else "options": audio}
@@ -24,6 +24,9 @@ def avatar(row, seconds, *, strict=False, audio=None, source="aupload", **fields
              for port in ("audio", "image")]
     if source in ("text", "choice"):
         links[0]["from"]["port"] = "text"
+    if options_json is not None:
+        nodes.append({"id": "options", "type": "text", "fields": {"text": options_json}})
+        links.append({"from": {"node": "options", "port": "text"}, "to": {"node": "job", "port": "modelOpts"}})
     return estimate_graph_cost({"nodes": nodes, "links": links}, {"video": [row]}, strict=strict).items[0]
 
 
@@ -107,6 +110,10 @@ class AvatarPricesTest(unittest.TestCase):
         self.priced(avatar(row, 5), .5)
         for mode in modes:
             self.assertIsNone(avatar(row, 5, modelOpts={"mode": mode})["usd"])
+        changed = avatar(row, 5, modelOpts={"mode": "edit"}, options_json='{"mode":"talking-avatar"}')
+        self.priced(changed, .5, "guess")
+        incompatible = avatar(row, 5, modelOpts={"mode": "talking-avatar"}, options_json='{"mode":"extend"}')
+        self.assertIsNone(incompatible["usd"])
 
     def test_known_waveforms_obey_published_upper_limits_before_unrelated_work(self):
         for model, limit, description in (

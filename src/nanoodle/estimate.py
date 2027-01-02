@@ -62,7 +62,7 @@ from .lora import takes_lora
 from .media import is_data_url
 from .model3d_request import BESIDE_MESH_KEY, SINGLE_PICTURE_KEYS, model3d_views, settings_in_use
 from .model_needs import incompatible_video_input
-from .model_settings import audio_settings, fabric_version, image_settings, video_settings
+from .model_settings import FABRIC, audio_settings, fabric_version, image_settings, video_settings
 from .models import LORA_PRICED_RE, QUALITY_PRICED_RE, SONG_COUNT_RE, audio_dropped_keys, current_model
 from .motion_plan import director_target
 from .music_files import least_for_video, music_file_key
@@ -3524,16 +3524,17 @@ def _priced_node(node, model, wiring):
     if MODEL_KINDS.get(node.type) == "video":
         if incompatible_video_input(node.type, model):
             return None, []
-        if node.fields.get("model") == pixverse.MODEL or node.type == "lipsync":
+        model_id = node.fields.get("model")
+        portrait = video_entry({"video": [model]}, model_id) if node.type == "lipsync" else None
+        talks = portrait and portrait.params and talk_key(portrait)
+        if model_id == pixverse.MODEL or (portrait and model_id == FABRIC) or talks:
             try:
                 node = _video_options_for_quote(node, model, wiring)
             except NanoodleError:
                 return None, []
-        if node.type == "lipsync":
-            # Check the actual choice before video_job_row narrows the row to talking-avatar.
-            entry = video_entry({"video": [model]}, model.get("id"))
-            if entry.params and video_lost_mode(node.type, entry, _opts(node.fields)):
-                return None, []
+        # Check the effective choice before video_job_row narrows the row to talking-avatar.
+        if portrait and portrait.params and video_lost_mode(node.type, portrait, _opts(node.fields)):
+            return None, []
         node, model, open_shots = _video_job_of(node, model, wiring)
     if not takes_lora(node, model):
         node = Node(node.id, node.type, dict(node.fields, loras=[]))
