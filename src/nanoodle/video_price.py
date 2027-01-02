@@ -30,9 +30,41 @@ def _text(value):
     return js_string(value) if _truthy(value) else ""
 
 
+# A family minimum cannot price jobs that need a live quote or measured
+# frame counts. Only two rows give the full seconds-to-credit conversion.
+_TOPAZ_VIDEO_JOBS = frozenset((
+    "topaz/video/bit-depth", "topaz/video/colorize", "topaz/video/upscale", "topaz/video/upscale-creative",
+    "topaz/video/upscale-generative", "topaz/video/denoise", "topaz/video/deblur", "topaz/video/hdr",
+    "topaz/video/frame-interpolation",
+))
+
+
+def _topaz_video_usd(p, job, seconds, resolution):
+    """Only use a known divisor while the complete catalog billing terms match."""
+    if p.get("currency") != "USD" or p.get("unit") != "job" or not isinstance(resolution, str):
+        return None
+    terms = ("USD 0.10 per started processing credit. Bill ceil(measured input seconds) × 30 processing frames, "
+             "divided by ")
+    high = resolution in ("2k", "4k")
+    divisor = None
+    if job == "topaz/video/bit-depth":
+        if (seconds > 300 or _num(p.get("minimum_price")) != 0.3 or
+                p.get("note") != terms + "13.0208 at 720p/1080p or 5.9589 at 2K/4K, then round credits up once per job. "
+                "Minimum USD 0.30 (1-second job at 720p/1080p); maximum 300 seconds."):
+            return None
+        divisor = 5.9589 if high else 13.0208 if resolution in ("720p", "1080p") else None
+    elif job == "topaz/video/colorize":
+        if (seconds > 15 or _num(p.get("minimum_price")) != 0.1 or
+                p.get("note") != terms + "518 at 1080p or 129 at 2K/4K, then round credits up once per job. "
+                "Maximum 15 seconds."):
+            return None
+        divisor = 129 if high else 518 if resolution == "1080p" else None
+    return math.ceil(math.ceil(seconds) * 30 / divisor) / 10 if divisor else None
+
+
 def video_source_job(p, opts, model=None):
     """Recognize contracts that say exactly how a Video edit bills its source and any new seconds."""
-    if isinstance(model, str) and model in _CLIP_PRICING:
+    if isinstance(model, str) and (model in _CLIP_PRICING or model in _TOPAZ_VIDEO_JOBS):
         return model
     billing = p.get("billing")
     if billing == ("source rate x source-video seconds (rounded up, billed for at least 2 s) + output rate x output seconds,"
@@ -298,6 +330,8 @@ def video_source_usd(p, f, dur, sp=None):
 
     if job in _CLIP_PRICING:
         return _clip_usd(_CLIP_PRICING[job], p, f, seconds, tier, sp)
+    if job in _TOPAZ_VIDEO_JOBS:
+        return _topaz_video_usd(p, job, seconds, resolution)
     if job == "input_output":
         opts = _dict(f.get("modelOpts"))
         mode = opts.get("mode")
