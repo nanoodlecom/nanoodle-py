@@ -2766,6 +2766,8 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             quote["inputVideoSeconds"] = seconds
             if source_job == "openjutsu":
                 quote["sourceImage"] = "image" in run.ports
+            if source_job == "veed/subtitles":
+                quote["inputVideoSize"] = _fields(source)
         # An avatar lasts as long as its voice, a lip-sync model on a clip bills that too, and an edit that is
         # sent no length lasts as long as its clip.
         by_source = lp.get("unit") == "input_video_second"

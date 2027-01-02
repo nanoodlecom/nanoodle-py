@@ -14,7 +14,7 @@ import re
 
 from .price_tables import (_dict, _first, _first_of, _guess, _js_keys, _key, _num, _truthy, pick_by_res, pick_obj_by_res,
                            video_lora_on)
-from .unset import _JS_SPACE, js_number, js_parse_float, js_string
+from .unset import _JS_SPACE, js_number, js_parse_float, js_string, js_trim
 
 _BILLING_SPACE_RE = re.compile("[%s]" % re.escape(_JS_SPACE))
 _OUTPUT_ONLY_RE = re.compile(r"(?:[0-9]+ reference seconds plus )?generated output seconds", re.I)
@@ -45,7 +45,8 @@ def video_source_job(p, opts, model=None):
     if p.get("video_edit_billing") == "input plus output seconds" and p.get("video_edit") is None:
         return "input_output"
     opts, unit = _dict(opts), p.get("unit")
-    # Subtitles share the input unit but bill by the minute with separate surcharges.
+    if model in _LANGUAGE_VIDEO_JOBS:
+        return model
     if unit == "USD/input_video_second" and (_truthy(p.get("per_second_by_resolution"))
                                              or p.get("minimum_billable_duration") is not None):
         return "measured"
@@ -171,6 +172,69 @@ def _clip_usd(rule, p, fields, seconds, tier, sp):
     return rate * max(low, min(high, math.ceil(seconds))) + extra if rate else None
 
 
+_LANGUAGE_VIDEO_JOBS = ("veed/dubbing", "veed/dubbing/pro", "veed/reframe", "veed/subtitles",
+                        "ai-video-editor/video-translator", "ai-video-editor/video-captioner")
+
+
+def _above_1080p(size):
+    """Use the source's short side in either orientation, never the edit's output setting."""
+    w, h = _positive(size.get("width")), _positive(size.get("height"))
+    if w and h:
+        return min(w, h) > 1080
+    tier = size.get("resolution")
+    tier = js_trim(tier).lower() if isinstance(tier, str) else ""
+    if re.fullmatch(r"[1-9][0-9]*p", tier):
+        return float(tier[:-1]) > 1080
+    return True if tier in ("2k", "4k", "8k") else None
+
+
+def _language_video_usd(p, f, seconds, sp):
+    job, minimum = f["sourceJob"], _num(_first(p.get("minimum"), 0))
+    if minimum is None or minimum < 0:
+        return None
+    if job != "veed/subtitles":
+        minutes, reframe = job.startswith("ai-video-editor/"), job == "veed/reframe"
+        limit = _positive(p.get("maxMinutes" if minutes else "maxSeconds"))
+        rate = _positive(p.get("pricePerMinute" if minutes or reframe else "pricePerSecond"))
+        if not limit or not rate:
+            return None
+        if seconds > limit * (60 if minutes else 1) and job != "ai-video-editor/video-captioner":
+            return None
+        # Only Captioner truncates long clips. Reframe rounds seconds before counting started minutes.
+        if minutes:
+            units = min(limit, math.ceil(seconds / 60))
+        elif reframe:
+            units = max(1, math.ceil(math.floor(seconds + 0.5) / 60))
+        else:
+            units = math.ceil(seconds)
+        return max(minimum, rate * units)
+
+    low, high = _positive(p.get("minimum_billable_seconds")), _positive(p.get("maximum_billable_seconds"))
+    base, large = _positive(p.get("base_price_per_minute")), _positive(p.get("above_1080p_multiplier"))
+    animated, extra = _positive(p.get("dynamic_preset_multiplier")), _positive(p.get("translation_surcharge_per_minute"))
+    if not (low and high and low <= high and seconds <= high and base and large and large >= 1
+            and animated and animated >= 1 and extra):
+        return None
+    param, opts = _dict(_dict(sp.get("parameters")).get("preset")), _dict(f.get("modelOpts"))
+    defaults = _dict(sp.get("defaults"))
+    preset = _first(opts.get("preset"), defaults.get("preset"), param.get("default"))
+    options = param.get("options")
+    label = None
+    if isinstance(options, list):
+        label = next((_dict(o).get("label") for o in options if _dict(o).get("value") == preset), None)
+    dynamic = bool(re.search(r"\bdynamic\b", label, re.I | re.ASCII)) if isinstance(label, str) and js_trim(label) else None
+    above = _above_1080p(_dict(f.get("inputVideoSize")))
+    translation = _first(opts.get("translation_language"), defaults.get("translation_language"), "")
+    if not isinstance(translation, str):
+        return None
+    if above is None:
+        _guess("the source video size is unknown, so the above-1080p rate is priced")
+    if dynamic is None:
+        _guess("the subtitle preset has no catalog label, so the dynamic rate is priced")
+    rate = base * (1 if above is False else large) * (1 if dynamic is False else animated)
+    return max(minimum, max(low, math.ceil(seconds)) * (rate + (extra if js_trim(translation) else 0)) / 60)
+
+
 def _measured_usd(p, job, seconds, tier):
     """Source and driving clips. Some models refuse long clips, others trim them."""
     low = _positive(p.get("min_seconds" if job == "rounded" else "minimum_billable_duration"))
@@ -261,6 +325,8 @@ def video_source_usd(p, f, dur, sp=None):
                 or not _whole_seconds(dur, _positive(p.get("min_seconds")), _positive(p.get("max_seconds")))):
             return None
         return rate * dur
+    if job in _LANGUAGE_VIDEO_JOBS:
+        return _language_video_usd(p, f, seconds, _dict(sp))
     if job in ("measured", "driving", "rounded", "prorated"):
         return _measured_usd(p, job, seconds, tier)
     source = math.ceil(seconds)
