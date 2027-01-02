@@ -55,7 +55,7 @@ from .transcript import QWEN_ASR
 from .transport import check_api_key, check_base_url
 from .unset import js_string, js_trim
 from .video_jobs import needs_video_list
-from .video_reference import JSON_PORTS
+from .video_reference import JSON_PORTS, VOICE_SELECTORS
 from .web_address import is_local_link
 from .wired_media import no_file
 
@@ -459,9 +459,11 @@ class _Planner(object):
             fields, known = planned_settings(planned, model, fills, self._setting_text, self.catalog)
         later = {port for port in self._pending(node) - brought.keys() - known
                  if brought_to(port, fills, self.text_of) is not None}
-        if MODEL_KINDS.get(node.type) == "video" and model in (pixverse.MODEL, FABRIC):
-            # A writer replaces the saved options. An individual setting wire wins over that JSON.
+        key = VOICE_SELECTORS.get(model) if node.type == "lipsync" else None
+        if model in (pixverse.MODEL, FABRIC):
             key = "provider" if model == pixverse.MODEL else "version"
+        if MODEL_KINDS.get(node.type) == "video" and key:
+            # A writer replaces the saved options. An individual setting wire wins over that JSON.
             port = "modelOpts." + key
             if "modelOpts" in later:
                 brought["modelOpts"] = {}

@@ -42,6 +42,9 @@ _PLAIN_PORTS = ("presenter_image", "presenter_audio", "guest_image", "guest_audi
 _OWN_PORTS = {"tvideo": (), "ivideo": ("image",), "vedit": ("video", "image", "background"),
               "lipsync": ("image", "audio")}
 VIDEO_STEPS = frozenset(_OWN_PORTS)
+# A two-person job can use a right voice wire or a pair of saved URLs.
+# LongCat 1.5 Multi has no single-person mode.
+VOICE_SELECTORS = {"longcat-avatar-1.5/multi": None, "longcat-avatar-1.6": "generation_mode", "infinitetalk": "people"}
 
 _I = re.I | re.ASCII        # as JavaScript reads \b, \d and \w
 _WS = "[%s]" % re.escape(_JS_SPACE)
@@ -481,6 +484,20 @@ def _is_saved(port, takes, opts):
         return is_set(opts.get("left_audio")) and is_set(opts.get("right_audio"))
     names = ("audio", "audioUrl", "audio_url", "audioDataUrl") if port == "audio" else (takes.key,)
     return any(is_set(opts.get(name)) for name in names)
+
+
+def has_voice_pair(entry):
+    """Only treat a known portrait model as two-voice when the row describes its inputs."""
+    return (entry.id in VOICE_SELECTORS and entry.params is not None
+            and all(js_truthy(entry.params.get(key)) for key in ("left_audio", "right_audio")))
+
+
+def right_voice_fits(entry, opts, wired, *, pending_options):
+    """A pending options object replaces the saved URLs. They cannot support a quote yet."""
+    takes = _ports("lipsync", entry, opts).get("audio2")
+    if not takes:
+        return not wired
+    return wired or (not pending_options and _is_saved("audio2", takes, opts))
 
 
 def keyframe_field(port):

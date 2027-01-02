@@ -54,8 +54,8 @@ from .steps import as_dict, model_of, port_number, text_field
 from .transcript import QWEN_ASR, output_of, transcript_fields, transcript_language, transcript_source
 from .unset import _JS_SPACE, js_string, js_trim
 from .video_jobs import needs_video_list
-from .video_reference import (VIDEO_STEPS, check_magixx_job, check_quote, check_video_ports, check_video_wires,
-                              shots_for_prompt, video_entry)
+from .video_reference import (VIDEO_STEPS, VOICE_SELECTORS, check_magixx_job, check_quote, check_video_ports,
+                              check_video_wires, has_voice_pair, shots_for_prompt, video_entry)
 from .voice_sample import check_voice_sample, needs_converting
 from .wav import about as wav_about
 
@@ -478,7 +478,12 @@ def _check_video(node, in_order, wired_fields, media, link, catalog):
             pixverse.check_fal(node.type, opts, in_order, prompt)
     if "modelOpts" in wired_fields:
         # A step will write the entire job, but cannot supply a missing port or change the model.
-        check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
+        options = as_dict(node.fields.get("modelOpts"))
+        if node.type == "lipsync" and has_voice_pair(entry) and VOICE_SELECTORS[entry.id] in options:
+            # A known selector wire still wins over the pending object. It may rule out a right voice.
+            check_video_ports(node.type, entry, options, in_order)
+        else:
+            check_each_job(entry, lambda opts: check_video_ports(node.type, entry, opts, in_order))
         if row:
             check_needs(node.type, row)
         check_magixx_job(node.type, entry, None, in_order, has_prompt)

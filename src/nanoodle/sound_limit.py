@@ -53,7 +53,14 @@ def _longest_sound(row):
     # One sentence can name a length for a clip and a greater one for the sound.
     about = [line for line in re.sub(r"\.\s+", ".\n", _text(row.get("description"))).split("\n")
              if re.search("audio|voice", line, re.I)]
-    return max((length for line in about for length in _lengths_in(line)), default=None)
+    limit = max((length for line in about for length in _lengths_in(line)), default=None)
+    # LongCat trims longer recordings to its billable clip length. An explicit input cap above still applies.
+    pricing = as_dict(row.get("pricing"))
+    if (row.get("id") == "longcat-avatar-1.6" and limit and limit == pricing.get("maximum_billable_duration")
+            and any("longer audio is trimmed" in _text(text).lower()
+                    for text in (row.get("description"), pricing.get("billing")))):
+        return None
+    return limit
 
 
 def _limited(node, inp, catalog, pending=()):

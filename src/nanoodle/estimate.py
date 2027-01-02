@@ -54,7 +54,7 @@ from .catalog import MODEL3D_IMAGE_DEFAULT, MODEL_KINDS, catalog_item, model3d_i
 from .cleanvoice import CLEANVOICE_DEFAULT_MODEL
 from .errors import NanoodleError
 from .fields import is_blank, is_filled, json_text, round_half_up
-from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_VIDEO_PORT_RE, Graph, Link, Node, feeds_input, is_input_port
+from .graph import EDIT_IMG_RE, IMG_PORT_RE, REF_VIDEO_PORT_RE, Graph, Link, Node, feeds_input, is_input_port, optional_node
 from .image_options import image_model_opts, option_cost, row_options
 from .inputs import wired_field
 from .linked_sound import SONG_SPLITTER, VIDEO_SOUND_MODEL, song_seconds, video_sound_seconds
@@ -82,8 +82,8 @@ from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk
 from .video_price import (FRAME_LIMIT_BILLING, LTX_SOURCES, OPENJUTSU_IMAGES, frame_limited_billing, guess_clip_length,
                           ltx_second_rate, output_seconds_only, video_input_job, video_job_usd,
                           video_listed_usd, video_ref_fee_usd, video_source_job, video_source_usd)
-from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_lost_mode,
-                              video_ref_counts, video_sent_keys, with_shot_secs)
+from .video_reference import (REF_KEYS, VOICE_SELECTORS, has_voice_pair, right_voice_fits, shots_for_prompt, video_entry,
+                              video_hears, video_job_opts, video_lost_mode, video_ref_counts, video_sent_keys, with_shot_secs)
 
 # Fallback assumptions when a run's real quantity isn't knowable up front.
 EST = {"llmInTokens": 1000, "llmOutTokens": 500, "motionIn": 950, "ttsChars": 600,
@@ -2376,6 +2376,35 @@ def _saved_video_media(value):
     return value is not None and value != [] and not (isinstance(value, str) and _NO_REFS_TEXT_RE.fullmatch(value))
 
 
+def _voice_wired(node, wiring, port):
+    """An empty optional upload is omitted. A writer may still supply a voice."""
+    source = next((wiring.step(wire.from_node) for wire in wiring.wires(node) if wire.to_port == port), None)
+    if source is None:
+        return False
+    if source.type == "aupload":
+        text = known_text(source, wiring, "audio")
+        if text is None:
+            if not optional_node(source) and "audio" not in source.fields:
+                return True  # An estimate can describe a recording with only its length.
+            text = source.fields.get("audio")
+    else:
+        text = known_text(node, wiring, port)
+    return text is UNKNOWN or (isinstance(text, str) and not is_blank(text))
+
+
+def _voices_fit(node, entry, wiring):
+    """Defer the price when a writer can still choose the number of voices."""
+    if not _voice_wired(node, wiring, "audio"):
+        return False
+    pending = known_text(node, wiring, "modelOpts") is UNKNOWN
+    selector = VOICE_SELECTORS[entry.id]
+    if selector:
+        choice = known_text(node, wiring, "modelOpts." + selector)
+        if choice is UNKNOWN or (pending and choice is None):
+            return False
+    return right_voice_fits(entry, _opts(node.fields), _voice_wired(node, wiring, "audio2"), pending_options=pending)
+
+
 def _video_options_for_quote(node, model, wiring):
     """A known options object replaces the saved one before individual option wires apply."""
     supplied = known_text(node, wiring, "modelOpts")
@@ -3527,9 +3556,12 @@ def _priced_node(node, model, wiring):
         model_id = node.fields.get("model")
         portrait = video_entry({"video": [model]}, model_id) if node.type == "lipsync" else None
         talks = portrait and portrait.params and talk_key(portrait)
-        if model_id == pixverse.MODEL or (portrait and model_id == FABRIC) or talks:
+        voices = portrait and has_voice_pair(portrait)
+        if model_id == pixverse.MODEL or (portrait and model_id == FABRIC) or talks or voices:
             try:
                 node = _video_options_for_quote(node, model, wiring)
+                if voices and not _voices_fit(node, portrait, wiring):
+                    return None, []
             except NanoodleError:
                 return None, []
         # Check the effective choice before video_job_row narrows the row to talking-avatar.
