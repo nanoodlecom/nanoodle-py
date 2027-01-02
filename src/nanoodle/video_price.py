@@ -82,6 +82,131 @@ def _topaz_video_usd(p, job, seconds, resolution):
     return math.ceil(math.ceil(seconds) * 30 / divisor) / 10 if divisor else None
 
 
+def video_input_job(p, opts, clip, refs, sp):
+    """Select jobs with their own rules for the main video and/or a list of reference clips."""
+    if not clip and not refs:
+        return None
+    edit, billing = p.get("video_edit_billing"), p.get("billing")
+    if (clip and edit == "verified source-video seconds, rounded up and clamped to 3-16"
+            and p.get("video_reference_billing") == "generated seconds, clamped to 3-15"):
+        mode = _first(opts.get("source_video_mode"), _dict(sp.get("defaults")).get("source_video_mode"),
+                      _dict(_dict(sp.get("parameters")).get("source_video_mode")).get("default"), "video-edit")
+        if mode == "video-reference":
+            return "clamped_reference"
+        return "clamped_edit" if mode == "video-edit" else "unsupported"
+    mode = opts.get("mode")
+    job = _first(opts.get("task"), "") if mode in (None, "", "auto") else mode
+    if (p.get("formula") == ("(requested duration in seconds + ceil(sum of reference video durations in seconds))"
+                             " * resolution rate") and isinstance(billing, str)
+            and "Reference videos add ceil(total reference video seconds) up to 30s total." in billing):
+        # PixVerse's fal route accepts text or a single starting frame only.
+        if _first(opts.get("provider"), "auto") == "auto" and job in ("", "auto", "generate", "reference-to-video"):
+            return "summed_reference"
+        return "unsupported"
+    if clip and edit == ("verified source-video seconds, rounded up and clamped to 3-10,"
+                         " and at least the requested duration"):
+        if job == "reference-to-video":
+            return "reference_output"
+        if job in ("", "auto"):
+            return "auto_edit"
+        return "requested_floor" if job in ("edit", "video-edit") else "unsupported"
+    if billing == ("Selected mode rate * (output seconds + reference-video seconds). Input seconds apply only to"
+                   " reference-to-video with video inputs; durations are rounded up independently."):
+        return "rounded_reference" if job in ("", "auto", "generate", "reference-to-video") else "unsupported"
+    if p.get("note") == ("Video reference/edit: output seconds plus max(output seconds, combined input-video seconds"
+                         " capped at 30 and rounded up to the next whole second). Reference audio is not charged."
+                         " Extension charges only new seconds. Input-video duration is verified before billing."):
+        if not clip:
+            return "counted"
+        if job in ("video-extend", "extend"):
+            return "new_seconds"
+        return "counted" if job in ("", "edit", "video-edit", "reference-to-video") else "unsupported"
+    if isinstance(billing, str) and "input/reference videos bill at " in billing and "Motion control bills " in billing:
+        if clip and job == "motion-control":
+            return "motion_source"
+        if clip and job == "edit":
+            return "matching_output"
+        # Auto detects extension or reference from the media. Both bill the requested output.
+        return "video_inputs" if not clip or job in ("", "auto", "extend", "reference-to-video") else "unsupported"
+    return None
+
+
+def output_seconds_only(job):
+    return job in ("new_seconds", "clamped_reference", "reference_output")
+
+
+def _video_input_usd(p, fields, tier, dur):
+    job, seconds, refs = fields["sourceJob"], fields["inputVideoSeconds"], fields["referenceVideoSeconds"]
+    if job == "unsupported":
+        return None
+    if job == "summed_reference":
+        rate, automatic = tier(p.get("per_second")), _dict(p.get("providers")).get("auto")
+        inputs = math.ceil(seconds + refs)
+        if not rate or (_truthy(automatic) and tier(_dict(automatic).get("per_second")) != rate) or inputs > 30:
+            return None
+        low, high = _positive(p.get("minimum_billable_duration")), _positive(p.get("maximum_billable_duration"))
+        return rate * (dur + inputs) if _whole_seconds(dur, low, high) else None
+    if job in ("requested_floor", "auto_edit", "reference_output"):
+        rates = _dict(p.get("per_second_by_mode"))
+        edit, reference = _positive(rates.get("video_edit")), _positive(rates.get("reference_to_video_video"))
+        if not float(dur).is_integer() or dur <= 0:
+            return None
+        if job == "reference_output":
+            return reference * dur if reference else None
+        if not edit:
+            return None
+        usd = edit * max(dur, 3, min(10, math.ceil(seconds)))
+        if job != "auto_edit":
+            return usd
+        if not reference:
+            return None
+        if not seconds:
+            _guess("the edit bills verified source-video seconds, so only the requested minimum is known")
+        elif usd != reference * dur:
+            _guess("auto can bill the video as an edit or a reference")
+        return max(usd, reference * dur)
+    if job in ("clamped_edit", "clamped_reference"):
+        # The source rate applies to either upload mode. Only a direct edit follows its length.
+        p.get("generated_per_second")
+        rate, edit = _positive(p.get("source_video_per_second")), job == "clamped_edit"
+        length = math.ceil(seconds) if edit else dur
+        if not rate or not float(length).is_integer() or length <= 0:
+            return None
+        return rate * max(3, min(16 if edit else 15, length))
+    output = tier(p.get("per_second_by_resolution"))
+    if job == "rounded_reference":
+        rate = tier(_dict(p.get("per_second_by_mode_and_resolution")).get("reference-to-video"))
+        inputs = math.ceil(seconds) + math.ceil(refs)
+        total = inputs + math.ceil(dur)
+        maximum = _positive(p.get("maximum_reference_video_seconds"))
+        limit = _positive(p.get("maximum_combined_seconds_with_reference_video"))
+        return rate * total if rate and dur > 0 and maximum and inputs <= maximum and limit and total <= limit else None
+    if job in ("counted", "new_seconds"):
+        counted = tier(p.get("video_input_per_counted_second_by_resolution"))
+        length = dur
+        if fields.get("duration") == "auto":
+            if not fields["clip"] or job != "counted":
+                return None
+            length = math.ceil(seconds)
+        if not _whole_seconds(length, 3, 30):
+            return None
+        if job == "new_seconds":
+            return output * length if output else None
+        inputs = min(30, math.ceil(seconds + refs))
+        return counted * (length + max(length, inputs)) if counted else None
+    # Happy Wan edits match the source. Motion control charges only the driving video.
+    low, high = _positive(p.get("minimum_billable_duration")), _positive(p.get("maximum_billable_duration"))
+    rate = tier(p.get("input_video_per_second_by_resolution"))
+    if not low or not high or high < low or (fields["clip"] and seconds < low) or seconds + refs > high:
+        return None
+    if job == "motion_source":
+        motion = tier(p.get("motion_control_per_second_by_resolution"))
+        return motion * seconds if motion and not refs else None
+    if job != "matching_output" and not _whole_seconds(dur, low, high):
+        return None
+    return rate * (seconds + refs) + output * (seconds if job == "matching_output" else dur) if rate and output else None
+
+
 def video_source_job(p, opts, model=None):
     """Recognize contracts that say exactly how a Video edit bills its source and any new seconds."""
     if isinstance(model, str) and (model in _CLIP_PRICING or model in _TOPAZ_VIDEO_JOBS):
@@ -405,8 +530,6 @@ def _flash_usd(p, job, seconds, dur, tier):
 def video_source_usd(p, f, dur, sp=None):
     """Charge for the source on its own terms, using the output duration only when the job bills it."""
     seconds = _positive(f.get("inputVideoSeconds"))
-    if seconds is None:
-        return None
     job = f["sourceJob"]
     default = p.get("default_resolution")
     resolution = "source" if default == "source" else f.get("resolution") or default
@@ -414,6 +537,10 @@ def video_source_usd(p, f, dur, sp=None):
     def tier(table):
         return _positive(_dict(table).get(resolution)) if isinstance(resolution, str) else None
 
+    if f.get("inputJob"):
+        return _video_input_usd(p, f, tier, dur)
+    if seconds is None:
+        return None
     if job in _CLIP_PRICING:
         return _clip_usd(_CLIP_PRICING[job], p, f, seconds, tier, sp)
     if job in _TOPAZ_VIDEO_JOBS:

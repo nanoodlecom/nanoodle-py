@@ -75,7 +75,8 @@ from .speech_parts import speech_counter
 from .steps import port_number
 from .unset import _JS_SPACE, is_unset, js_number, js_parse_float, js_string, js_trim
 from .video_jobs import SOUND_SWITCH, Described, is_sound_job, job_options, talk_key, video_job_row, with_named_switch
-from .video_price import (FRAME_LIMIT_BILLING, OPENJUTSU_IMAGES, frame_limited_billing, guess_clip_length, video_job_usd,
+from .video_price import (FRAME_LIMIT_BILLING, OPENJUTSU_IMAGES, frame_limited_billing, guess_clip_length,
+                          output_seconds_only, video_input_job, video_job_usd,
                           video_listed_usd, video_ref_fee_usd, video_source_job, video_source_usd)
 from .video_reference import (REF_KEYS, shots_for_prompt, video_entry, video_hears, video_job_opts, video_ref_counts,
                               video_sent_keys, with_shot_secs)
@@ -555,10 +556,17 @@ def video_pricing_has_duration_rate(p):
             or p.get("base_prices_by_resolution") is not None)
 
 
+_EXTENSION_MINIMUM = {"minimax/h3-max/extend-video": 0.25, "minimax/h3-max-turbo/extend-video": 0.025}
+
+
 def apply_video_quote_pricing(model_id, pricing):
     q = VIDEO_QUOTE_PER_SECOND.get(model_id)
     p = _dict(pricing)
     if not q or video_pricing_has_duration_rate(p):
+        return p
+    if model_id in _EXTENSION_MINIMUM and (
+            p.get("minimum") != _EXTENSION_MINIMUM[model_id] or _first(p.get("currency"), "USD") != "USD"
+            or p.keys() - {"currency", "minimum", "note"}):
         return p
     out = dict(p)
     out.update(q)
@@ -2295,6 +2303,49 @@ def _single_reference_clip(node, wiring, opts):
     return True
 
 
+def _saved_video_clips(opts, replaced, edit):
+    """A wired list replaces a saved list under that key. Other URLs have no measurable length."""
+    names = [*REF_KEYS["refvideo"], "videos", "video_urls"]
+    if not edit:
+        names.extend(("videoUrl", "videoDataUrl", "video_url"))
+    for key in names:
+        value = opts.get(key)
+        if key in replaced or value is None or value == []:
+            continue
+        if not isinstance(value, str) or not _NO_REFS_TEXT_RE.fullmatch(value):
+            return True
+    return False
+
+
+def _timed_video_inputs(node, wiring, fields, ports):
+    """Respect the same numeric order and cap as the sender."""
+    job = fields["sourceJob"]
+    names = sorted((port for port in ports if REF_VIDEO_PORT_RE.fullmatch(port)), key=port_number)[:fields["ref_videos"]]
+    if fields["clip"]:
+        names.insert(0, "video")
+    source = references = 0
+    if not output_seconds_only(job):
+        for port in names:
+            if sum(_to(link)[1] == port for link in wiring.into(node)) != 1:
+                return None
+            seconds, certain = length_of(wiring.before(node, port), wiring, _num)
+            if seconds is None and job == "auto_edit":
+                continue
+            if not _gt(seconds, 0) or not math.isfinite(seconds):
+                return None
+            if not certain:
+                _guess("the length of an input video is uncertain")
+            if job in ("video_inputs", "matching_output", "motion_source") and not float(seconds).is_integer():
+                _guess("the catalog does not say how fractional input seconds are rounded")
+            if port == "video":
+                source = seconds
+            else:
+                references += seconds
+    if not math.isfinite(source + references):
+        return None
+    return {"inputVideoSeconds": source, "referenceVideoSeconds": references}
+
+
 def _has_authored_video_refs(options):
     o = _dict(options)
     for key in REF_KEYS["ref"]:
@@ -2734,10 +2785,19 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
         params_c, defaults_c = _param_ctx(m)
         audio_ctx = {"params": params_c, "defaults": defaults_c, "sp": sp}
         source = wiring.source(node, "video")
-        source_job = ntype == "vedit" and video_source_job(lp, run.job_opts, model_id)
+        saved_clips = _saved_video_clips(run.job_opts, wire_keys, ntype == "vedit")
+        input_job = video_input_job(lp, run.job_opts, ntype == "vedit", run.counts["ref_videos"] or saved_clips, sp)
+        source_job = input_job or (ntype == "vedit" and video_source_job(lp, run.job_opts, model_id))
         quote = dict(_input_video_price_fields(pg, _video_request_fields(m, f, ntype, sent, source_job), source, None),
-                     modelOpts=run.job_opts, clip=ntype == "vedit", sourceJob=source_job, **run.counts)
-        if source_job:
+                     modelOpts=run.job_opts, clip=ntype == "vedit", inputJob=input_job, sourceJob=source_job, **run.counts)
+        if input_job:
+            if saved_clips and not output_seconds_only(input_job):
+                return None
+            lengths = _timed_video_inputs(node, wiring, quote, run.ports)
+            if lengths is None:
+                return None
+            quote.update(lengths)
+        elif source_job:
             if source_job == "with_video_reference" and not _single_reference_clip(node, wiring, run.job_opts):
                 return None
             video_info = {"size": _fields(source)} if source_job == "veed/subtitles" else None
@@ -2832,7 +2892,8 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
                     text is not None and _CLIP_BILLING_RE.search(js_string(text)) for text in said))):
                 guess_clip_length()
             # The quote table leaves such a charge out: a start image adds $0.01 to Grok Lite.
-            if (model_id in VIDEO_QUOTE_PER_SECOND and (stills or any(run.counts.values()) or ntype in ("vedit", "lipsync"))
+            if (model_id in VIDEO_QUOTE_PER_SECOND and model_id not in _EXTENSION_MINIMUM
+                    and (stills or any(run.counts.values()) or ntype in ("vedit", "lipsync"))
                     and any(re.search("media may add charges", js_string(text or ""), re.I) for text in said)):
                 _guess("the catalog says that the media the run sends may add to the price")
 
@@ -2855,9 +2916,7 @@ def _node_unit_usd(node, m, wiring, speech_part=None):
             inputs = _dict(m.get("architecture")).get("input_modalities")
             if ntype == "vedit" and isinstance(inputs, list) and "video" not in inputs:
                 _guess("the catalog does not list a clip as an input of this model")
-            # How an edit is billed, given as text (Kling O1: "verified source-video
-            # seconds, ... at least the requested duration"). Text is not a price this
-            # estimate reads, so only plain output-second billing stays "catalog".
+            # Other descriptions of input billing are uncertain.
             edit_billing = _dict(plain).get("video_edit_billing")
             edit_billing = js_trim(js_string("" if edit_billing is None else edit_billing))
             if (ntype == "vedit" and not source_job and edit_billing
@@ -3440,7 +3499,16 @@ def _price_entries(node, kind, model_id, entries, wiring):
     """(usd, guesses) for the first entry, or for the dearest of the distinct
     entries listed for the id, as a guess."""
     node = _as_step(node, model=model_id)
-    first = _priced_node(node, _pricing_row(kind, model_id, entries[0]), wiring)
+
+    def quote(entry):
+        row = _pricing_row(kind, model_id, entry)
+        usd, guesses = _priced_node(node, row, wiring)
+        if (kind == "video" and model_id in _EXTENSION_MINIMUM
+                and row["pricing"] is not entry.get("pricing") and row["pricing"]):
+            guesses.append("the catalog lists only a minimum charge, so this estimate uses an earlier extension quote")
+        return usd, guesses
+
+    first = quote(entries[0])
     seen = {_entry_key(entries[0])}
     others = []
     for e in entries[1:]:
@@ -3450,8 +3518,7 @@ def _price_entries(node, kind, model_id, entries, wiring):
             others.append(e)
     if not others:
         return first
-    priced = [r for r in [first] + [_priced_node(node, _pricing_row(kind, model_id, e), wiring) for e in others]
-              if _finite(r[0]) and r[0] >= 0]
+    priced = [r for r in [first] + [quote(e) for e in others] if _finite(r[0]) and r[0] >= 0]
     top = first
     if priced:
         top = priced[0]
