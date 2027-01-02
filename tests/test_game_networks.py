@@ -108,6 +108,41 @@ class GameNetworks(unittest.TestCase):
         self.refuse([node("p", "upload"), node("s", "steeringnet")], [link("p", "image", "s", "style")],
                     "invalid-target-port", "Connect text to this network setting")
 
+    def test_trained_networks_travel_as_text_to_a_game_and_to_a_step_that_changes_one(self):
+        seen = {}
+
+        def capture(engine, step, inputs, on_cost):
+            seen[step.id] = host = _Host(engine, step, inputs, on_cost)
+            return {"network": '{"kind":"trained"}', "preview": "data:text/html;base64,PGI+"} if step.type == "trainnet" else {
+                "game": "data:text/html;base64,PGI+"}
+
+        kept = '{"version":1,"kind":"trained","title":"Kept"}'
+        wf = Workflow.from_dict({
+            "nodes": [node("kept", "text", text=kept), node("t", "trainnet", model="m", prompt="Calmer.", training="quick"),
+                      node("g", "game", model="m", prompt="Sail.")],
+            "links": [link("kept", "text", "t", "network"), link("t", "network", "g", "trained"), link("kept", "text", "g", "trained2")],
+        }, api_key="test-key", http=Mock(side_effect=AssertionError("unexpected provider request")))
+        with patch("nanoodle.preflight.check_tool"), patch("nanoodle.makers.run_maker", capture):
+            run = wf.run()
+        self.assertEqual(run.nodes["t"].out["network"], '{"kind":"trained"}')
+        learns, plays = seen["t"], seen["g"]
+        self.assertEqual((learns.job["ports"], learns.job["training"], learns.files), (["network"], "quick", {"network": [kept]}))
+        self.assertEqual((plays.job["ports"], plays.files), ([], {}))
+        self.assertEqual(plays.job["networks"], {"trained": '{"kind":"trained"}', "trained2": kept})
+
+    def test_only_a_trained_network_fits_its_inputs(self):
+        train = node("t", "trainnet", model="m", prompt="Waves.")
+        for nodes, wire, reason in [
+            ([node("s", "collisionnet"), node("g", "game")], ("s", "network", "g", "trained"), "trained takes only the network output of Train Network"),
+            ([train, node("g", "game")], ("t", "guide", "g", "trained3"), "trained3 takes only the network output of Train Network"),
+            ([train, node("g", "game")], ("t", "preview", "g", "game"), "connect the network output of Train Network to trained on Game"),
+            ([train, node("g", "game")], ("t", "network", "g", "image"), "connect the network output of Train Network to trained on Game"),
+            ([node("u", "upload"), train], ("u", "image", "t", "network"), "network takes only the network output of Train Network"),
+        ]:
+            with self.subTest(wire=wire):
+                self.refuse(nodes, [link(*wire)], "invalid-target-port", reason)
+        self.refuse([node("t", "trainnet", model="m")], [], "missing-input", "What should it learn")
+
     def test_game_voice_requires_a_network_wire(self):
         for voice in ([], [None], [""], {}, {"toString": "3"}, False, 0, "warm"):
             with self.subTest(voice=voice):

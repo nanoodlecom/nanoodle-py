@@ -103,7 +103,7 @@ An `http` function returns `HttpResponse(status, headers, body)` from `nanoodle.
 | `max_concurrency` | 32 | Steps that work at the same time. |
 | `on_progress` | none | Function that gets [events](SPEC-report.md#progress-events) as dicts. |
 
-`on_progress` is called from several threads, sometimes at the same time. An exception in it is ignored. Python spells the fields with underscores, such as `node_id`, `cost_usd` and `run_id`, and calls the remark event `node-note`. `game`, `draw2d` and `build3d` also send `node-live` while the model writes, up to five times a second.
+`on_progress` is called from several threads, sometimes at the same time. An exception in it is ignored. Python spells the fields with underscores, such as `node_id`, `cost_usd` and `run_id`, and calls the remark event `node-note`. `game`, `draw2d`, `build3d` and `trainnet` also send `node-live` while the model writes, up to five times a second, and `trainnet` while it trains.
 
 ### The result
 

@@ -76,7 +76,7 @@ def results_of(node, run):
     for number, value in enumerate(others, 2):
         yield "image%d" % number, value
     # Living Worlds.map is data. Game.map was already yielded as a picture.
-    for port in ("text", "layout", "layers", "assets", "decision", "controls", "cues", "map", "plan", "report"):
+    for port in ("text", "guide", "layout", "layers", "assets", "decision", "controls", "cues", "map", "plan", "report"):
         if port != main and out.get(port) and not isinstance(out[port], MediaRef):
             yield port, wired_text(out[port])
 
@@ -127,9 +127,9 @@ def _suffix(port):
 
 def _text_ending(node, port, position):
     """json for what a port holds as data, else txt."""
-    if node.type == "artdirector" and port == "plan" or node.type in GAME_NETWORKS and port == "network":
+    if node.type == "artdirector" and port == "plan" or node.type in (*GAME_NETWORKS, "trainnet") and port == "network":
         return "json"
-    return "json" if position and node.type != "split" and port not in ("text", "report") else "txt"
+    return "json" if position and node.type != "split" and port not in ("text", "guide", "report") else "txt"
 
 
 def _in_time(work, seconds_left):

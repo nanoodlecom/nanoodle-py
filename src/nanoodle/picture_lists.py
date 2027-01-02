@@ -11,7 +11,7 @@ from .models import IMG_INPUT_ROLES
 from .steps import model_of
 
 # The steps that work with every picture that comes, and their ports for them.
-_TAKES_ALL = {**dict.fromkeys(("edit", "composite", "game", "draw2d", "build3d", "animated"), EDIT_IMG_RE),
+_TAKES_ALL = {**dict.fromkeys(("edit", "composite", "game", "draw2d", "build3d", "trainnet", "animated"), EDIT_IMG_RE),
               **dict.fromkeys(("llm", "decide"), IMG_PORT_RE)}
 # The extra inputs of a video step that go out as one list. A keyframe is a single picture with its time.
 _VIDEO_LIST_RE = re.compile("(?:ref|refvideo|refaudio|middle)[0-9]*")

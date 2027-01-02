@@ -23,6 +23,8 @@ from .unset import js_string, js_trim
 IMG_PORT_RE = re.compile(r"^img[0-9]*\Z")        # llm vision slots, decide candidates
 EDIT_IMG_RE = re.compile(r"^image[0-9]*\Z")      # edit multi-reference: image, image2, ...
 VID_PORT_RE = re.compile(r"^vid[0-9]*\Z")        # combine clips
+# A game's own networks from Train Network: trained, trained2, …
+TRAINED_PORT_RE = re.compile(r"^trained[0-9]*\Z")
 CLIP_PORT_RE = re.compile(r"^clip[0-9]*\Z")      # combine clips (spec alias)
 SOUND_PORT_RE = re.compile(r"^audio[0-9]*\Z")    # mixaudio sounds
 REF_PORT_RE = re.compile(r"^ref[0-9]*\Z")        # reference pictures of the video steps
@@ -106,7 +108,7 @@ NODE_TYPES = {
     # one web page. image, image2, …: pictures to use, or for the other two what it should look like.
     "voicenet": {"title": "Voice Network", "outputs": [("network", "text")]},
     "game":       {"title": "Game",             "outputs": [("game", "game"), ("image", "image"), ("map", "image"), ("cast", "image"), ("report", "text")],
-                   "static": ["game", "audio", *NETWORK_PORTS], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE], "network": True},
+                   "static": ["game", "audio", *NETWORK_PORTS], "dynamic": [EDIT_IMG_RE, MESH_PORT_RE, VID_PORT_RE, TRAINED_PORT_RE], "network": True},
     "draw2d":     {"title": "Draw 2D",          "outputs": [("image", "image"), ("sheet", "image"), ("layout", "text"), ("report", "text")],
                    "static": ["drawing"], "dynamic": [EDIT_IMG_RE], "network": True},
     "skeleton":   {"title": "Skeleton",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
@@ -117,6 +119,9 @@ NODE_TYPES = {
                    "static": ["mesh"]},
     "build3d":    {"title": "Build 3D",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("report", "text")],
                    "static": ["mesh"], "dynamic": [EDIT_IMG_RE], "network": True},
+    # A network that learns from a model's examples, on this computer. It draws for a Game.
+    "trainnet":   {"title": "Train Network",    "outputs": [("network", "text"), ("preview", "game"), ("image", "image"), ("sheet", "image"), ("guide", "text"),
+                                                           ("report", "text")], "static": ["network"], "dynamic": [EDIT_IMG_RE], "network": True},
     "facerig":    {"title": "Face Rig",         "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("controls", "text"), ("report", "text")],
                    "static": ["mesh"], "network": True},
     "lipsync3d":  {"title": "Lip Sync 3D",      "outputs": [("model", "model3d"), ("image", "image"), ("sheet", "image"), ("controls", "text"), ("report", "text"),
@@ -227,7 +232,7 @@ NODE_TYPES = {
 # Makers that need a model and those that only render locally share the same runner.
 ART_GENERATORS = ("spellforge", "livingworlds")
 ART_STEPS = (*ART_GENERATORS, "artdirector")
-CHAT_MAKERS = ("skeleton", "game", "draw2d", "build3d", "animated", "facerig", "artdirector")
+CHAT_MAKERS = ("skeleton", "game", "draw2d", "build3d", "trainnet", "animated", "facerig", "artdirector")
 MAKER_TYPES = (*CHAT_MAKERS, "localskeleton", "moveset", "lipsync3d", *ART_GENERATORS)
 IMAGE_TRANSITIONS = ("particlemorph", "inktransition")
 DIRECTOR_TARGETS = ("animate2d", *IMAGE_TRANSITIONS)
@@ -263,6 +268,7 @@ _WIRE_FIELDS = {
     "voicenet": ("speaker", "delivery", "pace", "pronunciations", "cast"),
     "lipsync3d": ("mode", "take", "strength", "expression", "blink", "dialogue", "cues"),
     "animated": (*_MAKER_FIELDS, "clip", "duration", "loop"),
+    "trainnet": (*_MAKER_FIELDS, "training"),
     "artdirector": ("model", "prompt", "plan"),
     "spellforge": ("spell", "blendWith", "blend", "intensity", "seed", "duration", "frames", "color", "plan"),
     "livingworlds": ("biome", "seed", "relief", "forest", "village", "river", "color", "plan"),
@@ -573,6 +579,14 @@ def wire_problem(graph, link):
         if (target.type == "game" and link.from_port == "network" and source.type in GAME_NETWORKS
                 and (port in ("audio", "game") or re.fullmatch(r"(?:image|mesh|vid)[0-9]*", port))):
             return "invalid-target-port", f"{wire}: connect this network to Network on Game."
+        trained = source.type == "trainnet" and link.from_port == "network"
+        learns, plays = target.type == "trainnet" and port == "network", target.type == "game" and TRAINED_PORT_RE.fullmatch(port)
+        title = NODE_TYPES["trainnet"]["title"]
+        if (learns or plays) and not trained and source.type != "text":     # a Text step can hold a saved one
+            return "invalid-target-port", f"{wire}: {port} takes only the network output of {title}"
+        if target.type == "game" and source.type == "trainnet" and not (trained and plays) and (
+                trained or link.from_port == "preview"):
+            return "invalid-target-port", f"{wire}: connect the network output of {title} to trained on Game."
         wrong = _wrong_motion_wire(source, target, link)
         if wrong:
             return "invalid-target-port", f"{wire}: {wrong}"
